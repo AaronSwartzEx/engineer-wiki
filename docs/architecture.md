@@ -146,7 +146,8 @@ flowchart TD
     E --> F{快照稳定且 Lint PASS?}
     F -- 否 --> G[记录失败；不改源目录和正式指针]
     F -- 是 --> H[冻结并写入 Artifact Store]
-    H --> I[SQLite 事务：登记 Snapshot + 初始化正式指针 + Release 事件]
+    H --> H2[构建必需 Snapshot Index]
+    H2 --> I[SQLite 事务：登记 Snapshot + 初始化正式指针 + Release 事件]
     I --> J[Reader 从正式 Snapshot 读取]
 ~~~
 
