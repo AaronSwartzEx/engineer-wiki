@@ -30,6 +30,7 @@ flowchart TB
     SKILLS[Wiki Skills]
     RAW[Authorized Raw Sources]
     INDEX[Snapshot Index Builder]
+    INDEX_STORE[(Versioned Index Store)]
     READ[Reader / Search / Graph / Query]
 
     UI --> API
@@ -45,7 +46,9 @@ flowchart TB
     ACP --> SKILLS
     WORKER --> RAW
     API --> INDEX
-    INDEX --> STORE
+    STORE --> INDEX
+    INDEX --> INDEX_STORE
+    INDEX --> DB
     READ --> DB
     READ --> STORE
     READ --> ACL
