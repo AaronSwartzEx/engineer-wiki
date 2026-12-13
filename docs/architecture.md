@@ -184,7 +184,7 @@ flowchart TD
     H --> I[继承 Base 依赖并解析 Candidate 全量 Evidence]
     I --> J[Lint / Source Verification / AI Review]
     J --> K{是否能形成稳定 Snapshot?}
-    K -- 否 --> L[Job BLOCKED / FAILED；不交付 Candidate]
+    K -- 否 --> L[Job failed / interrupted；不交付 Candidate]
     K -- 是 --> M[Control Plane 冻结 Snapshot + Dependency / Visibility Manifest]
     M --> N[Freeze Intent 仲裁与 SQLite 交付事务]
     N --> O[进入审核；正式 Head 不变]

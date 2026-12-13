@@ -206,6 +206,24 @@ Dependency Manifest 至少包含：
 }
 ~~~
 
+~~~json
+{
+  "schema_version": 1,
+  "visibility_manifest_id": "sha256:...",
+  "dependency_manifest_id": "sha256:...",
+  "knowledge_base_id": "project-a",
+  "snapshot_id": "sha256:...",
+  "classification_status": "complete",
+  "visibility_mode": "source_intersection",
+  "allowed_raw_source_ids": ["project-source"],
+  "target_scope": "kb_readers_with_all_raw_grants",
+  "policy_version": "visibility-v1",
+  "declassification_approval_id": null
+}
+~~~
+
+`visibility_manifest_id` 由规范 JSON 摘要生成；其中不包含自身 ID。`quarantined` 模式不设置普通读者范围，所有常规内容读取入口拒绝访问。`kb_readers` 模式必须绑定不可变的 declassification Approval ID、目标范围和理由。
+
 - `classification` 只能是 `raw_derived`、`declared_non_raw` 或 `unknown`。没有 Evidence 不等于没有 Raw 依赖；不能仅凭“未发现 Evidence”自动认定为 `declared_non_raw`。
 - Dependency Manifest 的摘要使用规范 JSON，独立于内容 Snapshot ID；因此 Snapshot ID 仍只代表文件内容，来源归属变化不会伪装成内容变化。
 - `raw_source_ids` 是整个 Snapshot 所有 `raw_derived` 文件依赖的 Source ID 并集，而不是本次 Job 的输入列表。
