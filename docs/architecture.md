@@ -210,9 +210,11 @@ flowchart TD
 | freezing | Snapshot / Candidate / Job 交付事务完成 | delivered | Intent COMMITTED，同一 Job 最多一个 Candidate |
 | queued | 用户取消 | cancelled | 尚未领取时立即取消 |
 | claimed / running / validating / freezing | 用户请求取消 | cancel_requested | 取消与最终交付事务串行裁决 |
-| 任一活动状态 | 不可恢复错误 | failed | 保存失败码和事件 |
+| 任一非终态活动状态 | 不可恢复错误 | failed | 保存失败码和事件 |
 | 任一持有租约状态 | 租约过期 / Worker 消失 | interrupted | 不自动复用旧工作区 |
+| interrupted | 当前 Attempt 有完整 FROZEN Intent、无取消且尚未 Retry | delivered | Reconciler 完成同一交付事务 |
 | interrupted | 确认旧 Agent 停止并显式 Retry | queued | 原子废弃旧 Intent，再创建新 Attempt |
+| cancel_requested | Worker / Agent 已停止，非提交 Intent 已 ABORTED | cancelled | Attempt 同步 cancelled；不创建 Candidate |
 
 Candidate 的状态与 Job 状态独立：Job delivered 后 Candidate 进入 pending_review；Job 不因 Candidate 被驳回、要求修改或发布而重新执行。Freeze Intent 细节、Reconciler / Retry / Cancel 的仲裁顺序以 [数据契约](data-contracts.md#54-冻结交付协议) 为准。
 
@@ -280,7 +282,7 @@ Candidate 的状态与 Job 状态独立：Job delivered 后 Candidate 进入 pen
 
 首期按整个 Snapshot 做保守分类，不做页面级 ACL：
 
-- Snapshot 对应不可变 Dependency Manifest（逐路径记录 Raw / 非 Raw / unknown）和 Visibility Manifest（读者范围、分类完整性、策略及 declassification 记录）；Head、Candidate、Release 都引用确定的 Manifest ID。
+- Snapshot 对应不可变 Dependency Manifest（逐路径记录 Raw / 非 Raw / unknown）和 Visibility Manifest（目标读者范围、分类完整性、策略版本）；Head、Candidate、Release 都引用确定的 Manifest ID。declassification Approval 独立引用 Visibility Manifest，Release Event 同时绑定 Approval 与 Manifest，避免双向引用形成循环依赖。
 - 默认可见范围是具有 KB 读取权限且拥有整个 Snapshot 依赖的全部 Raw Source 读取权限的用户（source_intersection）。
 - 增量更新时，未修改内容继承 Base 的来源依赖；新内容根据 Evidence 和显式归属声明建立依赖。不能用本次 Job 读取的 Source 列表覆盖整个 Snapshot 的依赖。
 - 首次 Import 必须显式分类无 Evidence 文件；来源不明的文件标记 unknown，整个 Snapshot 进入 quarantined，正常 Reader / Search / Graph / Query 接口均拒绝内容读取；仅原 Import 操作者可在仍具备 kb.import 和源目录读取权限时通过专用分类预览访问。

@@ -174,7 +174,7 @@ DeepQuery 在创建 Run 前校验，Worker 每次物化文件时再校验；不�
 每个 Candidate 必须生成两份不可变的安全元数据制品，并在 Candidate / Release / Head 中引用其 ID：
 
 1. **Dependency Manifest**：描述整个 Snapshot 的内容来源依赖。
-2. **Visibility Manifest**：描述该 Snapshot 的读者范围、分类完整性和 declassification 决策。
+2. **Visibility Manifest**：描述该 Snapshot 的目标读者范围、分类完整性和策略版本。是否已获 declassification 批准由独立 Approval / Release 记录证明，不嵌入 Manifest。
 
 Dependency Manifest 至少包含：
 
@@ -217,12 +217,11 @@ Dependency Manifest 至少包含：
   "visibility_mode": "source_intersection",
   "allowed_raw_source_ids": ["project-source"],
   "target_scope": "kb_readers_with_all_raw_grants",
-  "policy_version": "visibility-v1",
-  "declassification_approval_id": null
+  "policy_version": "visibility-v1"
 }
 ~~~
 
-`visibility_manifest_id` 由规范 JSON 摘要生成；其中不包含自身 ID。`quarantined` 模式不设置普通读者范围，所有常规内容读取入口拒绝访问。`kb_readers` 模式必须绑定不可变的 declassification Approval ID、目标范围和理由。
+`visibility_manifest_id` 由规范 JSON 摘要生成；摘要输入不包含自身 ID。`quarantined` 模式不设置普通读者范围，所有常规内容读取入口拒绝访问。`kb_readers` 模式只声明目标读者范围（例如 `all_kb_readers`），本身不代表已授权；独立 Approval 必须引用该 `visibility_manifest_id`，绑定相同目标范围、授权人和理由，Release Event 再同时引用 Approval 与 Manifest。Manifest 不保存 Approval ID，避免 Approval 引用 Manifest、Manifest 又反向引用 Approval 的循环依赖。
 
 - `classification` 只能是 `raw_derived`、`declared_non_raw` 或 `unknown`。没有 Evidence 不等于没有 Raw 依赖；不能仅凭“未发现 Evidence”自动认定为 `declared_non_raw`。
 - Dependency Manifest 的摘要使用规范 JSON，独立于内容 Snapshot ID；因此 Snapshot ID 仍只代表文件内容，来源归属变化不会伪装成内容变化。
@@ -289,7 +288,7 @@ Job 代表用户的一次逻辑请求；Attempt 代表某个 Worker 的一次实
 | 身份 | job_id、active_attempt_id | attempt_id / attempt_no |
 | 幂等 | owner + KB + operation + idempotency_key | job_id + attempt_no |
 | 输入 | request digest、base Snapshot、base release sequence、Job Input Revision Set、Skill fingerprint | worker_id、attempt_generation、lease_generation、工作区 |
-| 状态 | queued / claimed / running / validating / freezing / delivered / failed / interrupted / cancel_requested / cancelled | claimed / running / validating / freezing / succeeded / failed / interrupted / cancel_requested / cancelled |
+| 状态 | queued / claimed / running / validating / freezing / delivered / failed / interrupted / cancel_requested / cancelled | claimed / running / validating / freezing / succeeded / failed / interrupted / cancel_requested / cancelled / superseded |
 | 产物 | 最多一个 Candidate | 可有日志和临时产物，不得自行登记 Candidate |
 
 `attempt_generation` 标识 Job 的第几次实际执行，每次 Retry 严格递增；`lease_generation` 是 Worker Lease 的 fencing token，每次 Worker 领取 / Retry 发生所有权变化时递增。Job 同时保存当前 `active_attempt_id`。Reconciler 不冒充 Worker、不续用旧 Worker Lease；它通过 SQLite 写事务串行接管已冻结制品。任何旧 Attempt 的写入或交付都必须被 active_attempt_id、attempt_generation 和 lease_generation 共同约束。
@@ -307,10 +306,13 @@ Job 状态转换规则：
 | freezing | Snapshot / Candidate / Job 交付事务完成 | delivered |
 | queued | 领取前取消 | cancelled |
 | claimed / running / validating / freezing | 收到取消请求 | cancel_requested；在取消与交付事务中先提交者获胜 |
-| 任一活动状态 | 不可恢复错误 | failed |
+| 任一非终态活动状态 | 不可恢复错误 | failed |
 | 任一持有 Lease 的状态 | Lease 过期 | interrupted |
 | interrupted | 当前 Attempt 有完整 FROZEN Intent、无取消且尚未 Retry | delivered，由 Reconciler 完成同一交付事务 |
 | interrupted | 确认旧 Agent 停止并显式 Retry | queued，并创建新 Attempt |
+| cancel_requested | Worker / Agent 已停止，非提交 Intent 已 ABORTED | cancelled；Attempt 同步 cancelled | 不创建 Candidate，清理无引用 staging |
+
+取消请求与最终交付使用同一 SQLite 写事务串行仲裁：若交付先提交，Job 已是 delivered，取消请求返回 `ALREADY_DELIVERED`；若取消请求先提交，Job 进入 `cancel_requested`，之后的交付事务必须拒绝。待 Worker / Agent 停止并完成 Intent 清理后，再将 Job / Attempt 置为 cancelled。成功交付时 Attempt 与 Job delivered 在同一事务进入 succeeded / delivered；Retry 成功时旧 Attempt 进入 superseded。`cancel_requested` 和 `cancelled` 均不可 Retry。
 
 Candidate 的状态独立于 Job。Job delivered 后即终态；Candidate 后续可进入 approved、rejected、changes_requested、published 或 stale，不回写 Job 状态。
 
@@ -362,7 +364,7 @@ Intent 状态只能按以下规则转换。数据库必须保证同一 Job 最�
 5. 若进程在 FROZEN 与 DB 提交之间崩溃，Reconciler 可以接管并提交同一 Intent。Reconciler 在 BEGIN IMMEDIATE 写事务中重新校验上述 Job / Attempt / generation / cancellation 条件；不依赖旧 Worker Lease，也不修改 Worker 的 lease_generation。单实例 SQLite 保证 Reconciler 与 Retry 的最终事务串行竞争。
 6. 若 Intent 仍为 PREPARING，Reconciler 不得猜测或直接交付；先确认旧 Agent / Worker 已停止，再将 Intent 标记 ABORTED，清理 staging，Job 进入 interrupted，等待显式 Retry。只有完整、不可变且摘要已复核的 FROZEN Intent 才允许 Reconciler 完成交付。
 7. Retry 与 Reconciler 最终交付事务原子竞争：若 Reconciler 先提交，Job 已 delivered，Retry 被拒绝；若 Retry 先提交，旧 Intent 被标记 SUPERSEDED 且 generation 已递增，Reconciler 必须拒绝旧制品。旧 Intent 永远不能在新 Attempt 启动后复活。
-8. 取消与交付同样由 SQLite 事务裁决：取消先提交则 Intent ABORTED、Job cancelled；交付先提交则取消返回已交付，不得撤销 Candidate。
+8. 取消请求先在 SQLite 事务中将 Job 置为 `cancel_requested`，从而阻止后续交付；确认 Worker / Agent 停止后，将未提交 Intent 标记 ABORTED，并将 Job / Attempt 置为 cancelled。若交付事务先提交，Job 已为 delivered，取消 API 返回 `ALREADY_DELIVERED`，不得撤销 Candidate。
 9. COMMITTED 后重复交付请求返回原 Candidate；ABORTED / SUPERSEDED 制品只能作为无引用制品清理，不能再次登记。
 
 ## 6. Candidate 与报告契约
@@ -581,7 +583,7 @@ Rollback 创建新的 Release Event，action=rollback，记录 from / to、操�
 | knowledge_base_heads | kb_id、current_snapshot_id、current_visibility_manifest_id、release_sequence | SQLite | Import / Publish Service |
 | snapshots | snapshot_id、manifest_path、file_count、created_by | SQLite + Artifact Store | Snapshot Service |
 | snapshot_dependency_manifests | dependency_manifest_id、snapshot_id、path_dependencies、candidate_evidence_revision_set_id | SQLite + Artifact Store | Snapshot / Import Service |
-| snapshot_visibility_manifests | visibility_manifest_id、dependency_manifest_id、visibility_mode、classification_status、policy_version、declassification_approval | SQLite + Artifact Store | Snapshot / Review Service |
+| snapshot_visibility_manifests | visibility_manifest_id、dependency_manifest_id、visibility_mode、classification_status、target_scope、policy_version | SQLite + Artifact Store | Snapshot Service |
 | production_jobs | job_id、owner、operation、base_snapshot、base_release_sequence、job_input_revision_set、active_attempt_id、attempt_generation、request_digest、status | SQLite | API / Job Service |
 | job_attempts | attempt_id、job_id、attempt_generation、worker、lease_generation、workspace、status | SQLite + jobs/ | Worker / Job Service |
 | job_events | job_id、cursor、event_type、message、created_at | SQLite | Job Service |
@@ -589,7 +591,7 @@ Rollback 创建新的 Release Event，action=rollback，记录 from / to、操�
 | candidates | candidate_id、job_id、base_snapshot、base_release_sequence、candidate_snapshot、job_input_revision_set、candidate_evidence_revision_set、dependency_manifest_id、visibility_manifest_id、status | SQLite | Candidate Service |
 | validation_reports | report_id、type、base、candidate、job_input_revision_set、candidate_evidence_revision_set、dependency_manifest_id、visibility_manifest_id、path、status | SQLite + artifacts/reports | Validator / Review Worker |
 | review_rounds | candidate_id、round、base_release_sequence、revision_set_ids、dependency_manifest_id、visibility_manifest_id、report_set、policy_version、status | SQLite | Review Service |
-| review_decisions | approval_id、decision、principal、base_release_sequence、candidate_id、revision_set_ids、dependency_manifest_id、visibility_manifest_id、reason、waivers、created_at | SQLite | Review Service |
+| review_decisions | approval_id、decision、principal、base_release_sequence、candidate_id、revision_set_ids、dependency_manifest_id、visibility_manifest_id、target_visibility_scope、reason、waivers、created_at | SQLite | Review Service |
 | release_events | release_id、sequence、from、to、target_visibility_manifest_id、rollback_target_release_id、base_release_sequence、action、actor、reason | SQLite | Publish Service |
 | kb_principal_grants | principal、kb_id、role | SQLite | Admin Service |
 | raw_source_grants | principal、kb_id、source_id、permission | SQLite | Admin Service |
