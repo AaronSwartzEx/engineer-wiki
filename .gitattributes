@@ -1,0 +1,3 @@
+# Raw Source fixture bytes participate in Filesystem Revision v1.
+tests/fixtures/engineering-wiki-sample/raw/src/startup.cpp text eol=lf
+tests/fixtures/engineering-wiki-sample/raw/docs/startup-design.docx binary

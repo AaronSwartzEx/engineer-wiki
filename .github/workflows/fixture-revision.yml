@@ -1,0 +1,43 @@
+name: Fixture Revision Compatibility
+
+on:
+  push:
+    paths:
+      - ".gitattributes"
+      - ".github/workflows/fixture-revision.yml"
+      - "tests/fixtures/engineering-wiki-sample/raw/**"
+      - "tests/test_fixture_revision.py"
+  pull_request:
+    paths:
+      - ".gitattributes"
+      - ".github/workflows/fixture-revision.yml"
+      - "tests/fixtures/engineering-wiki-sample/raw/**"
+      - "tests/test_fixture_revision.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fixture-revision:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Re-check out with core.autocrlf enabled
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          git config --local core.autocrlf true
+          git checkout-index --force --all
+      - name: Verify fixture file hashes and Filesystem Revision v1
+        run: python -m unittest discover -s tests -p "test_*.py" -v
