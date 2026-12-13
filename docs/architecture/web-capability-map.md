@@ -66,7 +66,7 @@ Web 不应在 FastAPI 请求线程中直接执行长时间的 Agent CLI 命令�
 
 建议调用链：
 
-\`\`\`text
+```text
 Web UI
   │
   ▼
@@ -91,7 +91,7 @@ Review Center
   │
   ▼
 Approved Snapshot → Publish
-\`\`\`
+```
 
 Query / DeepQuery 仍然是只读交互式 Run；Ingest / Update 是产生候选产物的异步 Job。它们可以共用 Agent Runtime Adapter、任务存储和事件模型，但不必强行共用一个 Worker 进程或一种任务状态机。
 
