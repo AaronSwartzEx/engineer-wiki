@@ -1,0 +1,47 @@
+{
+  "parser": "engineer-wiki-document",
+  "parser_version": "1.0.0",
+  "source": {
+    "filename": "startup-design.docx",
+    "format": "docx",
+    "size": 2166,
+    "sha256": "c4435a85346871a7540f4bac85d4f69c3c5be01fb9a49010e48154603f044565"
+  },
+  "blocks": [
+    {
+      "locator": "paragraph:1",
+      "kind": "paragraph",
+      "text": "Startup Design",
+      "style": "Heading 1",
+      "heading_level": 1
+    },
+    {
+      "locator": "paragraph:2",
+      "kind": "paragraph",
+      "text": "The startup sequence waits for service readiness.",
+      "style": "Normal"
+    },
+    {
+      "locator": "table:1/row:1/cell:1",
+      "kind": "table_cell",
+      "text": "Parameter",
+      "table": 1,
+      "row": 1,
+      "cell": 1
+    },
+    {
+      "locator": "table:1/row:1/cell:2",
+      "kind": "table_cell",
+      "text": "Timeout is 500 ms",
+      "table": 1,
+      "row": 1,
+      "cell": 2
+    },
+    {
+      "locator": "section:1/header/paragraph:1",
+      "kind": "header",
+      "text": "Engineering Specification",
+      "section": 1
+    }
+  ]
+}

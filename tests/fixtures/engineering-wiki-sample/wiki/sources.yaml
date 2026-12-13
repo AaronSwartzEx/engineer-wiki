@@ -1,0 +1,6 @@
+schema_version: 1
+sources:
+  - id: engineering-sample
+    adapter: filesystem
+    location: ../raw
+    revision: sha256:2ce88416cee42c393abe8d8c913361e56e3cdeb2ed8e02eb83830018922b9a0d
