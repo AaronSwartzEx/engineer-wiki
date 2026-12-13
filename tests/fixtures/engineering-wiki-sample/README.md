@@ -4,7 +4,7 @@
 
 ## 目录结构
 
-\`\`\`text
+```text
 engineering-wiki-sample/
 ├── raw/
 │   ├── src/startup.cpp
@@ -13,13 +13,13 @@ engineering-wiki-sample/
     ├── index.md
     ├── architecture/startup.md
     └── sources.yaml
-\`\`\`
+```
 
 ## 固定来源
 
 Wiki 的 sources.yaml 将 ../raw 登记为 filesystem Source。当前 fixture 的 Revision：
 
-\`sha256:2ce88416cee42c393abe8d8c913361e56e3cdeb2ed8e02eb83830018922b9a0d\`
+`sha256:2ce88416cee42c393abe8d8c913361e56e3cdeb2ed8e02eb83830018922b9a0d`
 
 清单算法遵循 engineer-llm-wiki 的 Filesystem Revision v1：对原始文件计算 SHA-256，按编码后的 POSIX 相对路径排序，再序列化为 path + TAB + digest + LF。
 
