@@ -254,7 +254,7 @@ Monorepo 已建立并执行共享 fixture：
 | TRAE Skill 发现 | PASS | wiki-query / wiki-deepquery 可发现；重复目录不同版本报告 conflict；升级后 Fingerprint 变化 |
 | 旧仓库测试套件 | PASS | Wiki unittest、Document Parser pytest、Web backend pytest 均在 Windows / Linux 执行 |
 
-限制必须保留：TRAЕ ACP 没有可移植的接口证明 Skill 已被 Agent 加载或真实调用。CI 只验证安装文件发现、冲突和 Fingerprint，不代表已经完成真实 ACP 对话验收。SQLite schema v6 / 实例配置的备份恢复演练属于 Phase 1 部署迁移，不在本次共享 fixture 验收中。
+限制必须保留：TRAE ACP 没有可移植的接口证明 Skill 已被 Agent 加载或真实调用。CI 只验证安装文件发现、冲突和 Fingerprint，不代表已经完成真实 ACP 对话验收。SQLite schema v6 / 实例配置的备份恢复演练属于 Phase 1 部署迁移，不在本次共享 fixture 验收中。
 
 ## 8. 本 Issue 状态
 
