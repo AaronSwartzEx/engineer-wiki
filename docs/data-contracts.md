@@ -95,10 +95,10 @@ Raw Source 的配置 ID、Wiki `sources.yaml` 中的来源记录和 Principal �
 
 `candidate_evidence_revision_set_id` 描述整个 Candidate 中所有 Evidence 实际引用的来源版本，不等同于 Job Input Revision Set。
 
-- 从 Candidate 全部文件中解析 Evidence，按唯一三元组 `(source_id, adapter, revision)` 去重；同一个 Source 可以同时出现 R0、R1 等多个 Revision。
+- 从 Candidate 全部文件的有效 Evidence 中构建集合：包括最终文件显式声明的 Evidence，以及通过内容 lineage 从 Base 继承的历史 Evidence；不能只扫描 Candidate 文件当前可见的 Evidence 标记。按唯一三元组 `(source_id, adapter, revision)` 去重；同一个 Source 可以同时出现 R0、R1 等多个 Revision。
 - 每条记录同时绑定 `catalog_manifest_sha256`；若同一三元组出现不同 Manifest 摘要，视为证据元数据冲突，Source Verification 必须 BLOCKED。
 - 规范化方式同上，但数组按 `(source_id, adapter, revision)` 字典序排列。
-- 增量 Update 必须保留未修改页面中的历史 Evidence，因此该集合可能包含本次 Job 没有读取的历史 Revision。
+- 增量 Update 必须保留所有仍有内容血缘的历史 Evidence；即使文件被修改、移动、复制、拆分或合并，Base Evidence 仍进入有效 Evidence 集合，除非相应内容已删除且不再被任何保留文件引用，或通过 Dependency Reduction Review 获批缩减。因此该集合可能包含本次 Job 没有读取的历史 Revision。
 - Source Verification 必须按每条 Evidence 的 `(source_id, revision)` 获取精确版本并核验，不能只检查 Job Input Revision Set。
 - 每次读取历史 Revision 都重新校验当前 Principal 的 `raw.read` Grant，并区分授权状态与内容可用性：当前 Grant 缺失、Source 不在 allow-list 或绑定不匹配，记为 RAW_ACCESS_DENIED，不得伪装成普通历史缺失，也不可 waiver；当前 Grant 有效但精确 Git Commit / Filesystem Revision 已不存在或无法恢复，记为 REVISION_UNAVAILABLE，对应 Evidence 为 unverified，再按关键性执行门禁；临时 Adapter 故障记为 RETRYABLE_ERROR，重试前不可 waiver；Locator / 文件摘要与实际内容矛盾记为 contradicted 并硬阻断。任何情况都不得用最新 Revision 替代。
 - Adapter 必须提供按不可变 Revision 读取的能力。Filesystem Revision 若无法长期保留或重建，应明确报告 REVISION_UNAVAILABLE，不得声称已验证。
@@ -228,6 +228,8 @@ Dependency Manifest 至少包含：
   "policy_version": "visibility-v1"
 }
 ~~~
+
+`files[].evidence` 表示有效 Evidence，而不只是 Candidate 文件中当前可见的 Evidence 标记：它必须包含沿 lineage 从 Base 继承的历史 Evidence 和本次新增 Evidence。Candidate Evidence Revision Set 必须从这些有效 Evidence 计算，保证标题修改或移动路径不会丢失仍保留内容的历史 Revision。
 
 `visibility_manifest_id` 由规范 JSON 摘要生成；摘要输入不包含自身 ID。`quarantined` 模式不设置普通读者范围，所有常规内容读取入口拒绝访问。`kb_readers` 模式只声明目标读者范围（例如 `all_kb_readers`），本身不代表已授权；独立 Approval 必须引用该 `visibility_manifest_id`，绑定相同目标范围、授权人和理由，Release Event 再同时引用 Approval 与 Manifest。Manifest 不保存 Approval ID，避免 Approval 引用 Manifest、Manifest 又反向引用 Approval 的循环依赖。
 
@@ -652,7 +654,7 @@ Rollback 创建新的 Release Event，action=rollback，记录 from / to、操�
 
 - Alice 创建只读取 Raw-A 的 DeepQuery / Job 可以继续；请求 Raw-B 时 API 返回 RAW_ACCESS_DENIED，Worker 不会拿到 Raw-B 路径。
 - Bob 对 Raw-B 同理；不能通过直接调用文件接口、猜测候选 ID 或复用 Alice 的 Run ID 取得 Raw-A。
-- 假设当前 Snapshot 有 Raw-A 派生页面；本次 Job 只读取 Raw-B 并更新另一页面。Candidate 必须继承未修改页面的 Raw-A 依赖，整个 Snapshot 的依赖并集为 Raw-A + Raw-B；Bob 只有 Raw-B 权限，仍不能读取 Snapshot、Diff、报告或派生内容。
+- 假设当前 Snapshot 有 Raw-A 派生页面；本次 Job 只读取 Raw-B 并更新另一页面，同时仅修改 Raw-A 页面标题。Candidate 必须继承 Raw-A 依赖及其历史 Evidence，整个 Snapshot 的依赖并集为 Raw-A + Raw-B；Bob 只有 Raw-B 权限，仍不能读取 Snapshot、Diff、报告或派生内容。
 - Reader、Search、Graph、Query、Citation、Diff、报告和导出都读取同一 Visibility Manifest；不能只在 Raw 文件接口做 ACL。
 - 若确需让全部 KB Reader 查看派生内容，必须由具备全部相关 Raw 读取权限和 kb.declassify 的授权人明确批准目标范围并填写理由。
 - 撤销 Alice 的 Raw-A Grant 后，服务端读取时立即重新检查，不因旧报告、旧 Release 或已登录 Cookie 而继续放行。
@@ -674,7 +676,7 @@ Rollback 创建新的 Release Event，action=rollback，记录 from / to、操�
 
 ### 11.6 修改、移动和复制后的 Raw 内容血缘
 
-1. Base Snapshot 的 wiki/startup.md 含 Raw-A 派生段落，Candidate 只修改标题，且最终 Evidence 没有覆盖该段落；新文件必须继承 Raw-A。
+1. Base Snapshot 的 wiki/startup.md 含 Raw-A 派生段落，Candidate 只修改标题，且最终 Evidence 没有覆盖该段落；修改后的文件必须继承 Raw-A 依赖及其历史 Evidence。
 2. 将该页移动到新路径、复制到另一页，或拆分 / 合并到多个页面时，所有输出文件通过 lineage 映射继承来源依赖；复制与移动不能清除 Raw-A。
 3. 仅删除旧路径不够；只要任何保留文件仍引用该来源血缘，Candidate 的 Raw 依赖并集仍包含 Raw-A。
 4. 若要从修改后的保留文件中移除 Raw-A，必须通过 kb.dependency.reduce 审批，审核人读取精确历史 Revision 和最终文件并留下不可变记录；历史 Revision 不可用时不得缩减。缺少或无法确认血缘时标记 unknown 并隔离。

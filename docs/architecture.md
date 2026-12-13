@@ -193,7 +193,7 @@ flowchart TD
 - 创建 Job 时从同一个 Head 事务固定 `base_snapshot_id`、`base_release_sequence`、配置版本、请求摘要、允许使用的 Raw Source IDs 和 `job_input_revision_set_id`。
 - Worker 每次执行都创建新的 Attempt ID / attempt_generation / 工作区；lease_generation 作为独立 fencing token。
 - Worker 可写 Attempt Workspace，不能写 Artifact Store、正式 Head 或审批记录。
-- Candidate 的 `candidate_evidence_revision_set_id` 从整个 Candidate 的 Evidence 计算，允许同一 Source 同时引用多个历史 Revision；不能用 Job Input Revision Set 代替。
+- Candidate 的 `candidate_evidence_revision_set_id` 从整个 Candidate 的有效 Evidence 计算，包括沿内容 lineage 从 Base 继承的历史 Evidence 和本次新增 Evidence；允许同一 Source 同时引用多个历史 Revision，不能只扫描最终文件当前可见的 Evidence 标记，也不能用 Job Input Revision Set 代替。
 - Candidate 的 Raw 依赖按内容血缘继承：同路径修改仍继承 Base 全部依赖；移动、复制、拆分、合并通过 lineage 映射继承来源依赖；新增 Evidence 只增加依赖。整文件删除且无保留输出引用该血缘时才移除路径依赖；修改后文件要缩减依赖必须通过 kb.dependency.reduce 审批，无法确认血缘则进入 quarantined。
 - Lint、Source Verification 和 AI Review 报告绑定 Base / Candidate、两个 Revision Set、Dependency / Visibility Manifest 和策略版本。
 - Snapshot 可稳定冻结但报告发现问题时，Candidate 仍可交付供审核 / 要求修改；阻断状态必须保留。无法建立稳定、安全的完整清单时不得冻结 Candidate。
@@ -264,7 +264,7 @@ Candidate 的状态与 Job 状态独立：Job delivered 后 Candidate 进入 pen
 - Reader、Search、Graph、Query 在请求开始时原子读取并固定 current_snapshot_id、current_visibility_manifest_id 和 release_sequence，整次请求都使用该组值。
 - Search Index 按 (knowledge_base_id, snapshot_id) 构建。索引准备失败时不切换正式指针，旧 Snapshot 和旧索引继续服务。
 - Chat Session 固定创建时的 snapshot_id + visibility_manifest_id；长对话不能悄悄切换到新 Snapshot 或同一 Snapshot 的新可见性版本。用户需要刷新到新版本时创建新 Session。
-- DeepQuery Run 创建时原子固定 wiki_snapshot_id + visibility_manifest_id + run_input_revision_set_id；该 Run 下所有引用必须继承这组版本，不得在生成引用时读取当前 Head 重新填充。
+- DeepQuery Run 创建时原子固定 knowledge_base_id + wiki_snapshot_id + visibility_manifest_id + run_input_revision_set_id；该 Run 下所有引用必须继承这组版本，不得在生成引用时读取当前 Head 重新填充。
 - Query Citation 绑定 snapshot_id + visibility_manifest_id + page_path；DeepQuery Citation 同时绑定 wiki_snapshot_id + visibility_manifest_id + run_input_revision_set_id + source_id + revision + path + locator。Candidate Evidence Citation 绑定整个 candidate_evidence_revision_set_id。
 - 历史引用解析时，服务端先校验引用中的 Visibility Manifest 属于指定 KB / Snapshot，再按当前 Principal 的 KB Role 和 Raw Grant 重新授权；历史 Manifest / Approval 不会恢复已撤销的 Grant。若当前无权访问则拒绝，不能静默替换成当前 Head 的 Snapshot 或 Visibility Manifest。
 - 旧 Snapshot 在仍被当前指针、Candidate、Release、Run、Chat、Evidence 或审计记录引用时不得回收。GC 只能清理无引用的 staging / Attempt 临时目录和过期缓存。
@@ -304,7 +304,7 @@ Candidate 的状态与 Job 状态独立：Job delivered 后 Candidate 进入 pen
 | 并发发布与回滚 | A、B 基于 S0 / sequence=10；A 发布后再回滚到 S0 | Head sequence 变为 12；B 的旧 Candidate / Approval 因 sequence 不匹配而失败 |
 | Worker 中断与 Retry | Attempt 1 已创建 Freeze Intent，Worker 崩溃 | Retry 与 Reconciler 事务竞争；只有先提交的一方取得交付权，旧 Intent 不复活 |
 | 冻结后崩溃 | Snapshot 已原子落盘，但 DB 事务尚未提交 | Reconciler 仅能提交仍绑定 active Attempt / generation 且未取消的 FROZEN Intent |
-| Raw 依赖继承 | Base 有 Raw-A 页面，本次 Job 只读取 Raw-B 并更新另一页 | Candidate 仍依赖 Raw-A + Raw-B；只有 Raw-B 权限的用户不能读取整个 Snapshot |
+| Raw 依赖继承 | Base 有 Raw-A 页面，本次 Job 只读取 Raw-B 并更新另一页，同时仅修改 Raw-A 页标题 | Candidate 仍依赖 Raw-A + Raw-B，并保留 Raw-A 历史 Evidence；只有 Raw-B 权限的用户不能读取整个 Snapshot |
 | 多 Revision Evidence | Candidate 同时引用同一 Source 的 R0 和 R1，Job 只读取 R1 | Source Verification 分别核验 R0 / R1；R0 不可读时标记 unverified 并按关键性阻断 |
 | 首次 Import unknown | 老 Wiki 有无 Evidence 的文件且无法确认来源 | Snapshot 进入 quarantined；正常 Reader API 拒绝内容读取，不能默认公开或 declassify |
 | 外部目录编辑 | 当前正式 S0，用户修改 Import 目录 | Reader 仍显示 S0；显式 Import 后产生 Candidate，批准发布前仍不切换 |
