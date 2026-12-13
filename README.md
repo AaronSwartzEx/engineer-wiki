@@ -6,11 +6,15 @@
 
 ## 当前阶段
 
-本仓库是新建的统一 Monorepo 主仓库。当前处于 Phase 0：架构基线与迁移盘点阶段，尚未迁入三个现有仓库的业务代码。
+本仓库是新建的统一 Monorepo 主仓库，按阶段迁移三个现有仓库的能力；迁移前基线和数据契约以文档为准。
 
 - 总体规划：[Issue #1](https://github.com/SwartzMss/engineer-wiki/issues/1)
-- 三仓库盘点与迁移验收基线：[Issue #2](https://github.com/SwartzMss/engineer-wiki/issues/2)
-- 当前盘点报告：[Repository Inventory](docs/migration/repository-inventory.md)
+- 三仓库盘点与兼容验收：[Issue #2](https://github.com/SwartzMss/engineer-wiki/issues/2)
+- 快照、任务、发布与授权契约：[Issue #3](https://github.com/SwartzMss/engineer-wiki/issues/3)
+- [Architecture](docs/architecture.md)
+- [Data Contracts](docs/data-contracts.md)
+- [Repository Inventory](docs/migration/repository-inventory.md)
+- [Phase 0 Acceptance](docs/migration/phase0-acceptance.md)
 
 ## 现有项目
 
