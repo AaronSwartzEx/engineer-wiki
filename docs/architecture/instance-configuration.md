@@ -60,7 +60,7 @@ knowledge_bases:
 
 路径解析规则必须唯一且可测试：
 
-1. Web 启动入口支持显式 --config <path>；未指定时，从进程工作目录读取 config.yaml。不得再通过 Path(__file__) 的源码目录层级推导配置位置。
+1. Web 启动入口支持显式 --config PATH；未指定时，从进程工作目录读取 config.yaml。不得再通过 Path(__file__) 的源码目录层级推导配置位置。
 2. workspace_root 与 runtime_root 相对配置文件所在目录解析；支持显式绝对路径。
 3. Knowledge Base 的 path 与 Raw Source 的相对 location 相对 workspace_root 解析；Raw Source 必须显式登记，不扫描目录自动授权。
 4. Wiki 内的 sources.yaml 是知识来源与 Evidence 的来源记录，Web 配置中的 raw_sources 是实例允许访问的 Raw Source 清单；Principal 的 Raw Grant 是第三层用户授权。三者职责不同，不能静默互相替代。
@@ -79,7 +79,7 @@ knowledge_bases:
 
 ## 5. 与现有 Web 的兼容迁移
 
-旧版 settings.py 通过 Path(__file__).resolve().parents[2] 定位 Web 项目根目录；旧 config.yaml 中的相对 workspace_root 也以该项目根目录为基准。旧版 RunStore 将 SQLite 放在 <workspace_root>/runtime/state/runs.sqlite3。
+旧版 settings.py 通过 Path(__file__).resolve().parents[2] 定位 Web 项目根目录；旧 config.yaml 中的相对 workspace_root 也以该项目根目录为基准。旧版 RunStore 将 SQLite 放在 workspace_root/runtime/state/runs.sqlite3。
 
 迁移不能简单把 config.yaml 移到新目录后继续解释相对路径。应在迁移工具 / 初始化检查中先按旧规则解析旧配置，展示并确认现有 Wiki、Raw Source 和 SQLite 的绝对路径，再写入新实例配置。旧配置不含 runtime_root 时采用兼容回退，保证原数据库仍可用。
 

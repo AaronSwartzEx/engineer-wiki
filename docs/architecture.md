@@ -24,6 +24,7 @@ flowchart TB
     ACL[Authorization Policy]
     DB[(Instance SQLite)]
     STORE[(Immutable Artifact Store)]
+    FREEZE[Snapshot Freeze Service]
     WORKER[Production Worker]
     ACP[Agent Runtime / ACP]
     SKILLS[Wiki Skills]
@@ -37,10 +38,12 @@ flowchart TB
     API <--> DB
     API <--> STORE
     API --> WORKER
+    WORKER --> API
+    API --> FREEZE
+    FREEZE --> STORE
     WORKER --> ACP
     ACP --> SKILLS
     WORKER --> RAW
-    WORKER --> STORE
     API --> INDEX
     INDEX --> STORE
     READ --> DB

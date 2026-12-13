@@ -72,7 +72,7 @@ Manifest 的 files 按规范路径排序。示例摘要为占位值。Manifest �
 | Adapter | Revision 表示 |
 |---|---|
 | Git | 完整 Commit SHA（40 或 64 位小写 hex），不能保存 branch / tag 名作为最终 Revision |
-| Filesystem | 对来源完整文件清单计算的 sha256:<64位hex> |
+| Filesystem | 对来源完整文件清单计算的 sha256: 加 64 位小写十六进制 |
 
 Raw Source 的配置 ID、Wiki sources.yaml 中的来源记录和 Principal 的授权 Grant 是三个不同对象。来源必须先在实例配置 allow-list 中登记，再按 Principal 授权；不能通过 Wiki 中写入 Source ID 自动扩大权限。
 
