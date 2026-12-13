@@ -190,10 +190,10 @@ flowchart TD
     N --> O[进入审核；正式 Head 不变]
 ~~~
 
-- 创建 Job 时从同一个 Head 事务固定 \`base_snapshot_id\`、\`base_release_sequence\`、配置版本、请求摘要、允许使用的 Raw Source IDs 和 \`job_input_revision_set_id\`。
+- 创建 Job 时从同一个 Head 事务固定 `base_snapshot_id`、`base_release_sequence`、配置版本、请求摘要、允许使用的 Raw Source IDs 和 `job_input_revision_set_id`。
 - Worker 每次执行都创建新的 Attempt ID / attempt_generation / 工作区；lease_generation 作为独立 fencing token。
 - Worker 可写 Attempt Workspace，不能写 Artifact Store、正式 Head 或审批记录。
-- Candidate 的 \`candidate_evidence_revision_set_id\` 从整个 Candidate 的 Evidence 计算，允许同一 Source 同时引用多个历史 Revision；不能用 Job Input Revision Set 代替。
+- Candidate 的 `candidate_evidence_revision_set_id` 从整个 Candidate 的 Evidence 计算，允许同一 Source 同时引用多个历史 Revision；不能用 Job Input Revision Set 代替。
 - Candidate 的 Raw 依赖由 Base 未修改内容继承，并与本次新增 / 修改内容的 Evidence 依赖合并；删除内容移除依赖，未知归属进入受限状态。
 - Lint、Source Verification 和 AI Review 报告绑定 Base / Candidate、两个 Revision Set、Dependency / Visibility Manifest 和策略版本。
 - Snapshot 可稳定冻结但报告发现问题时，Candidate 仍可交付供审核 / 要求修改；阻断状态必须保留。无法建立稳定、安全的完整清单时不得冻结 Candidate。
@@ -221,7 +221,7 @@ Candidate 的状态与 Job 状态独立：Job delivered 后 Candidate 进入 pen
 ### 6.1 三层检查不能混为一谈
 
 1. **Lint**：确定性结构校验。只证明文件清单、Markdown 链接、Source Registry 和 Evidence 语法等结构条件；evidence_content_status=NOT_CHECKED 不代表 Evidence 已被来源核验。
-2. **Source Verification**：对 Candidate 中每条 Evidence 的 \`(source_id, revision)\` 精确读取并核验 Locator、文件摘要和解析器版本。Candidate 可能同时保留同一 Source 的 R0、R1；本次 Job 的输入版本不能代替完整 Evidence Revision 集合。历史版本不可读取或授权不足时标记 unverified，再按关键性应用门禁。
+2. **Source Verification**：对 Candidate 中每条 Evidence 的 `(source_id, revision)` 精确读取并核验 Locator、文件摘要和解析器版本。Candidate 可能同时保留同一 Source 的 R0、R1；本次 Job 的输入版本不能代替完整 Evidence Revision 集合。历史版本不可读取或授权不足时标记 unverified，再按关键性应用门禁。
 3. **AI Review**：对 Candidate 与 Base 的差异进行独立语义复核，记录发现、建议和检查覆盖范围。
 
 每份报告都是不可变制品。缺失、失败、覆盖不足、绑定错误或与当前 Candidate 不匹配都必须显式呈现，不能用一个总的 PASS 掩盖。
@@ -240,8 +240,8 @@ Candidate 的状态与 Job 状态独立：Job delivered 后 Candidate 进入 pen
 
 发布 API 在 SQLite BEGIN IMMEDIATE 事务中重新核对：
 
-1. 当前正式指针的 \`current_snapshot_id\` 与 Candidate 的 \`base_snapshot_id\` 相同；
-2. 当前 Head 的 \`release_sequence\` 与 Candidate / Approval 绑定的 \`base_release_sequence\` 相同；中间即使发生发布后又回滚到同一个 Snapshot ID，旧 Candidate 仍然失效；
+1. 当前正式指针的 `current_snapshot_id` 与 Candidate 的 `base_snapshot_id` 相同；
+2. 当前 Head 的 `release_sequence` 与 Candidate / Approval 绑定的 `base_release_sequence` 相同；中间即使发生发布后又回滚到同一个 Snapshot ID，旧 Candidate 仍然失效；
 3. Candidate Snapshot 已冻结，且 Candidate / Approval / Reports / Dependency Manifest / Visibility Manifest 的 ID 完全一致；
 4. 所有硬门禁仍通过，审核人和发布人权限、目标读者范围及 Raw 依赖授权仍有效；
 5. 该 Snapshot 所需的索引已准备完成。

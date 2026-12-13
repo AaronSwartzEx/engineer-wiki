@@ -74,11 +74,11 @@ Manifest 的 files 按规范路径排序。示例摘要为占位值。Manifest �
 | Git | 完整 Commit SHA（40 或 64 位小写 hex），不能保存 branch / tag 名作为最终 Revision |
 | Filesystem | 对来源完整文件清单计算的 sha256: 加 64 位小写十六进制 |
 
-Raw Source 的配置 ID、Wiki \`sources.yaml\` 中的来源记录和 Principal 的授权 Grant 是三个不同对象。来源必须先在实例配置 allow-list 中登记，再按 Principal 授权；不能通过 Wiki 中写入 Source ID 自动扩大权限。
+Raw Source 的配置 ID、Wiki `sources.yaml` 中的来源记录和 Principal 的授权 Grant 是三个不同对象。来源必须先在实例配置 allow-list 中登记，再按 Principal 授权；不能通过 Wiki 中写入 Source ID 自动扩大权限。
 
 ### 3.2 Job Input Revision Set
 
-\`job_input_revision_set_id\` 只描述本次 Job 实际获准读取的输入版本。一个 Job 对同一个 Raw Source 固定一个 Revision；多来源按 \`source_id\` 升序排列，以规范 JSON 计算 ID。每条记录至少包含：
+`job_input_revision_set_id` 只描述本次 Job 实际获准读取的输入版本。一个 Job 对同一个 Raw Source 固定一个 Revision；多来源按 `source_id` 升序排列，以规范 JSON 计算 ID。每条记录至少包含：
 
 ~~~json
 {
@@ -89,18 +89,18 @@ Raw Source 的配置 ID、Wiki \`sources.yaml\` 中的来源记录和 Principal 
 }
 ~~~
 
-同一 Job 的所有 Attempt 沿用完全相同的 Job Input Revision Set；若源 Revision 已无法读取，任务阻断并要求创建新 Job，不得静默切换到最新内容。规范化方式固定为 UTF-8 JSON、对象键排序、无多余空白（等价于 \`sort_keys=true\`、\`separators=(',', ':')\`），数组按 \`source_id\` 升序；对该字节序列计算 SHA-256 并使用 \`sha256:\` 前缀。
+同一 Job 的所有 Attempt 沿用完全相同的 Job Input Revision Set；若源 Revision 已无法读取，任务阻断并要求创建新 Job，不得静默切换到最新内容。规范化方式固定为 UTF-8 JSON、对象键排序、无多余空白（等价于 `sort_keys=true`、`separators=(',', ':')`），数组按 `source_id` 升序；对该字节序列计算 SHA-256 并使用 `sha256:` 前缀。
 
 ### 3.3 Candidate Evidence Revision Set
 
-\`candidate_evidence_revision_set_id\` 描述整个 Candidate 中所有 Evidence 实际引用的来源版本，不等同于 Job Input Revision Set。
+`candidate_evidence_revision_set_id` 描述整个 Candidate 中所有 Evidence 实际引用的来源版本，不等同于 Job Input Revision Set。
 
-- 从 Candidate 全部文件中解析 Evidence，按唯一三元组 \`(source_id, adapter, revision)\` 去重；同一个 Source 可以同时出现 R0、R1 等多个 Revision。
-- 每条记录同时绑定 \`catalog_manifest_sha256\`；若同一三元组出现不同 Manifest 摘要，视为证据元数据冲突，Source Verification 必须 BLOCKED。
-- 规范化方式同上，但数组按 \`(source_id, adapter, revision)\` 字典序排列。
+- 从 Candidate 全部文件中解析 Evidence，按唯一三元组 `(source_id, adapter, revision)` 去重；同一个 Source 可以同时出现 R0、R1 等多个 Revision。
+- 每条记录同时绑定 `catalog_manifest_sha256`；若同一三元组出现不同 Manifest 摘要，视为证据元数据冲突，Source Verification 必须 BLOCKED。
+- 规范化方式同上，但数组按 `(source_id, adapter, revision)` 字典序排列。
 - 增量 Update 必须保留未修改页面中的历史 Evidence，因此该集合可能包含本次 Job 没有读取的历史 Revision。
-- Source Verification 必须按每条 Evidence 的 \`(source_id, revision)\` 获取精确版本并核验，不能只检查 Job Input Revision Set。
-- 每次读取历史 Revision 都重新校验当前 Principal 的 \`raw.read\` Grant。若历史 Git Commit / Filesystem Revision 不存在、不可读取或授权不足，该 Evidence 标记为 \`unverified\`，再按关键性执行门禁；不得用最新 Revision 替代。
+- Source Verification 必须按每条 Evidence 的 `(source_id, revision)` 获取精确版本并核验，不能只检查 Job Input Revision Set。
+- 每次读取历史 Revision 都重新校验当前 Principal 的 `raw.read` Grant。若历史 Git Commit / Filesystem Revision 不存在、不可读取或授权不足，该 Evidence 标记为 `unverified`，再按关键性执行门禁；不得用最新 Revision 替代。
 - Adapter 必须提供按不可变 Revision 读取的能力。Filesystem Revision 若无法长期保留或重建，应明确报告不可核验，不得声称已验证。
 
 ### 3.4 Evidence
@@ -119,7 +119,7 @@ Raw Source 的配置 ID、Wiki \`sources.yaml\` 中的来源记录和 Principal 
 }
 ~~~
 
-DOCX Evidence 还必须记录原始文件 \`file_sha256\`、Parser 契约版本和 block Locator（例如 \`table:1/row:1/cell:2\`）。Evidence 不得只绑定文件名或可变路径。来源核验结果逐条引用上述完整定位信息。
+DOCX Evidence 还必须记录原始文件 `file_sha256`、Parser 契约版本和 block Locator（例如 `table:1/row:1/cell:2`）。Evidence 不得只绑定文件名或可变路径。来源核验结果逐条引用上述完整定位信息。
 
 ## 4. Principal 与授权契约
 
@@ -206,34 +206,34 @@ Dependency Manifest 至少包含：
 }
 ~~~
 
-- \`classification\` 只能是 \`raw_derived\`、\`declared_non_raw\` 或 \`unknown\`。没有 Evidence 不等于没有 Raw 依赖；不能仅凭“未发现 Evidence”自动认定为 \`declared_non_raw\`。
+- `classification` 只能是 `raw_derived`、`declared_non_raw` 或 `unknown`。没有 Evidence 不等于没有 Raw 依赖；不能仅凭“未发现 Evidence”自动认定为 `declared_non_raw`。
 - Dependency Manifest 的摘要使用规范 JSON，独立于内容 Snapshot ID；因此 Snapshot ID 仍只代表文件内容，来源归属变化不会伪装成内容变化。
-- \`raw_source_ids\` 是整个 Snapshot 所有 \`raw_derived\` 文件依赖的 Source ID 并集，而不是本次 Job 的输入列表。
-- \`unknown_paths\` 非空时，Visibility Manifest 的 \`classification_status=unclassified\`，普通 KB Reader 一律不可见，仅具备 \`kb.admin\` 的主体可访问。未完成分类前不得 declassify 到 \`kb_readers\`。
-- 全部文件都明确归属后，\`classification_status=complete\`。v1 默认 \`source_intersection\)：读者必须拥有 KB read，并拥有整个 Snapshot 依赖的全部 Raw Source read。
-- \`kb_readers\`：可见于全部 KB reader，但必须经 \`kb.declassify\` 授权审核，记录目标范围、批准人、理由、Dependency Manifest ID 和策略版本；Worker 或普通发布请求不能自动扩大范围。
+- `raw_source_ids` 是整个 Snapshot 所有 `raw_derived` 文件依赖的 Source ID 并集，而不是本次 Job 的输入列表。
+- `unknown_paths` 非空时，Visibility Manifest 的 `classification_status=unclassified`，普通 KB Reader 一律不可见，仅具备 `kb.admin` 的主体可访问。未完成分类前不得 declassify 到 `kb_readers`。
+- 全部文件都明确归属后，`classification_status=complete`。v1 默认 `source_intersection\)：读者必须拥有 KB read，并拥有整个 Snapshot 依赖的全部 Raw Source read。
+- `kb_readers`：可见于全部 KB reader，但必须经 `kb.declassify` 授权审核，记录目标范围、批准人、理由、Dependency Manifest ID 和策略版本；Worker 或普通发布请求不能自动扩大范围。
 - v1 不提供页面级 ACL。只要 Snapshot 中存在来自受限 Raw 的派生内容，整个 Snapshot 按上述规则保护。
 
 **首次 Import 的依赖归属：**
 
-- 优先从现有 Wiki Evidence / 来源登记中解析 \`source_id + revision\`。
-- 管理员必须对未带 Evidence 的文件显式声明 \`declared_non_raw\`，或通过 Import Dependency Map 指定其 Raw 来源。
-- 无法确认来源的文件标记为 \`unknown\`，不能推断为公开内容；导入可保留为受限 Snapshot，但普通 Reader 不可见。
+- 优先从现有 Wiki Evidence / 来源登记中解析 `source_id + revision`。
+- 管理员必须对未带 Evidence 的文件显式声明 `declared_non_raw`，或通过 Import Dependency Map 指定其 Raw 来源。
+- 无法确认来源的文件标记为 `unknown`，不能推断为公开内容；导入可保留为受限 Snapshot，但普通 Reader 不可见。
 - 后续补齐归属时生成新的 Dependency / Visibility Manifest，并进入审核或受控管理操作；不能原地覆盖历史 Manifest。
 
 **增量 Update 的依赖继承：**
 
 - 以 Base Snapshot 的 Dependency Manifest 为起点。
 - 未修改文件逐路径继承原有分类和 Evidence 依赖；本次 Job 没有读取某个 Raw Source，不代表可以删除旧依赖。
-- 新增或修改文件必须从其最终 Evidence 和显式归属声明重新计算依赖；若无法确定则标记 \`unknown\`。
+- 新增或修改文件必须从其最终 Evidence 和显式归属声明重新计算依赖；若无法确定则标记 `unknown`。
 - 删除文件时移除该路径依赖；重命名按“旧路径删除 + 新路径新增”处理，新路径必须重新建立归属。
 - Candidate 的依赖并集由所有最终保留文件计算，不能直接使用 Job Input Revision Set 代替。
 
 **统一执行点：**
 
-- Candidate、报告、Diff、Reader、Search、Graph、Query、Citation、导出和附件读取都必须引用同一 \`visibility_manifest_id\` 并在服务端执行访问检查；不能只保护 Raw 文件接口或前端入口。
-- 发布事务必须校验 Candidate 绑定的 Dependency / Visibility Manifest 完整、不可变且策略合法；审核人必须具备全部依赖 Raw Source 的读取权限。扩大到 \`kb_readers\` 时还必须有 \`kb.declassify\`。
-- Head 与每条 Release Event 保存 \`visibility_manifest_id\`。回滚必须恢复目标历史 Release 对应的同一份 Visibility Manifest，不得沿用当前 Head 的权限，也不得把受限 Snapshot 自动变成公开 Snapshot。
+- Candidate、报告、Diff、Reader、Search、Graph、Query、Citation、导出和附件读取都必须引用同一 `visibility_manifest_id` 并在服务端执行访问检查；不能只保护 Raw 文件接口或前端入口。
+- 发布事务必须校验 Candidate 绑定的 Dependency / Visibility Manifest 完整、不可变且策略合法；审核人必须具备全部依赖 Raw Source 的读取权限。扩大到 `kb_readers` 时还必须有 `kb.declassify`。
+- Head 与每条 Release Event 保存 `visibility_manifest_id`。回滚必须恢复目标历史 Release 对应的同一份 Visibility Manifest，不得沿用当前 Head 的权限，也不得把受限 Snapshot 自动变成公开 Snapshot。
 - Raw Grant 撤销后，所有读取入口按当前 Grant 重新判定；历史 Release / Approval 不会绕过当前授权。
 - Snapshot 内容 ID 与 Dependency / Visibility Manifest ID 分离。同一内容重新导入，只有 Snapshot ID、Dependency Manifest ID 和 Visibility Manifest ID 全部相同才是 no-op；若来源归属或可见性变化，必须产生新的候选 / 受控 Release 并推进 Release Sequence，不能静默复用旧权限记录。
 
@@ -258,7 +258,7 @@ Dependency Manifest 至少包含：
 }
 ~~~
 
-\`base_snapshot_id\` 与 \`base_release_sequence\` 必须在创建 Job 时从同一个 Head 事务读取并固定。后续任何 Release（包括回滚）都会推进 sequence，因此仅 Snapshot ID 相同不代表 Job 基线仍然有效。
+`base_snapshot_id` 与 `base_release_sequence` 必须在创建 Job 时从同一个 Head 事务读取并固定。后续任何 Release（包括回滚）都会推进 sequence，因此仅 Snapshot ID 相同不代表 Job 基线仍然有效。
 
 operation 为 ingest、update 或 import。Import 由平台 Snapshot Service 执行，不启动 Ingest / Update 生产 ACP；导入 Candidate 后仍进入同一必需报告与人工审核链路，AI Review 可由独立 Review Worker 执行。Ingest / Update 由 Production Worker 执行。首次 Import 的 base 可为空；后续 Import 必须同时绑定当前 Snapshot ID 和 Release Sequence。
 
@@ -274,9 +274,9 @@ Job 代表用户的一次逻辑请求；Attempt 代表某个 Worker 的一次实
 | 状态 | queued / claimed / running / validating / freezing / delivered / failed / interrupted / cancel_requested / cancelled | claimed / running / validating / freezing / succeeded / failed / interrupted / cancel_requested / cancelled |
 | 产物 | 最多一个 Candidate | 可有日志和临时产物，不得自行登记 Candidate |
 
-\`attempt_generation\` 标识 Job 的第几次实际执行，每次 Retry 严格递增；\`lease_generation\` 是 Worker / Reconciler 的 fencing token，每次所有权转移递增。Job 同时保存当前 \`active_attempt_id\`。任何旧 Attempt 的写入或交付都必须被这三个字段共同约束。
+`attempt_generation` 标识 Job 的第几次实际执行，每次 Retry 严格递增；`lease_generation` 是 Worker Lease 的 fencing token，每次 Worker 领取 / Retry 发生所有权变化时递增。Job 同时保存当前 `active_attempt_id`。Reconciler 不冒充 Worker、不续用旧 Worker Lease；它通过 SQLite 写事务串行接管已冻结制品。任何旧 Attempt 的写入或交付都必须被 active_attempt_id、attempt_generation 和 lease_generation 共同约束。
 
-每个 Job 最多一个 Candidate，逻辑唯一键为 \`candidate.job_id\`；该唯一约束只是最后一道防线，不能替代 Attempt / Freeze Intent 仲裁。若用户要基于不同输入重跑，必须创建新 Job。
+每个 Job 最多一个 Candidate，逻辑唯一键为 `candidate.job_id`；该唯一约束只是最后一道防线，不能替代 Attempt / Freeze Intent 仲裁。若用户要基于不同输入重跑，必须创建新 Job。
 
 Job 状态转换规则：
 
@@ -291,18 +291,19 @@ Job 状态转换规则：
 | claimed / running / validating / freezing | 收到取消请求 | cancel_requested；在取消与交付事务中先提交者获胜 |
 | 任一活动状态 | 不可恢复错误 | failed |
 | 任一持有 Lease 的状态 | Lease 过期 | interrupted |
+| interrupted | 当前 Attempt 有完整 FROZEN Intent、无取消且尚未 Retry | delivered，由 Reconciler 完成同一交付事务 |
 | interrupted | 确认旧 Agent 停止并显式 Retry | queued，并创建新 Attempt |
 
 Candidate 的状态独立于 Job。Job delivered 后即终态；Candidate 后续可进入 approved、rejected、changes_requested、published 或 stale，不回写 Job 状态。
 
 ### 5.3 租约和 fencing
 
-- Worker 领取 Job 时，在 SQLite 事务内校验 \`active_attempt_id\`，分配 \`worker_id\`、\`lease_expires_at\` 和递增 \`lease_generation\`。
-- Heartbeat 延长当前租约；所有进度、Freeze Intent 创建 / 更新和交付请求都必须携带当前 \`attempt_id + attempt_generation + lease_generation\`。
+- Worker 领取 Job 时，在 SQLite 事务内校验 `active_attempt_id`，分配 `worker_id`、`lease_expires_at` 和递增 `lease_generation`。Reconciler 不改变 Worker 的 lease_generation；它依赖单实例 SQLite 的写事务串行化来竞争交付与 Retry。
+- Heartbeat 延长当前租约；所有进度、Freeze Intent 创建 / 更新和交付请求都必须携带当前 `attempt_id + attempt_generation + lease_generation`。
 - 过期租约的旧 Worker 即使恢复，也不能更新状态、创建 Freeze Intent 或交付候选。
 - 每个 Attempt 的工作区完全隔离，不能复用可变目录。
 - 租约过期后标记 interrupted。确认旧 ACP / Agent 进程停止前，不启动可能重复写入的 Retry。
-- Retry 必须通过一个 SQLite 事务完成：确认 Job 尚未 delivered / cancelled；将旧 Attempt 的非终态 Freeze Intent 标记为 \`SUPERSEDED\`；递增 \`attempt_generation\` 和 \`lease_generation\`；切换 \`active_attempt_id\` 并创建新 Attempt。固定沿用 Job 的 Base、Base Release Sequence 和 Job Input Revision Set。
+- Retry 必须通过一个 SQLite 事务完成：确认 Job 尚未 delivered / cancelled；将旧 Attempt 的非终态 Freeze Intent 标记为 `SUPERSEDED`；递增 `attempt_generation` 和 `lease_generation`；切换 `active_attempt_id` 并创建新 Attempt。固定沿用 Job 的 Base、Base Release Sequence 和 Job Input Revision Set。
 - Retry 与 Reconciler 的交付事务必须竞争同一 Job 行锁 / SQLite 写事务，不能在事务外先判断再提交。
 
 ### 5.4 冻结交付协议
@@ -339,9 +340,9 @@ Intent 状态只能按以下规则转换：
 1. Worker 请求冻结；Control Plane 在一个 SQLite 事务中校验 Job 仍为 validating、无取消请求、Attempt 是 active Attempt 且 generation 匹配，然后创建 PREPARING Intent 并将 Job 转为 freezing。
 2. Control Plane 从 Attempt Workspace 复制到 staging；自行重算 Snapshot Manifest、Dependency Manifest 和 Visibility Manifest，不信任 Worker 自报摘要。
 3. 对 staging 副本运行 Lint / 必需报告；确认稳定后原子 rename 到 Artifact Store。所有制品只读后，将 Intent 转为 FROZEN。
-4. 最终 SQLite 交付事务必须同时校验：Job 仍为 freezing；\`active_attempt_id\`、\`attempt_generation\`、\`lease_generation\` 与 Intent 完全一致；Intent 仍为当前 FROZEN；没有已提交的取消请求；Candidate / Snapshot / Dependency / Visibility / Report 绑定一致。通过后在同一事务插入 Candidate、报告索引，更新 Job 为 delivered，并把 Intent 标记 COMMITTED。
-5. 若进程在 FROZEN 与 DB 提交之间崩溃，Reconciler 可以接管并提交同一 Intent，但必须在事务内重新校验上述 Job / Attempt / generation / cancellation 条件。它不依赖旧 Worker Lease，但必须先取得 Reconciler 的新 fencing token，且不得改变 active Attempt。
-6. 若 Intent 仍为 PREPARING，Reconciler 不得猜测或直接交付；先确认旧 Agent / Worker 已停止，再将 Intent 标记 ABORTED，清理 staging，Job 进入 interrupted，等待显式 Retry。
+4. 最终 SQLite 交付事务必须同时校验：Job 状态为 freezing，或因 Lease 过期进入 interrupted 但尚未 Retry；`active_attempt_id`、`attempt_generation`、`lease_generation` 与 Intent 完全一致；Intent 仍为当前 FROZEN；没有已提交的取消请求；Candidate / Snapshot / Dependency / Visibility / Report 绑定一致。通过后在同一事务插入 Candidate、报告索引，更新 Job 为 delivered，并把 Intent 标记 COMMITTED。
+5. 若进程在 FROZEN 与 DB 提交之间崩溃，Reconciler 可以接管并提交同一 Intent。Reconciler 在 BEGIN IMMEDIATE 写事务中重新校验上述 Job / Attempt / generation / cancellation 条件；不依赖旧 Worker Lease，也不修改 Worker 的 lease_generation。单实例 SQLite 保证 Reconciler 与 Retry 的最终事务串行竞争。
+6. 若 Intent 仍为 PREPARING，Reconciler 不得猜测或直接交付；先确认旧 Agent / Worker 已停止，再将 Intent 标记 ABORTED，清理 staging，Job 进入 interrupted，等待显式 Retry。只有完整、不可变且摘要已复核的 FROZEN Intent 才允许 Reconciler 完成交付。
 7. Retry 与 Reconciler 最终交付事务原子竞争：若 Reconciler 先提交，Job 已 delivered，Retry 被拒绝；若 Retry 先提交，旧 Intent 被标记 SUPERSEDED 且 generation 已递增，Reconciler 必须拒绝旧制品。旧 Intent 永远不能在新 Attempt 启动后复活。
 8. 取消与交付同样由 SQLite 事务裁决：取消先提交则 Intent ABORTED、Job cancelled；交付先提交则取消返回已交付，不得撤销 Candidate。
 9. COMMITTED 后重复交付请求返回原 Candidate；ABORTED / SUPERSEDED 制品只能作为无引用制品清理，不能再次登记。
@@ -371,7 +372,7 @@ Intent 状态只能按以下规则转换：
 }
 ~~~
 
-Candidate 一旦创建即不可变。其 \`raw_source_ids\` 和可见性必须来自整个 Candidate 的 Dependency / Visibility Manifest，不能从 Job 本次输入列表直接复制。状态：
+Candidate 一旦创建即不可变。其 `raw_source_ids` 和可见性必须来自整个 Candidate 的 Dependency / Visibility Manifest，不能从 Job 本次输入列表直接复制。状态：
 
 ~~~text
 pending_review -> approved -> published
@@ -457,7 +458,7 @@ policy_version
 - 绑定的报告 ID 集合和报告摘要
 - target_visibility；若扩大到 kb_readers，还需 declassification 权限和理由
 
-批准前服务端重新检查所有硬门禁、报告绑定、Base Snapshot 与 Base Release Sequence 是否仍有效、审核人权限和目标读者范围。审核人必须能读取 Candidate Dependency Manifest 中全部 Raw Source，并能读取需要核验的精确 Evidence Revision；扩大到 kb_readers 时还必须有 kb.declassify 权限。客户端展示的 PASS 不能替代服务端复核。
+Review Decision / Approval 必须不可变地复制 Review Round 的 `base_release_sequence`、Candidate、两个 Revision Set ID、Dependency Manifest ID、Visibility Manifest ID 和报告摘要，不能只保存一个 approve 状态。批准前服务端重新检查所有硬门禁、报告绑定、Base Snapshot 与 Base Release Sequence 是否仍有效、审核人权限和目标读者范围。审核人必须能读取 Candidate Dependency Manifest 中全部 Raw Source，并能读取需要核验的精确 Evidence Revision；扩大到 kb_readers 时还必须有 kb.declassify 权限。客户端展示的 PASS 不能替代服务端复核。
 
 
 
@@ -476,7 +477,7 @@ policy_version
 }
 ~~~
 
-SQLite 的 knowledge_base_heads 是唯一权威指针。Reader 必须在请求开始时原子读取并固定 \`current_snapshot_id + current_visibility_manifest_id + release_sequence\`。Artifact Store 中 Snapshot 目录是否存在不代表它已经正式发布。
+SQLite 的 knowledge_base_heads 是唯一权威指针。Reader 必须在请求开始时原子读取并固定 `current_snapshot_id + current_visibility_manifest_id + release_sequence`。Artifact Store 中 Snapshot 目录是否存在不代表它已经正式发布。
 
 ### 8.2 Release Event
 
@@ -489,6 +490,7 @@ SQLite 的 knowledge_base_heads 是唯一权威指针。Reader 必须在请求�
   "from_snapshot_id": "sha256:...",
   "to_snapshot_id": "sha256:...",
   "target_visibility_manifest_id": "sha256:...",
+  "rollback_target_release_id": null,
   "base_release_sequence": 12,
   "candidate_id": "candidate_...",
   "approval_id": "approval_...",
@@ -499,7 +501,7 @@ SQLite 的 knowledge_base_heads 是唯一权威指针。Reader 必须在请求�
 }
 ~~~
 
-\`sequence\` 是 Knowledge Base 级单调递增序列，initial_import、publish 和 rollback 每次都递增；任何操作都不能回退或重置它。\`base_release_sequence\` 是本次发布所依据的 Head 序列，必须与 Candidate / Approval 绑定值一致。
+`sequence` 是 Knowledge Base 级单调递增序列，initial_import、publish 和 rollback 每次都递增；任何操作都不能回退或重置它。`base_release_sequence` 是本次发布所依据的 Head 序列，必须与 Candidate / Approval 绑定值一致。
 
 首次 Import 是特殊的 initial_import Release：要求管理员显式操作、完整 Snapshot 稳定且 Lint PASS；同时必须生成 Dependency / Visibility Manifest。若有 unknown 内容，Head 可以初始化为受限状态，但普通 KB Reader 不可见；不伪装成普通 Candidate Approval。后续发布必须有有效 Approval。
 
@@ -509,11 +511,11 @@ SQLite 的 knowledge_base_heads 是唯一权威指针。Reader 必须在请求�
 
 发布事务使用 BEGIN IMMEDIATE 并校验：
 
-- \`expected_current_snapshot_id == knowledge_base_heads.current_snapshot_id\`
-- \`expected_current_release_sequence == knowledge_base_heads.release_sequence\`
-- Candidate 的 \`base_snapshot_id + base_release_sequence\` 同时等于当前 Head；不能只比较 Snapshot ID
+- `expected_current_snapshot_id == knowledge_base_heads.current_snapshot_id`
+- `expected_current_release_sequence == knowledge_base_heads.release_sequence`
+- Candidate 的 `base_snapshot_id + base_release_sequence` 同时等于当前 Head；不能只比较 Snapshot ID
 - Candidate Snapshot 已冻结，且 Candidate / Approval / Reports / Dependency Manifest / Visibility Manifest 的 ID 完全一致
-- Approval 绑定同一 \`base_release_sequence\`，报告和策略未过期，硬门禁通过
+- Approval 绑定同一 `base_release_sequence`，报告和策略未过期，硬门禁通过
 - 当前 Principal 有发布权限，且目标可见范围合法；依赖清单完整，unknown 内容不能发布给普通 Reader
 - 所需 Snapshot Index 已 ready
 
@@ -536,7 +538,7 @@ SQLite 的 knowledge_base_heads 是唯一权威指针。Reader 必须在请求�
 
 ### 8.4 Rollback
 
-Rollback 创建新的 Release Event，action=rollback，记录 from / to、操作者、理由和幂等 Key；不删除或改写旧 Release。目标 Snapshot 必须存在、曾经发布过，并恢复目标历史 Release 绑定的同一个 \`target_visibility_manifest_id\`，不得套用当前 Head 的可见性，也不得重新推断或扩大目标范围。
+Rollback 创建新的 Release Event，action=rollback，记录 from / to、操作者、理由和幂等 Key；不删除或改写旧 Release。请求必须指定 `rollback_target_release_id`，不能只指定 Snapshot ID，因为同一 Snapshot 内容可能在不同 Release 中绑定不同来源归属。目标 Snapshot 必须存在、曾经发布过，并恢复该目标历史 Release 绑定的同一个 `target_visibility_manifest_id`，不得套用当前 Head 的可见性，也不得重新推断或扩大目标范围。
 
 回滚前校验目标 Visibility Manifest 仍完整、策略允许；Reader 仍按该 Manifest 与当前 Raw Grants 做实时授权检查。若 Raw Grant 已撤销，相关用户仍不可读取，不得因回滚恢复旧权限。回滚事务使用 expected-current Snapshot + expected-current Release Sequence 原子校验；回滚成功后 sequence 继续递增，不恢复历史 sequence。此前基于旧 sequence 的 Candidate / Approval 全部 stale，即使目标 Snapshot ID 被回滚到相同值也不能复活。
 
@@ -558,18 +560,18 @@ Rollback 创建新的 Release Event，action=rollback，记录 from / to、操�
 
 | 实体 / 表 | 关键字段 | 存储位置 | 写入者 |
 |---|---|---|---|
-| knowledge_base_heads | kb_id、current_snapshot_id、sequence | SQLite | Import / Publish Service |
+| knowledge_base_heads | kb_id、current_snapshot_id、current_visibility_manifest_id、release_sequence | SQLite | Import / Publish Service |
 | snapshots | snapshot_id、manifest_path、file_count、created_by | SQLite + Artifact Store | Snapshot Service |
 | snapshot_dependency_manifests | dependency_manifest_id、snapshot_id、path_dependencies、evidence_revision_set | SQLite + Artifact Store | Snapshot / Import Service |
 | snapshot_visibility_manifests | visibility_manifest_id、dependency_manifest_id、visibility_mode、classification_status、policy_version、declassification_approval | SQLite + Artifact Store | Snapshot / Review Service |
 | production_jobs | job_id、owner、operation、base_snapshot、base_release_sequence、job_input_revision_set、active_attempt_id、attempt_generation、request_digest、status | SQLite | API / Job Service |
 | job_attempts | attempt_id、job_id、attempt_generation、worker、lease_generation、workspace、status | SQLite + jobs/ | Worker / Job Service |
 | job_events | job_id、cursor、event_type、message、created_at | SQLite | Job Service |
-| freeze_intents | intent_id、job_id、attempt_id、attempt_generation、lease_generation、candidate_id、snapshot_id、state | SQLite | Snapshot Service |
+| freeze_intents | intent_id、job_id、attempt_id、attempt_generation、lease_generation、candidate_id、snapshot_id、dependency_manifest_id、visibility_manifest_id、state | SQLite | Snapshot Service |
 | candidates | candidate_id、job_id、base_snapshot、base_release_sequence、candidate_snapshot、job_input_revision_set、candidate_evidence_revision_set、dependency_manifest_id、visibility_manifest_id、status | SQLite | Candidate Service |
 | validation_reports | report_id、type、base、candidate、job_input_revision_set、candidate_evidence_revision_set、dependency_manifest_id、visibility_manifest_id、path、status | SQLite + artifacts/reports | Validator / Review Worker |
-| review_rounds | candidate_id、round、report_set、policy_version、status | SQLite | Review Service |
-| review_decisions | approval_id、decision、principal、reason、waivers、created_at | SQLite | Review Service |
+| review_rounds | candidate_id、round、base_release_sequence、revision_set_ids、dependency_manifest_id、visibility_manifest_id、report_set、policy_version、status | SQLite | Review Service |
+| review_decisions | approval_id、decision、principal、base_release_sequence、candidate_id、revision_set_ids、dependency_manifest_id、visibility_manifest_id、reason、waivers、created_at | SQLite | Review Service |
 | release_events | release_id、sequence、from、to、target_visibility_manifest_id、base_release_sequence、action、actor、reason | SQLite | Publish Service |
 | kb_principal_grants | principal、kb_id、role | SQLite | Admin Service |
 | raw_source_grants | principal、kb_id、source_id、permission | SQLite | Admin Service |
@@ -620,7 +622,7 @@ Rollback 创建新的 Release Event，action=rollback，记录 from / to、操�
 
 1. Base Snapshot 中保留 Source-A / R0 的 Evidence。
 2. 本次 Job 只读取 Source-A / R1，并新增引用 R1 的内容。
-3. Candidate Evidence Revision Set 必须同时包含 \`(Source-A, R0)\` 与 \`(Source-A, R1)\`；Job Input Revision Set 只包含 R1。
+3. Candidate Evidence Revision Set 必须同时包含 `(Source-A, R0)` 与 `(Source-A, R1)`；Job Input Revision Set 只包含 R1。
 4. Source Verification 分别读取 R0、R1 的精确内容并校验 locator / file hash。
 5. 若 R0 不可读取或 Grant 已撤销，R0 Evidence 标记 unverified；若其关键性为 critical / unclassified，则阻断批准，不能以 R1 替代。
 
