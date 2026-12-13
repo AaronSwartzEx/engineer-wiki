@@ -54,7 +54,7 @@ Validator 位于 skills/wiki-lint/scripts/validate.py，使用 Python 标准库�
 | frontend/offline | npm 离线缓存、Manifest | apps/web/frontend/offline |
 | docs | Web 架构、目录接入、Search / Graph、ACP Worker、Parser、验收文档 | docs/web 或按主题合并到顶层 docs |
 | examples | 演示 Markdown Wiki | examples/wiki 或顶层集成测试 fixture |
-| config.yaml | 当前唯一 Web 项目配置，定义 workspace_root 和 knowledge_bases | 保留为 Monorepo 根配置；增加示例配置时另设 config.example.yaml |
+| config.yaml | 当前 Web 实例配置，定义 workspace_root、knowledge_bases 和可选 Raw Source 授权 | 每个部署实例独立提供；Monorepo 只保留 config.example.yaml 模板，不提交运行配置 |
 
 后端主要模块：
 
@@ -72,12 +72,13 @@ Validator 位于 skills/wiki-lint/scripts/validate.py，使用 Python 标准库�
 
 数据与配置边界：
 
-- 当前 Web 项目根目录的 config.yaml 定义 workspace_root 和知识库 Markdown 目录。
-- runtime/search-index 是可重建索引。
-- runtime/state/runs.sqlite3 保存会话、Run、事件和回答，当前文档标记 SQLite schema v6。
-- runtime/state/chat-views 是每轮构建的只读 Agent 查询视图。
-- 这些 runtime 路径相对于授权 workspace，不应在合并时迁入 Git 源码目录，也不能误当成 Wiki 正文。
-- 当前 settings.py 通过 Path(__file__).resolve().parents[2] 定位 Web 仓库根目录和 config.yaml。迁入 apps/web 后，该相对层级会改变；必须显式定义 Monorepo 根目录 / 配置路径，不能只移动目录而不改路径解析。
+- 当前 Web 的 config.yaml 位于 Web 项目根目录，定义 workspace_root、knowledge_bases；Knowledge Base 可显式登记 raw_sources 授权清单。
+- Wiki 内的 sources.yaml 属于知识模型，记录 Source / Revision / Evidence 来源信息；Web 配置中的 raw_sources 是 DeepQuery 访问授权，两者不是同一份配置，迁移时需要校验关联。
+- 当前 runtime/search-index 是可重建索引；runtime/state/runs.sqlite3 保存会话、Run、事件和回答（SQLite schema v6）；runtime/state/chat-views 是每轮构建的只读 Agent 查询视图。
+- 旧版 RunStore 将运行数据放在 workspace_root/runtime 下。迁移目标增加独立 runtime_root，SQLite 位置为 runtime_root/state/runs.sqlite3；未显式配置时暂时回退旧路径，保证旧数据可继续读取。
+- 每个 Web 部署实例独立提供 config.yaml、workspace 和 runtime 目录。实例配置不提交到 Monorepo；相同程序版本部署在两台机器时，各自使用本地 Wiki / Raw Sources 和本地 SQLite，不共享数据库文件。
+- 配置路径必须由启动参数 --config 显式指定；未指定时从进程工作目录读取 config.yaml。workspace_root / runtime_root 相对配置文件目录解析，Knowledge Base path / Raw Source location 相对 workspace_root 解析。
+- 当前 settings.py 通过 Path(__file__).resolve().parents[2] 定位源码根目录和 config.yaml。迁移时必须移除这种源码层级推导，不能只移动目录而不改路径解析。
 - 当前浏览器身份是匿名 Cookie 身份，只隔离浏览器会话，不是真实员工认证、知识库 ACL 或审批授权。正式审核前必须补充可信身份和服务端权限校验。
 
 当前 Web 测试包括 22 个后端测试模块、5 个前端单元测试模块和 1 个 Playwright E2E spec。CI 在 Ubuntu / Windows 使用 Python 3.11 跑后端；前端在 Node 22 下执行单测、TypeScript 检查、构建和 Chromium E2E，并在 Windows 验证 npm 离线安装和构建。
@@ -188,9 +189,18 @@ Web 的 skill_discovery.py 当前只检查两个 Skill：wiki-query 和 wiki-dee
     │   └── deployment.md
     ├── examples/
     │   └── wiki/
-    ├── config.yaml                      # 平台项目内配置，保留目录内配置方式
-    ├── config.example.yaml
+    ├── config.example.yaml             # 仅配置模板，不放置部署实例的运行配置
     └── README.md
+
+部署实例目录位于源码仓库之外，每个实例独立维护配置与数据：
+
+    instance-a/
+    ├── config.yaml
+    ├── workspace/
+    │   ├── wiki/
+    │   └── raw/
+    └── runtime/
+        └── state/runs.sqlite3
 
 这是逻辑迁移映射，不代表必须保留所有旧目录原样。迁移时需要逐项处理相对路径、Skill references、Python import、包安装、前端脚本、CI 工作目录和配置根目录。
 
@@ -198,7 +208,7 @@ Web 的 skill_discovery.py 当前只检查两个 Skill：wiki-query 和 wiki-dee
 
 | 优先级 | 问题 | 原因 / 要求 |
 |---|---|---|
-| P0 | Monorepo 根配置路径 | Web 当前按源码相对层级定位自身根目录；迁入 apps/web 后必须显式定位仓库根配置 |
+| P0 | 实例配置与路径隔离 | 每个 Web 实例必须显式选择 config.yaml、Wiki / Raw Sources 和 runtime_root；配置路径不能依赖源码目录层级，实例之间不得共用 SQLite |
 | P0 | Parser 单一版本 | Skill CLI 与 Web Python API 必须使用同一份 Parser 源码和输出契约 |
 | P0 | Skill 安装与发现 | 保留 TRAE 用户级 Skill 安装兼容，并为生产 Worker 提供统一来源 |
 | P0 | 正式 Wiki 与 Candidate 隔离 | 生产 Worker 只能写 Candidate；批准和发布必须绑定不可变快照 |
@@ -211,7 +221,7 @@ Web 的 skill_discovery.py 当前只检查两个 Skill：wiki-query 和 wiki-dee
 
 - LLM Wiki 的 Skill references 使用相对路径。迁移时应保留 Skill 目录内部引用，不要把文档移出 Skill 目录后留下失效路径。
 - wiki-lint 是 Ingest / Update 内部调用的 Validator，不应因目录重组而丢失。
-- Web 的 config.yaml 当前以 Web 项目目录为配置根；Monorepo 根配置的解析逻辑应单独测试。
+- Web 的 77 MB npm 离线缓存需要保留并继续校验锁文件与 Manifest。Parser 的 Python wheelhouse 是另一套离线交付，不可混为 npm 缓存。
 - Web 的 77 MB npm 离线缓存需要保留并继续校验锁文件与 Manifest。Parser 的 Python wheelhouse 是另一套离线交付，不可混为 npm 缓存。
 - 现有三个仓库的 License 都是 MIT；迁移时保留版权和许可文件的来源记录。
 
@@ -219,19 +229,20 @@ Web 的 skill_discovery.py 当前只检查两个 Skill：wiki-query 和 wiki-dee
 
 当前各仓库测试是分散的：Parser 测试、Web DeepQuery 测试分别在测试代码中生成 DOCX；Wiki Lint 有独立的有效 / 无效 Wiki fixture。还没有一个由三个模块共同消费的跨仓库验收样例。
 
-建议在 Monorepo 建立一份共享 fixture：
+Monorepo 已建立共享 fixture：
 
     tests/fixtures/engineering-wiki-sample/
     ├── raw/
-    │   ├── source-code/
-    │   └── design.docx                 # 由固定生成脚本生成，含段落、标题和表格
+    │   ├── src/startup.cpp
+    │   └── docs/startup-design.docx
     ├── wiki/
     │   ├── index.md
-    │   ├── modules/core.md             # 含人工编辑内容
-    │   └── sources.yaml               # 固定 Source / Revision / Evidence
+    │   ├── architecture/startup.md
+    │   └── sources.yaml
     └── expected/
-        ├── parser-locators.json
-        └── wiki-snapshot.json
+        └── document-parser-contract.json
+
+其中 startup.cpp 使用 .gitattributes 固定 LF，DOCX 按二进制文件处理；独立的标准库测试会对文件 SHA-256 和 Filesystem Revision v1 做字节级断言，并在 Windows / Linux CI 执行。
 
 验收场景：
 
@@ -254,7 +265,7 @@ Web 的 skill_discovery.py 当前只检查两个 Skill：wiki-query 和 wiki-dee
 
 仍待完成：
 
-- [ ] 建立共享 Wiki / DOCX 验收 fixture。
+- [ ] 在受支持的 Windows / Linux 环境实际运行原仓库基线测试。
 - [ ] 在受支持的 Windows / Linux 环境实际运行原仓库基线测试。
 - [ ] 用同一 DOCX 对比 CLI 与 Web Worker 的解析结果。
 - [ ] 验证旧版全局 Skill 安装、冲突检测和迁移后发现行为。

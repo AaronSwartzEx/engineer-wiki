@@ -54,7 +54,7 @@ Engineer Wiki Web 应成为整个产品的统一操作入口，覆盖所有面�
    - 批准、驳回、要求修改
    - 审核历史和发布记录
 5. **系统设置**
-   - Workspace / Knowledge Base 路径
+   - 实例级配置、Workspace / Knowledge Base 路径（见 [实例配置与数据隔离](instance-configuration.md)）
    - Raw Sources 和授权范围
    - Agent Runtime / ACP 配置与预检
    - Parser 能力和版本状态
@@ -94,6 +94,20 @@ Approved Snapshot → Publish
 ```
 
 Query / DeepQuery 仍然是只读交互式 Run；Ingest / Update 是产生候选产物的异步 Job。它们可以共用 Agent Runtime Adapter、任务存储和事件模型，但不必强行共用一个 Worker 进程或一种任务状态机。
+
+### 4.1 部署实例与数据隔离
+
+第一阶段采用**单实例部署模型**：一个 Web 进程使用一份实例配置，可以管理该实例配置中登记的多个 Knowledge Base。相同版本可以部署在不同机器，每个实例读取自己的 Wiki / Raw Sources，并写入自己的 SQLite 和运行数据。
+
+- 实际 `config.yaml` 放在部署实例目录，不提交到 Monorepo；仓库只保留配置模板。
+- Web 启动入口必须支持显式 `--config <path>`；未指定时从进程工作目录读取 `config.yaml`。不得再通过 `__file__` 的源码目录层级猜测配置位置。
+- `workspace_root` 和 `runtime_root` 相对配置文件所在目录解析；Knowledge Base 的 `path` 与显式授权的 Raw Source `location` 相对 `workspace_root` 解析。
+- 每个 Knowledge Base 的 Raw Source 必须显式登记。Wiki 内的 `sources.yaml` 记录 Source / Revision / Evidence 来源信息；Web 配置中的 `raw_sources` 是 Web / DeepQuery 的访问授权清单，两者职责不同，迁移时必须校验关联，不能自动扫描目录补授权。
+- SQLite、搜索索引、会话视图、任务临时数据和日志统一落在实例自己的 `runtime_root`；SQLite 默认位置为 `runtime_root/state/runs.sqlite3`。
+- 为兼容旧版，未配置 `runtime_root` 时暂时回退到旧位置 `workspace_root/runtime`；迁移已有 SQLite schema v6 时必须保留原数据，不能静默创建空库替代。
+- 不同实例不得共用同一个 SQLite 文件，也不依赖共享网络盘同步 SQLite。两台机器部署同一版本时，各自拥有独立配置、数据和状态。
+
+本阶段不建设一个 URL 管理多台机器 / 多个远程站点的中心平台。未来确实需要跨站点统一入口时，再增加站点注册、身份授权和 Worker 路由契约。此配置与路径约定是迁移目标，旧版 Web 当前的源码相对路径解析尚未实现该约定。
 
 ## 5. 必须保持的能力边界
 
