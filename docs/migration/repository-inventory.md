@@ -115,18 +115,20 @@ Validator 位于 skills/wiki-lint/scripts/validate.py，使用 Python 标准库�
 | Wiki Ingest / Update / DeepQuery Skill | CLI：engineer-wiki-document | Skill 文档要求在 Agent 可调用的 Python 环境安装独立包 |
 | Web DeepQuery Worker | Python API：from engineer_wiki_document import ... | Web 的 pyproject.toml 通过 [document] extra 固定引用 Parser Git Commit 409cef298a7cc57cff9540b656d1d41ba82a4961 |
 
-存在的版本漂移风险：
+当前验收结果：Skill 安装说明所对应的 Parser Commit `994437c` 与 Web 固定依赖 `409cef2`，对共享 DOCX 的 CLI / Python API 完整 JSON 输出一致；解析契约版本均为 `1.0.0`，原始 SHA-256、段落、表格和页眉 Locator 一致。当前样例未发现输出漂移。
+
+仍存在版本管理风险：
 
 1. Web 固定引用一个 Parser Git SHA。
 2. Skill 文档中的安装示例使用 Git 仓库地址，没有固定到同一 SHA。
-3. 两边虽然共享解析代码，但实际环境可能装到不同版本。
-4. Parser 的独立 Python 包版本、输出中的 PARSER_VERSION 和 Web Manifest 中记录的 parser_version 必须保持可追溯。
+3. 两边当前结果一致不代表未来任意 main 更新都兼容；迁移后必须统一源码版本并在 CI 保留 parity 测试。
+4. Parser 的 Python 分发包版本 `0.1.0`、输出中的 `PARSER_VERSION=1.0.0` 和 Web Manifest 中记录的 `parser_version` 是不同维度，必须保持可追溯。
 
 迁移建议：将 Parser 源码纳入 packages/wiki-document，保留 Python import 名 engineer_wiki_document、CLI 命令 engineer-wiki-document 和现有输出契约；由平台安装 / 离线打包流程将同一份源码安装到 Skill 与 Worker 使用的 Python 环境。取消对外 Git URL 依赖和独立 Release 流程，但不要破坏现有 CLI / API 消费者。
 
 ### 3.2 Skill 发现与安装是另一条集成边界
 
-Web 的 skill_discovery.py 当前只检查两个 Skill：wiki-query 和 wiki-deepquery；检查位置是用户级 ~/.trae-cn/skills 与 ~/.trae/skills。它只证明存在有效的 SKILL.md，不证明 ACP Agent 已加载或实际调用。
+Web 的 skill_discovery.py 当前只检查两个 Skill：wiki-query 和 wiki-deepquery；检查位置是用户级 ~/.trae-cn/skills 与 ~/.trae/skills。Phase 0 集成测试已覆盖这两个目录的发现、重复目录不同版本冲突和升级后 Fingerprint 变化。它只证明存在有效的 SKILL.md，不证明 ACP Agent 已加载或实际调用；当前返回的 agent_load_state 仍为 unknown。
 
 因此，Skills 迁入 Monorepo 后，不能假设 ACP Worker 会自动从 packages/wiki-skills 读取它们。需要明确平台 Skill 安装 / 同步机制，并保证：
 
@@ -161,7 +163,7 @@ Web 的 skill_discovery.py 当前只检查两个 Skill：wiki-query 和 wiki-dee
 - [Web CI #49067064722](https://github.com/SwartzMss/engineer-wiki-web/actions/runs/49067064722)
 - [Document CI #47980291182](https://github.com/SwartzMss/engineer-wiki-document/actions/runs/47980291182)
 
-以上是 GitHub Actions 的远端 CI 结果。本次执行环境无法直接克隆 GitHub 仓库，因此没有声称已在本地重新运行三仓库测试。迁移 PR 必须在新的 Monorepo CI 中重新执行基线测试。
+以上是三个旧仓库各自 main 的原始 CI 基线。Monorepo 另已通过固定 Commit 的跨仓库验收： [Phase 0 Cross-Repository Acceptance #49099169635](https://github.com/SwartzMss/engineer-wiki/actions/runs/49099169635)。该 Workflow 在 Ubuntu / Windows、Python 3.11 上运行三个旧仓库的现有测试及四项共享 fixture 集成测试，两个平台均为 Success。
 
 ## 5. 迁移目录映射建议
 
@@ -222,14 +224,11 @@ Web 的 skill_discovery.py 当前只检查两个 Skill：wiki-query 和 wiki-dee
 - LLM Wiki 的 Skill references 使用相对路径。迁移时应保留 Skill 目录内部引用，不要把文档移出 Skill 目录后留下失效路径。
 - wiki-lint 是 Ingest / Update 内部调用的 Validator，不应因目录重组而丢失。
 - Web 的 77 MB npm 离线缓存需要保留并继续校验锁文件与 Manifest。Parser 的 Python wheelhouse 是另一套离线交付，不可混为 npm 缓存。
-- Web 的 77 MB npm 离线缓存需要保留并继续校验锁文件与 Manifest。Parser 的 Python wheelhouse 是另一套离线交付，不可混为 npm 缓存。
 - 现有三个仓库的 License 都是 MIT；迁移时保留版权和许可文件的来源记录。
 
-## 7. 迁移验收样例设计（待实施）
+## 7. 迁移验收样例与执行结果
 
-当前各仓库测试是分散的：Parser 测试、Web DeepQuery 测试分别在测试代码中生成 DOCX；Wiki Lint 有独立的有效 / 无效 Wiki fixture。还没有一个由三个模块共同消费的跨仓库验收样例。
-
-Monorepo 已建立共享 fixture：
+Monorepo 已建立并执行共享 fixture：
 
     tests/fixtures/engineering-wiki-sample/
     ├── raw/
@@ -242,33 +241,37 @@ Monorepo 已建立共享 fixture：
     └── expected/
         └── document-parser-contract.json
 
-其中 startup.cpp 使用 .gitattributes 固定 LF，DOCX 按二进制文件处理；独立的标准库测试会对文件 SHA-256 和 Filesystem Revision v1 做字节级断言，并在 Windows / Linux CI 执行。
+其中 C++ 文件通过 `.gitattributes` 固定 LF，DOCX 按二进制文件处理；Revision 测试直接按检出后的原始字节计算 SHA-256。Windows CI 显式启用 `core.autocrlf=true` 后重新检出，Windows / Linux 均通过。
 
-验收场景：
+跨仓库验收 Workflow： [#49099169635](https://github.com/SwartzMss/engineer-wiki/actions/runs/49099169635)。
 
-1. **Wiki 兼容**：同一份含人工编辑、Source Revision 和 Evidence 的 Markdown Wiki，可由原 Skills 按 Wiki-only 规则读取，也可由 Web Reader / Search / Graph 读取。
-2. **Parser 一致性**：同一 DOCX 分别通过 CLI 和 Python API 解析，原始 SHA-256、PARSER_VERSION、段落与表格 Locator 一致。
-3. **DeepQuery 证据**：Worker 读取固定 Raw Revision，解析 DOCX，Evidence 必须绑定原始文件 SHA-256 和 block Locator；解析失败不得报告已验证。
-4. **候选校验**：在 Wiki 中加入人工编辑、隐藏文件和无效 Evidence，Validator 对完整候选计算快照并给出预期结果。
-5. **Skill 兼容**：验证已有 TRAE 全局安装、版本冲突、缺失 Skill，以及 Monorepo 安装 / 更新后的发现行为。
-6. **运行数据兼容**：验证旧 config.yaml、Wiki 路径、SQLite schema v6 和已有会话迁移策略。
+| 验收项 | 实际结果 | 说明 |
+|---|---|---|
+| Wiki Validator | PASS | 两条 Evidence 语法通过；`evidence_content_status=NOT_CHECKED`，没有把结构检查冒充语义核验 |
+| Web Reader / Search / Graph | PASS | 同一 Wiki 两页可读，人工维护备注保留，搜索命中 DOCX 结论，页面链接进入 Graph |
+| Parser CLI / Python API | PASS | Skills 使用的 CLI 与 Web 固定 Parser API 输出完整 JSON 一致；SHA-256、版本和段落 / 表格 / 页眉 Locator 一致 |
+| DeepQuery Evidence | PASS | 真实 Raw Catalog、按需物化和服务端引用校验通过，四条 DOCX Locator 绑定原始文件 SHA-256 和 Parser 版本 |
+| TRAE Skill 发现 | PASS | wiki-query / wiki-deepquery 可发现；重复目录不同版本报告 conflict；升级后 Fingerprint 变化 |
+| 旧仓库测试套件 | PASS | Wiki unittest、Document Parser pytest、Web backend pytest 均在 Windows / Linux 执行 |
+
+限制必须保留：TRAЕ ACP 没有可移植的接口证明 Skill 已被 Agent 加载或真实调用。CI 只验证安装文件发现、冲突和 Fingerprint，不代表已经完成真实 ACP 对话验收。SQLite schema v6 / 实例配置的备份恢复演练属于 Phase 1 部署迁移，不在本次共享 fixture 验收中。
 
 ## 8. 本 Issue 状态
 
 已完成：
 
-- [x] 获取三个仓库的 main Tree 和固定 commit 基线。
-- [x] 盘点主要模块、目录、入口和跨仓库依赖。
-- [x] 检查现有配置、运行数据边界、Skill 发现和离线交付方式。
-- [x] 检查三个仓库最新 main Push CI 状态。
-- [x] 给出初步迁移目录映射和主要风险。
+- [x] 获取三个仓库的固定 Commit / Tree 基线并盘点模块、入口、依赖、配置、数据和 CI。
+- [x] 建立含人工维护内容、Raw Revision 和 Evidence 的共享 Wiki / DOCX fixture。
+- [x] 固定 Windows / Linux 下 fixture 原始字节和 Filesystem Revision v1。
+- [x] 在 Windows / Linux 实际运行三个旧仓库的基线测试。
+- [x] 用同一 DOCX 对比 Skill CLI 与 Web Worker Python API 输出。
+- [x] 验证 Web DeepQuery 对 DOCX Evidence Locator、原始 SHA-256 和 Parser 版本的绑定。
+- [x] 验证 Web Reader / Search / Graph 消费同一份 Wiki。
+- [x] 验证旧版 TRAE Skill 的发现、冲突和 Fingerprint 更新行为。
 
 仍待完成：
 
-- [ ] 在受支持的 Windows / Linux 环境实际运行原仓库基线测试。
-- [ ] 在受支持的 Windows / Linux 环境实际运行原仓库基线测试。
-- [ ] 用同一 DOCX 对比 CLI 与 Web Worker 的解析结果。
-- [ ] 验证旧版全局 Skill 安装、冲突检测和迁移后发现行为。
-- [ ] 完成现有 Web SQLite / 配置迁移的实际演练。
+- [ ] 在受支持的 TRAE ACP 环境中人工执行 wiki-query / wiki-deepquery，确认真实 Agent 能加载并使用旧版 Skill；不能以文件发现结果代替。
+- [ ] Phase 1 部署迁移时，对旧 config.yaml、SQLite schema v6 和已有会话执行备份 / 恢复演练。
 
-因此，当前是**源码盘点已完成第一轮，跨模块迁移验收尚未完成**。本 Issue 暂不关闭；完成共享样例和基线验证后，再进入 Phase 1 迁移。
+因此，**Phase 0 的可自动化兼容性基线已完成**；真实 ACP 调用留作运行环境验收，配置 / SQLite 迁移演练纳入 Phase 1。Issue #2 暂不因静态 Skill 发现而宣称全部验收完成。
