@@ -1,0 +1,6 @@
+schema_version: 1 # schema version
+sources: # registered Raw sources
+  - id: product-code
+    adapter: git
+    location: ../product
+    revision: 0123456789abcdef0123456789abcdef01234567

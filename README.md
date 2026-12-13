@@ -6,7 +6,7 @@
 
 ## 当前阶段
 
-本仓库是统一 Monorepo 主仓库，按阶段迁移三个现有仓库的能力。当前已完成 Phase 0 的跨仓库自动化基线和 Snapshot / Job / Review / Authorization 契约设计；Phase 1 正在迁移代码。
+本仓库是统一 Monorepo 主仓库，按阶段迁移三个现有仓库的能力。Phase 0 跨仓兼容基线和 Snapshot / Job / Review / Authorization 契约已建立；Phase 1 已迁入 Document Parser 和 Wiki Skills，正在迁移 Web。
 
 - 总体规划：[Issue #1](https://github.com/SwartzMss/engineer-wiki/issues/1)
 - 三仓库盘点与兼容验收：[Issue #2](https://github.com/SwartzMss/engineer-wiki/issues/2)
@@ -16,22 +16,24 @@
 - [Data Contracts](docs/data-contracts.md)
 - [Repository Inventory](docs/migration/repository-inventory.md)
 - [Phase 0 Acceptance](docs/migration/phase0-acceptance.md)
+- [Phase 1 Parser Migration](docs/migration/phase1-parser.md)
+- [Phase 1 Skills Migration](docs/migration/phase1-skills.md)
 
 ## Monorepo 布局
 
 | 路径 | 职责 | 迁移状态 |
 |---|---|---|
-| `packages/wiki-document` | DOCX Parser Python API、CLI、测试和离线 wheelhouse 构建 | 本 PR 迁入 |
-| `packages/wiki-skills` | Wiki Init / Ingest / Query / DeepQuery / Update Skills 与 Validator | 待迁移 |
+| `packages/wiki-document` | DOCX Parser Python API、CLI、测试和离线 wheelhouse 构建 | 已迁入（PR #15） |
+| `packages/wiki-skills` | 聚合入口、五个独立 Skills、Validator、统一安装器和离线 bundle | 本 PR 迁入 |
 | `apps/web` | React / FastAPI 工作台、Reader、Search、Graph、ACP Workers | 待迁移 |
 
 ## 现有项目
 
 | 仓库 | 当前职责 |
 |---|---|
-| [engineer-llm-wiki](https://github.com/SwartzMss/engineer-llm-wiki) | Wiki Skills、知识模型、Source / Revision / Evidence、候选校验 |
-| [engineer-wiki-web](https://github.com/SwartzMss/engineer-wiki-web) | React / FastAPI 工作台、Reader、Search、Graph、ACP Query / DeepQuery |
-| [engineer-wiki-document](https://github.com/SwartzMss/engineer-wiki-document) | DOCX 解析能力的迁移前来源；迁移验收完成前保留 |
+| [engineer-llm-wiki](https://github.com/SwartzMss/engineer-llm-wiki) | Skills 迁移前来源；验收完成前保留 |
+| [engineer-wiki-web](https://github.com/SwartzMss/engineer-wiki-web) | Web 前后端和 ACP Query / DeepQuery 的迁移前来源；验收完成前保留 |
+| [engineer-wiki-document](https://github.com/SwartzMss/engineer-wiki-document) | Parser 迁移前来源；验收完成前保留 |
 
 ## 迁移原则
 
