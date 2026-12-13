@@ -6,15 +6,24 @@
 
 ## 当前阶段
 
-本仓库是新建的统一 Monorepo 主仓库，按阶段迁移三个现有仓库的能力；迁移前基线和数据契约以文档为准。
+本仓库是统一 Monorepo 主仓库，按阶段迁移三个现有仓库的能力。当前已完成 Phase 0 的跨仓库自动化基线和 Snapshot / Job / Review / Authorization 契约设计；Phase 1 正在迁移代码。
 
 - 总体规划：[Issue #1](https://github.com/SwartzMss/engineer-wiki/issues/1)
 - 三仓库盘点与兼容验收：[Issue #2](https://github.com/SwartzMss/engineer-wiki/issues/2)
 - 快照、任务、发布与授权契约：[Issue #3](https://github.com/SwartzMss/engineer-wiki/issues/3)
+- Monorepo 迁移：[Issue #4](https://github.com/SwartzMss/engineer-wiki/issues/4)
 - [Architecture](docs/architecture.md)
 - [Data Contracts](docs/data-contracts.md)
 - [Repository Inventory](docs/migration/repository-inventory.md)
 - [Phase 0 Acceptance](docs/migration/phase0-acceptance.md)
+
+## Monorepo 布局
+
+| 路径 | 职责 | 迁移状态 |
+|---|---|---|
+| `packages/wiki-document` | DOCX Parser Python API、CLI、测试和离线 wheelhouse 构建 | 本 PR 迁入 |
+| `packages/wiki-skills` | Wiki Init / Ingest / Query / DeepQuery / Update Skills 与 Validator | 待迁移 |
+| `apps/web` | React / FastAPI 工作台、Reader、Search、Graph、ACP Workers | 待迁移 |
 
 ## 现有项目
 
@@ -22,7 +31,7 @@
 |---|---|
 | [engineer-llm-wiki](https://github.com/SwartzMss/engineer-llm-wiki) | Wiki Skills、知识模型、Source / Revision / Evidence、候选校验 |
 | [engineer-wiki-web](https://github.com/SwartzMss/engineer-wiki-web) | React / FastAPI 工作台、Reader、Search、Graph、ACP Query / DeepQuery |
-| [engineer-wiki-document](https://github.com/SwartzMss/engineer-wiki-document) | DOCX 解析 Python API、CLI 与离线依赖 |
+| [engineer-wiki-document](https://github.com/SwartzMss/engineer-wiki-document) | DOCX 解析能力的迁移前来源；迁移验收完成前保留 |
 
 ## 迁移原则
 
