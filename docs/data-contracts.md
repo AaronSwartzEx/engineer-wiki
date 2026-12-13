@@ -100,8 +100,8 @@ Raw Source 的配置 ID、Wiki `sources.yaml` 中的来源记录和 Principal �
 - 规范化方式同上，但数组按 `(source_id, adapter, revision)` 字典序排列。
 - 增量 Update 必须保留未修改页面中的历史 Evidence，因此该集合可能包含本次 Job 没有读取的历史 Revision。
 - Source Verification 必须按每条 Evidence 的 `(source_id, revision)` 获取精确版本并核验，不能只检查 Job Input Revision Set。
-- 每次读取历史 Revision 都重新校验当前 Principal 的 `raw.read` Grant。若历史 Git Commit / Filesystem Revision 不存在、不可读取或授权不足，该 Evidence 标记为 `unverified`，再按关键性执行门禁；不得用最新 Revision 替代。
-- Adapter 必须提供按不可变 Revision 读取的能力。Filesystem Revision 若无法长期保留或重建，应明确报告不可核验，不得声称已验证。
+- 每次读取历史 Revision 都重新校验当前 Principal 的 `raw.read` Grant，并区分授权状态与内容可用性：当前 Grant 缺失、Source 不在 allow-list 或绑定不匹配，记为 ACCESS_DENIED，不得伪装成普通历史缺失，也不可 waiver；当前 Grant 有效但精确 Git Commit / Filesystem Revision 已不存在或无法恢复，记为 REVISION_UNAVAILABLE，对应 Evidence 为 unverified，再按关键性执行门禁；临时 Adapter 故障记为 RETRYABLE_ERROR，重试前不可 waiver；Locator / 文件摘要与实际内容矛盾记为 contradicted 并硬阻断。任何情况都不得用最新 Revision 替代。
+- Adapter 必须提供按不可变 Revision 读取的能力。Filesystem Revision 若无法长期保留或重建，应明确报告 REVISION_UNAVAILABLE，不得声称已验证。
 
 ### 3.4 Evidence
 
@@ -150,7 +150,7 @@ v1 采用按 Knowledge Base 授权的轻量 Role；一个 Principal 可有多个
 | publisher | 发布已批准 Candidate、执行回滚 |
 | admin | 配置 KB、显式 Import、管理 KB / Raw Grant、管理发布策略 |
 
-角色可组合；是否允许同一人同时生产、审核和发布由实例策略决定。首期不强制四眼审批，但所有动作必须记录可信 Principal。具有 kb.declassify 特殊权限的审核人才能批准扩大 Raw 派生内容的读者范围。
+角色可组合；是否允许同一人同时生产、审核和发布由实例策略决定。首期不强制四眼审批，但所有动作必须记录可信 Principal。kb.dependency.reduce 与 kb.declassify 是独立的特殊权限：前者只允许审核已移除 Raw 派生内容的依赖缩减，后者只允许批准扩大 Raw 派生内容的读者范围；二者必须显式授予，不能由 reviewer / admin Role 自动推导。
 
 ### 4.3 Raw Grant
 
@@ -192,7 +192,15 @@ Dependency Manifest 至少包含：
           "source_id": "project-source",
           "revision": "0123456789abcdef0123456789abcdef01234567"
         }
-      ]
+      ],
+      "lineage": [
+        {
+          "base_snapshot_id": "sha256:...",
+          "base_path": "wiki/startup.md",
+          "relation": "same_path_modified"
+        }
+      ],
+      "dependency_reduction_approval_ids": []
     },
     {
       "path": "wiki/overview.md",
@@ -238,13 +246,16 @@ Dependency Manifest 至少包含：
 - 无法确认来源的文件标记为 `unknown`，不能推断为公开内容；导入可保留为 quarantined Snapshot，但正常 Reader API 不可读取，只有原 Import 操作者可通过专用分类预览访问，且必须仍具备源目录读取权限和 `kb.import`。
 - 后续补齐归属时生成新的 Dependency / Visibility Manifest，并进入审核或受控管理操作；不能原地覆盖历史 Manifest。
 
-**增量 Update 的依赖继承：**
+**增量 Update 的依赖继承与内容血缘：**
 
-- 以 Base Snapshot 的 Dependency Manifest 为起点。
-- 未修改文件逐路径继承原有分类和 Evidence 依赖；本次 Job 没有读取某个 Raw Source，不代表可以删除旧依赖。
-- 新增或修改文件必须从其最终 Evidence 和显式归属声明重新计算依赖；若无法确定则标记 `unknown`。
-- 删除文件时移除该路径依赖；重命名按“旧路径删除 + 新路径新增”处理，新路径必须重新建立归属。
-- Candidate 的依赖并集由所有最终保留文件计算，不能直接使用 Job Input Revision Set 代替。
+- 以 Base Snapshot 的 Dependency Manifest 为起点。Raw 依赖跟随内容血缘，不跟随当前路径，也不能只根据 Candidate 最终 Evidence 重算。
+- 同路径文件只要在 Base 中存在，无论内容摘要是否变化，都必须继承该路径的全部原依赖；标题修改、格式调整或 Evidence 未覆盖旧段落，都不能自动缩小依赖。
+- 移动、复制、拆分或合并文件时，Candidate 必须为每个输出文件提供 lineage，列出 base_snapshot_id、base_path 和关系类型（moved、copied、split、merged）。多个来源的依赖取并集。内容摘要完全相同且 Base 匹配唯一时，服务端可自动建立血缘；匹配不唯一时必须合并所有可能来源的依赖，不能任选一个。移动后同时修改内容、复制后再编辑等情况必须显式提供血缘映射。
+- 最终 Evidence 和显式 Raw 来源声明只能增加依赖，不能覆盖或删除从 Base 血缘继承的依赖。新文件若无法证明为独立非 Raw 内容、也没有完整血缘映射，必须标记 unknown，不能因缺少 Evidence 自动变成 declared_non_raw。
+- 删除一个文件只移除该路径自身的依赖；若任一保留文件的 lineage 仍指向它，来源依赖必须继续保留。无法确定某个新路径是否保留了旧内容时，按 unknown 处理并隔离。
+- 对修改后仍保留的文件，普通编辑、Diff、Evidence 缺失或文本片段删除都不能自动缩小来源依赖。只有显式 Dependency Reduction Review 才能移除某个来源：审核人必须同时具有该 Source 的当前 raw.read Grant 和 kb.dependency.reduce 权限，检查对应历史来源 Revision 与最终 Candidate 文件，确认受限派生内容已完全移除，并记录被移除的 Source、Base Snapshot / 路径、Candidate Snapshot / 路径 / 文件摘要、精确 Revision、理由、审核人和时间。新 Dependency Manifest 必须引用该不可变审批记录。若历史 Revision 不可用或审核人没有 Grant，不能批准依赖缩减；只能保守保留原依赖。
+- kb.dependency.reduce 只用于证明内容依赖已移除；若内容仍然 Raw-derived、只是希望扩大读者范围，必须另走 kb.declassify，不能以依赖缩减代替公开审批。
+- Candidate 的依赖并集由所有最终保留文件及其完整 lineage 计算，不能直接使用 Job Input Revision Set 代替。
 
 **统一执行点：**
 
@@ -447,7 +458,9 @@ Lint 不读取 Raw 时，两个 Revision Set 字段可以为 null；Source Verif
 
 - 每条 Evidence 的关键性为 critical、non_critical 或 unclassified；未分类按 critical 处理。
 - contradicted 一律阻断；critical / unclassified 的 unverified 阻断。
-- non-critical 的 unverified 可由具备批准权限的人逐项 waiver，必须保存 finding_id、report_id、理由、Principal 和时间。
+- 只有 failure_code=REVISION_UNAVAILABLE 的 non-critical Evidence 才允许逐项 waiver。审核人必须具有该 Source 的当前 raw.read Grant 和批准权限；Waiver 记录 finding_id、report_id、source_id、revision、failure_code、理由、Principal、Grant 检查结果和时间。
+- ACCESS_DENIED 不可 waiver；RETRYABLE_ERROR 必须重试或按失败处理，不得以 Waiver 掩盖；contradicted、关键 / 未分类 Evidence 未核验均硬阻断。
+- Waiver 不把 unverified 改成 verified，不移除 Dependency Manifest 中的 Raw 依赖，也不代表内容已安全公开。Waiver 仅可在默认 source_intersection 范围下满足 non-critical Evidence 的批准门禁；若申请 kb_readers declassification 或 Dependency Reduction，相关 Evidence 必须全部可核验，不能依赖 Waiver。
 - AI Review 的非阻断建议可被接受或记录理由后豁免。
 - Lint BLOCKED / ISSUES、报告缺失、绑定失效、关键 Evidence 未核验或任何 Evidence 矛盾均不可 waiver。
 
@@ -478,7 +491,7 @@ policy_version
 - 绑定的报告 ID 集合和报告摘要
 - target_visibility；若扩大到 kb_readers，还需 declassification 权限和理由
 
-Review Decision / Approval 必须不可变地复制 Review Round 的 `base_release_sequence`、Candidate、两个 Revision Set ID、Dependency Manifest ID、Visibility Manifest ID 和报告摘要，不能只保存一个 approve 状态。若 target_visibility 为 `kb_readers`，Approval 还必须绑定该次 declassification 的目标范围、授权人和理由。批准前服务端重新检查所有硬门禁、报告绑定、Base Snapshot 与 Base Release Sequence 是否仍有效、审核人权限和目标读者范围。审核人必须能读取 Candidate Dependency Manifest 中全部 Raw Source，并能读取需要核验的精确 Evidence Revision；扩大到 kb_readers 时还必须有 kb.declassify 权限。客户端展示的 PASS 不能替代服务端复核。
+Review Decision / Approval 必须不可变地复制 Review Round 的 `base_release_sequence`、Candidate、两个 Revision Set ID、Dependency Manifest ID、Visibility Manifest ID 和报告摘要，不能只保存一个 approve 状态。若 target_visibility 为 `kb_readers`，Approval 还必须绑定该次 declassification 的目标范围、授权人和理由。批准前服务端重新检查所有硬门禁、报告绑定、Base Snapshot 与 Base Release Sequence 是否仍有效、审核人权限和目标读者范围。审核人必须持有 Candidate Dependency Manifest 中全部 Raw Source 的当前 `raw.read` Grant；对可用的 Evidence Revision，Source Verification 必须已按精确 Revision 核验。若某条 non-critical Evidence 因 `REVISION_UNAVAILABLE` 无法读取，审核人可以在保有该 Source 当前 Grant 的前提下查看不可用诊断并逐项 Waiver，不要求其读取不存在的 Revision；这不适用于 `ACCESS_DENIED` 或 `RETRYABLE_ERROR`。Dependency Reduction 还必须具有 `kb.dependency.reduce`，并实际读取被移除依赖对应的精确历史 Revision 与最终 Candidate 文件；历史内容不可用时不得批准缩减。扩大到 `kb_readers` 时还必须有 `kb.declassify`，且相关 Evidence 不得依赖 Waiver。客户端展示的 PASS 不能替代服务端复核。
 
 
 
@@ -569,9 +582,11 @@ Rollback 创建新的 Release Event，action=rollback，记录 from / to、操�
 - Index 的逻辑主键为 (knowledge_base_id, snapshot_id, index_type, index_version)。
 - Index 状态为 building / ready / failed；只读 ready 索引。
 - 新 Snapshot 发布前准备好必需索引；失败不改变 Head。旧索引保留以支持回滚和历史引用。
-- 每个 Reader / Search / Graph / Query 请求固定一个 Snapshot ID，所有页面、摘要、图谱节点和引用返回该 ID。
-- Query Citation：knowledge_base_id + snapshot_id + page_path + optional heading/anchor。
-- DeepQuery Citation：Query Citation + run_input_revision_set_id + source_id + revision + path + locator + file_sha256 + parser_version。Candidate 的 Evidence Citation 另绑定 candidate_evidence_revision_set_id；不能把本次 Run / Job 的输入 Revision Set 当作整个 Candidate 的历史证据集合。
+- 每个 Reader / Search / Graph / Query 请求固定一个 Snapshot ID 和与之对应的 visibility_manifest_id，所有页面、摘要、图谱节点和引用返回同一版本对。
+- Query Citation：knowledge_base_id + snapshot_id + visibility_manifest_id + page_path + optional heading/anchor。
+- DeepQuery Citation：knowledge_base_id + wiki_snapshot_id + visibility_manifest_id + run_input_revision_set_id + source_id + revision + path + locator + file_sha256 + parser_version。这里的 visibility_manifest_id 始终指向该引用所绑定的 Wiki Snapshot 的可见性版本；Candidate Evidence Citation 另绑定整个 candidate_evidence_revision_set_id。
+- Citation 是不可变的历史定位信息，不是永久授权凭证。解析时必须校验 Visibility Manifest 确实属于引用的 KB / Snapshot，再按请求时 Principal 的当前 KB Role 和 Raw Grant 重新授权；历史 Manifest 或历史 Approval 不恢复已撤销的 Grant。
+- 若历史 Snapshot / Visibility Manifest 不存在、摘要不匹配或当前 Principal 不再有权访问，返回不可解析 / ACCESS_DENIED；禁止静默替换为当前 Head 的 Snapshot 或 Visibility Manifest。
 - Snapshot ID 过期或制品缺失时返回不可解析状态，不允许静默解析到当前最新版。
 
 ## 10. 逻辑持久化映射
@@ -582,7 +597,7 @@ Rollback 创建新的 Release Event，action=rollback，记录 from / to、操�
 |---|---|---|---|
 | knowledge_base_heads | kb_id、current_snapshot_id、current_visibility_manifest_id、release_sequence | SQLite | Import / Publish Service |
 | snapshots | snapshot_id、manifest_path、file_count、created_by | SQLite + Artifact Store | Snapshot Service |
-| snapshot_dependency_manifests | dependency_manifest_id、snapshot_id、path_dependencies、candidate_evidence_revision_set_id | SQLite + Artifact Store | Snapshot / Import Service |
+| snapshot_dependency_manifests | dependency_manifest_id、snapshot_id、path_dependencies、file_lineage、dependency_reduction_approval_ids、candidate_evidence_revision_set_id | SQLite + Artifact Store | Snapshot / Import Service |
 | snapshot_visibility_manifests | visibility_manifest_id、dependency_manifest_id、visibility_mode、classification_status、target_scope、policy_version | SQLite + Artifact Store | Snapshot Service |
 | production_jobs | job_id、owner、operation、base_snapshot、base_release_sequence、job_input_revision_set、active_attempt_id、attempt_generation、request_digest、status | SQLite | API / Job Service |
 | job_attempts | attempt_id、job_id、attempt_generation、worker、lease_generation、workspace、status | SQLite + jobs/ | Worker / Job Service |
@@ -591,7 +606,7 @@ Rollback 创建新的 Release Event，action=rollback，记录 from / to、操�
 | candidates | candidate_id、job_id、base_snapshot、base_release_sequence、candidate_snapshot、job_input_revision_set、candidate_evidence_revision_set、dependency_manifest_id、visibility_manifest_id、status | SQLite | Candidate Service |
 | validation_reports | report_id、type、base、candidate、job_input_revision_set、candidate_evidence_revision_set、dependency_manifest_id、visibility_manifest_id、path、status | SQLite + artifacts/reports | Validator / Review Worker |
 | review_rounds | candidate_id、round、base_release_sequence、revision_set_ids、dependency_manifest_id、visibility_manifest_id、report_set、policy_version、status | SQLite | Review Service |
-| review_decisions | approval_id、decision、principal、base_release_sequence、candidate_id、revision_set_ids、dependency_manifest_id、visibility_manifest_id、target_visibility_scope、reason、waivers、created_at | SQLite | Review Service |
+| review_decisions | approval_id、decision、principal、base_release_sequence、candidate_id、revision_set_ids、dependency_manifest_id、visibility_manifest_id、target_visibility_scope、reason、waivers、dependency_reduction_approvals、created_at | SQLite | Review Service |
 | release_events | release_id、sequence、from、to、target_visibility_manifest_id、rollback_target_release_id、base_release_sequence、action、actor、reason | SQLite | Publish Service |
 | kb_principal_grants | principal、kb_id、role | SQLite | Admin Service |
 | raw_source_grants | principal、kb_id、source_id、permission | SQLite | Admin Service |
@@ -642,9 +657,9 @@ Rollback 创建新的 Release Event，action=rollback，记录 from / to、操�
 
 1. Base Snapshot 中保留 Source-A / R0 的 Evidence。
 2. 本次 Job 只读取 Source-A / R1，并新增引用 R1 的内容。
-3. Candidate Evidence Revision Set 必须同时包含 `(Source-A, R0)` 与 `(Source-A, R1)`；Job Input Revision Set 只包含 R1。
+3. Candidate Evidence Revision Set 必须同时包含 (Source-A, R0) 与 (Source-A, R1)；Job Input Revision Set 只包含 R1。
 4. Source Verification 分别读取 R0、R1 的精确内容并校验 locator / file hash。
-5. 若 R0 不可读取或 Grant 已撤销，R0 Evidence 标记 unverified；若其关键性为 critical / unclassified，则阻断批准，不能以 R1 替代。
+5. 若审核人仍有 Source-A 的当前 Grant，但 R0 已被仓库清理，R0 标记 unverified / REVISION_UNAVAILABLE；若为 non-critical，可逐项 Waiver 并保留 Raw-A 依赖，只能按 source_intersection 发布。若审核人没有当前 Grant，记为 ACCESS_DENIED，不得 Waiver；critical / unclassified 仍阻断。
 
 ### 11.5 首次 Import 的未知来源
 
@@ -652,6 +667,25 @@ Rollback 创建新的 Release Event，action=rollback，记录 from / to、操�
 2. 已确认非 Raw 的文件标记 declared_non_raw；能识别来源的文件标记 raw_derived；无法确认的文件标记 unknown。
 3. unknown_paths 非空时，Visibility Manifest 标记 unclassified / quarantined；普通 Reader API 无权读取内容，仅原 Import 操作者可在仍具备源目录读取权限和 kb.import 时使用专用分类预览。
 4. 补齐依赖映射后生成新的 Dependency / Visibility Manifest，经过规定的审核或受控发布；不能把旧 Manifest 原地改成公开。
+
+### 11.6 修改、移动和复制后的 Raw 内容血缘
+
+1. Base Snapshot 的 wiki/startup.md 含 Raw-A 派生段落，Candidate 只修改标题，且最终 Evidence 没有覆盖该段落；新文件必须继承 Raw-A。
+2. 将该页移动到新路径、复制到另一页，或拆分 / 合并到多个页面时，所有输出文件通过 lineage 映射继承来源依赖；复制与移动不能清除 Raw-A。
+3. 仅删除旧路径不够；只要任何保留文件仍引用该来源血缘，Candidate 的 Raw 依赖并集仍包含 Raw-A。
+4. 若要从修改后的保留文件中移除 Raw-A，必须通过 kb.dependency.reduce 审批，审核人读取精确历史 Revision 和最终文件并留下不可变记录；历史 Revision 不可用时不得缩减。缺少或无法确认血缘时标记 unknown 并隔离。
+
+### 11.7 相同 Snapshot 的历史可见性引用
+
+1. 同一 snapshot_id 曾分别绑定 Visibility Manifest V0、V1。
+2. 在 V0 下生成的 Query / DeepQuery Citation 必须保留 V0 的 visibility_manifest_id，不能只存 Snapshot ID。
+3. 解析历史引用时先确认 V0 确实属于该 Snapshot，再按当前 Principal 的 KB Role / Raw Grant 重新授权；Grant 撤销后拒绝访问，不得替换为 V1 或当前 Head 的 Manifest。
+
+### 11.8 历史 Revision 不可用与授权不足
+
+1. Reviewer 仍有 Source-A 的当前 raw.read Grant，但精确历史 Revision R0 已不可恢复：标记 REVISION_UNAVAILABLE。
+2. 若 Evidence 为 non-critical，可基于失败诊断逐项 Waiver；Evidence 仍为 unverified，Raw 依赖不变，发布范围仍为 source_intersection。
+3. 若 Reviewer 缺少当前 Grant，标记 ACCESS_DENIED，不允许 Waiver；若 Evidence 为 critical / unclassified，或错误为临时故障 / 内容矛盾，同样不能放行。
 
 ## 12. 按依赖排序的 PR 计划
 

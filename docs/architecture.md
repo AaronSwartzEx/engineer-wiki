@@ -168,7 +168,7 @@ flowchart TD
 
 ### 4.3 后续外部编辑
 
-用户在原始目录中编辑，不会自动改变 Web 读者看到的内容。用户必须显式执行 Import；平台将目录冻结为 Candidate，与当前正式 Snapshot 计算 Diff，并进入同一审核报告链路（Lint、来源核验、AI Review）。Import 不启动 Ingest / Update 生产 ACP，但可以由独立 Review Worker 生成 AI Review 报告。Import Candidate 同样需要生成完整 Dependency / Visibility Manifest：未修改文件继承 Base 依赖，修改 / 新增文件重新解析 Evidence 和显式归属，删除文件移除对应依赖。发布前 Reader 始终读取旧 Head 和旧 Visibility Manifest。
+用户在原始目录中编辑，不会自动改变 Web 读者看到的内容。用户必须显式执行 Import；平台将目录冻结为 Candidate，与当前正式 Snapshot 计算 Diff，并进入同一审核报告链路（Lint、来源核验、AI Review）。Import 不启动 Ingest / Update 生产 ACP，但可以由独立 Review Worker 生成 AI Review 报告。Import Candidate 同样需要生成完整 Dependency / Visibility Manifest：同路径文件无论是否修改都继承 Base 依赖；移动、复制、拆分、合并文件必须通过 lineage 映射继承所有来源依赖；新 Evidence 只能增加依赖。只有整文件删除且没有保留输出继续引用该血缘时才移除对应依赖；缩减修改后文件的依赖必须通过 kb.dependency.reduce 审批。发布前 Reader 始终读取旧 Head 和旧 Visibility Manifest。
 
 ## 5. Ingest / Update 生产链路
 
@@ -194,7 +194,7 @@ flowchart TD
 - Worker 每次执行都创建新的 Attempt ID / attempt_generation / 工作区；lease_generation 作为独立 fencing token。
 - Worker 可写 Attempt Workspace，不能写 Artifact Store、正式 Head 或审批记录。
 - Candidate 的 `candidate_evidence_revision_set_id` 从整个 Candidate 的 Evidence 计算，允许同一 Source 同时引用多个历史 Revision；不能用 Job Input Revision Set 代替。
-- Candidate 的 Raw 依赖由 Base 未修改内容继承，并与本次新增 / 修改内容的 Evidence 依赖合并；删除内容移除依赖，未知归属进入受限状态。
+- Candidate 的 Raw 依赖按内容血缘继承：同路径修改仍继承 Base 全部依赖；移动、复制、拆分、合并通过 lineage 映射继承来源依赖；新增 Evidence 只增加依赖。整文件删除且无保留输出引用该血缘时才移除路径依赖；修改后文件要缩减依赖必须通过 kb.dependency.reduce 审批，无法确认血缘则进入 quarantined。
 - Lint、Source Verification 和 AI Review 报告绑定 Base / Candidate、两个 Revision Set、Dependency / Visibility Manifest 和策略版本。
 - Snapshot 可稳定冻结但报告发现问题时，Candidate 仍可交付供审核 / 要求修改；阻断状态必须保留。无法建立稳定、安全的完整清单时不得冻结 Candidate。
 - Job delivered 与 Candidate 插入在同一 SQLite 事务中完成；唯一约束是最后防线，交付权由 active Attempt 与 Freeze Intent 状态机仲裁。
@@ -223,7 +223,7 @@ Candidate 的状态与 Job 状态独立：Job delivered 后 Candidate 进入 pen
 ### 6.1 三层检查不能混为一谈
 
 1. **Lint**：确定性结构校验。只证明文件清单、Markdown 链接、Source Registry 和 Evidence 语法等结构条件；evidence_content_status=NOT_CHECKED 不代表 Evidence 已被来源核验。
-2. **Source Verification**：对 Candidate 中每条 Evidence 的 `(source_id, revision)` 精确读取并核验 Locator、文件摘要和解析器版本。Candidate 可能同时保留同一 Source 的 R0、R1；本次 Job 的输入版本不能代替完整 Evidence Revision 集合。历史版本不可读取或授权不足时标记 unverified，再按关键性应用门禁。
+2. **Source Verification**：对 Candidate 中每条 Evidence 的 `(source_id, revision)` 精确读取并核验 Locator、文件摘要和解析器版本。Candidate 可能同时保留同一 Source 的 R0、R1；本次 Job 的输入版本不能代替完整 Evidence Revision 集合。必须区分 ACCESS_DENIED（当前 Grant 不足，不可 Waiver）、REVISION_UNAVAILABLE（Grant 有效但历史内容不可恢复，可按 non-critical 规则 Waiver）和 RETRYABLE_ERROR（必须重试）；内容矛盾记为 contradicted 并硬阻断。
 3. **AI Review**：对 Candidate 与 Base 的差异进行独立语义复核，记录发现、建议和检查覆盖范围。
 
 每份报告都是不可变制品。缺失、失败、覆盖不足、绑定错误或与当前 Candidate 不匹配都必须显式呈现，不能用一个总的 PASS 掩盖。
@@ -234,8 +234,8 @@ Candidate 的状态与 Job 状态独立：Job delivered 后 Candidate 进入 pen
 - 必需报告缺失、未完成、绑定的 Base / Candidate / Job Input Revision Set / Candidate Evidence Revision Set / Dependency Manifest / Visibility Manifest 不一致：阻断。
 - 任一 Evidence 与结论矛盾：阻断。
 - 未分类的 Evidence 默认按关键 Evidence 处理；关键 Evidence 无法核验：阻断。
-- 非关键 Evidence 的覆盖缺口、AI Review 的非阻断改进建议：有批准权限的审核人可以逐项填写理由后放行。
-- 不能豁免 Lint 阻断、Evidence 矛盾、关键 Evidence 未核验、报告缺失或绑定失效。
+- 只有 REVISION_UNAVAILABLE 的 non-critical Evidence 可由审核人逐项 Waiver；审核人必须持有该 Source 的当前 raw.read Grant，并记录失败诊断、理由和身份。Waiver 不把 Evidence 改成 verified、不移除 Raw 依赖，且仅允许在 source_intersection 范围内发布。
+- ACCESS_DENIED、RETRYABLE_ERROR、Evidence 矛盾、关键 / 未分类 Evidence 未核验均不可 Waiver；Lint 阻断、报告缺失或绑定失效也不可放行。申请 kb_readers declassification 或依赖缩减时，相关 Evidence 必须全部可核验。
 - 候选发生变化必须生成新的 Snapshot / Candidate，重新运行报告并重新审核；旧报告和意见保留在旧 Candidate 上。
 
 ### 6.3 原子发布
@@ -262,8 +262,9 @@ Candidate 的状态与 Job 状态独立：Job delivered 后 Candidate 进入 pen
 
 - Reader、Search、Graph、Query 在请求开始时原子读取并固定 current_snapshot_id、current_visibility_manifest_id 和 release_sequence，整次请求都使用该组值。
 - Search Index 按 (knowledge_base_id, snapshot_id) 构建。索引准备失败时不切换正式指针，旧 Snapshot 和旧索引继续服务。
-- Chat Session 固定创建时的 Snapshot；长对话不能悄悄切换到新版本。用户需要刷新到新版本时创建新 Session。
-- Query 引用至少绑定 snapshot_id + visibility_manifest_id + page_path；DeepQuery 同时绑定 wiki_snapshot_id + run_input_revision_set_id + source_id + revision + path + locator。Candidate Evidence Citation 绑定整个 candidate_evidence_revision_set_id。
+- Chat Session 固定创建时的 snapshot_id + visibility_manifest_id；长对话不能悄悄切换到新 Snapshot 或同一 Snapshot 的新可见性版本。用户需要刷新到新版本时创建新 Session。
+- Query Citation 绑定 snapshot_id + visibility_manifest_id + page_path；DeepQuery Citation 同时绑定 wiki_snapshot_id + visibility_manifest_id + run_input_revision_set_id + source_id + revision + path + locator。Candidate Evidence Citation 绑定整个 candidate_evidence_revision_set_id。
+- 历史引用解析时，服务端先校验引用中的 Visibility Manifest 属于指定 KB / Snapshot，再按当前 Principal 的 KB Role 和 Raw Grant 重新授权；历史 Manifest / Approval 不会恢复已撤销的 Grant。若当前无权访问则拒绝，不能静默替换成当前 Head 的 Snapshot 或 Visibility Manifest。
 - 旧 Snapshot 在仍被当前指针、Candidate、Release、Run、Chat、Evidence 或审计记录引用时不得回收。GC 只能清理无引用的 staging / Attempt 临时目录和过期缓存。
 
 ## 8. 授权模型
@@ -284,9 +285,10 @@ Candidate 的状态与 Job 状态独立：Job delivered 后 Candidate 进入 pen
 
 - Snapshot 对应不可变 Dependency Manifest（逐路径记录 Raw / 非 Raw / unknown）和 Visibility Manifest（目标读者范围、分类完整性、策略版本）；Head、Candidate、Release 都引用确定的 Manifest ID。declassification Approval 独立引用 Visibility Manifest，Release Event 同时绑定 Approval 与 Manifest，避免双向引用形成循环依赖。
 - 默认可见范围是具有 KB 读取权限且拥有整个 Snapshot 依赖的全部 Raw Source 读取权限的用户（source_intersection）。
-- 增量更新时，未修改内容继承 Base 的来源依赖；新内容根据 Evidence 和显式归属声明建立依赖。不能用本次 Job 读取的 Source 列表覆盖整个 Snapshot 的依赖。
+- 增量更新按内容血缘继承依赖：同路径文件即使修改也保留 Base 依赖；移动、复制、拆分、合并必须有 lineage 映射并继承来源依赖；最终 Evidence 只能增加依赖。整文件删除且无保留输出引用该血缘时才移除依赖。修改后内容要缩减依赖，必须由具备当前 Raw Grant 和 kb.dependency.reduce 的审核人读取精确历史 Revision 与最终文件后批准；历史 Revision 不可用时不得缩减。
 - 首次 Import 必须显式分类无 Evidence 文件；来源不明的文件标记 unknown，整个 Snapshot 进入 quarantined，正常 Reader / Search / Graph / Query 接口均拒绝内容读取；仅原 Import 操作者可在仍具备 kb.import 和源目录读取权限时通过专用分类预览访问。
-- 若要将 Raw 派生内容发布给更广的 KB 读者，审核人必须同时具备全部相关 Raw Source 的读取权限和 kb.declassify 权限，并明确批准目标读者范围、逐项说明理由；不能由 Worker 或普通发布请求自动扩大范围。
+- 若要将 Raw 派生内容发布给更广的 KB 读者，审核人必须同时具备全部相关 Raw Source 的当前读取权限和 kb.declassify 权限，并明确批准目标读者范围、逐项说明理由；相关 Evidence 必须全部可核验，不能用 non-critical Waiver 扩大可见范围。
+- 若要从保留文件中移除 Raw 来源依赖，必须走独立 Dependency Reduction Review：审核人同时具备该 Source 的当前 raw.read Grant 和 kb.dependency.reduce 权限，并能读取精确历史 Revision 与最终 Candidate 文件；无法读取历史内容时只能保留依赖。
 - Reader、Search、Graph、Query、Citation、Diff、报告和导出均使用同一 Visibility Manifest 做服务端检查。用户失去 Raw Grant 后，读取时重新检查，不能仅在 Job 创建时检查一次。
 - 回滚恢复目标历史 Release 的 Visibility Manifest，并重新执行当前 Grant 检查；不能恢复旧权限或扩大范围。
 - 页面级拆分、字段级脱敏和复杂数据标签留作后续，不作为 v1 的隐式能力。
@@ -307,6 +309,9 @@ Candidate 的状态与 Job 状态独立：Job delivered 后 Candidate 进入 pen
 | 重复导入 | 相同字节重复导入 | 仅当 Snapshot、Dependency 和 Visibility Manifest ID 全部相同才 no-op；来源归属变化必须产生新受控 Release |
 | 报告绑定失效 | 报告来自旧 Candidate 或不同 Raw Revision Set | Approval / Publish 返回阻断，不允许复用旧报告 |
 | 索引失败 | 新 Snapshot 已冻结但索引构建失败 | 当前正式指针不变，旧版完整可读 |
+| 修改 / 移动 / 复制 Raw 派生页 | Raw-A 页面只改标题、移动或复制，最终 Evidence 未覆盖旧段落 | 所有保留输出继承 Raw-A；无血缘映射则 unknown / quarantined；不能按路径或 Evidence 缺失清除依赖 |
+| 历史引用可见性 | 同一 Snapshot 绑定过两个 Visibility Manifest，历史 Citation 指向旧 Manifest | 按 Citation 中的 Manifest 定位并检查当前 Grant；不能替换为当前 Manifest |
+| 历史 Revision 不可用 | Reviewer 有当前 Raw Grant，但 non-critical 的精确 Revision 已不存在 | 标记 REVISION_UNAVAILABLE，可逐项 Waiver；ACCESS_DENIED 不可 Waiver，依赖和 source_intersection 范围保持不变 |
 
 ## 10. 实施顺序
 
