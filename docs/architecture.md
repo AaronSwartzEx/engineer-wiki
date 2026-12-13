@@ -125,11 +125,11 @@ Worker 运行时只获得本次 Attempt 的工作区写权限，以及经过授�
 
 ### 4.1 唯一 Snapshot ID
 
-新契约采用 wiki-inventory-v1：复用当前 wiki-lint 的完整目录清单算法。对每个普通文件计算 SHA-256，路径按 UTF-8 URL 编码；按编码路径排序，将 encoded_path + TAB + file_sha256 + LF 拼接后计算 SHA-256。正式 ID 为 sha256: 加 64 位小写十六进制。
+新契约采用 wiki-inventory-v1：复用当前 wiki-lint 的完整文件清单和摘要算法。对每个普通文件计算 SHA-256，路径按 UTF-8 URL 编码；按编码路径排序，将 encoded_path + TAB + file_sha256 + LF 拼接后计算 SHA-256。正式 ID 为 sha256: 加 64 位小写十六进制。Snapshot Service 在该算法之外增加挂载点拒绝和导入前后稳定性检查。
 
 - 递归纳入所有普通文件，不只纳入 Markdown。
 - 排除真实 .git 元数据；空目录不进入摘要。
-- 符号链接、junction / reparse point、挂载点、特殊文件、不安全路径或读取期间变化均拒绝。
+- 符号链接、junction / reparse point、特殊文件、不安全路径或读取期间变化均拒绝；Snapshot Service 另外拒绝跨挂载点目录。
 - Manifest 可以记录 size、文件数、目录信息，但这些字段不改变 v1 摘要算法。
 - Snapshot ID 是内容身份，不包含 KB ID、绝对路径、操作者、时间或 Raw Revision。存储路径仍按 KB 隔离，首期不跨 KB 物理去重。
 

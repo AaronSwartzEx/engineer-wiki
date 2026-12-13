@@ -24,7 +24,7 @@ url_encode_utf8(relative_path, safe="/-._~") + TAB
 + sha256(file_bytes) + LF
 ~~~
 
-按编码后的路径字节升序排列后拼接并计算 SHA-256。与现有 wiki-lint 一致：排除真实 .git 元数据，不把空目录、绝对路径、文件 size、mtime、owner 或权限位纳入摘要；拒绝链接 / reparse point / junction / mount point / 特殊文件和不安全路径。完整文件内容纳入，不限于 Markdown。
+按编码后的路径字节升序排列后拼接并计算 SHA-256。与现有 wiki-lint 的清单和摘要算法一致：排除真实 .git 元数据，不把空目录、绝对路径、文件 size、mtime、owner 或权限位纳入摘要；拒绝符号链接、junction / reparse point、特殊文件和不安全路径。Snapshot Service 另外拒绝挂载点，并在复制 / 校验前后检查目录稳定性。完整文件内容纳入，不限于 Markdown。
 
 ### 2.2 Manifest 示例
 
