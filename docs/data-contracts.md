@@ -89,7 +89,7 @@ Raw Source 的配置 ID、Wiki sources.yaml 中的来源记录和 Principal 的�
 }
 ~~~
 
-同一任务的重试沿用同一个 Revision Set；若源 Revision 已无法读取，任务阻断并要求创建新任务，不得静默切换到最新内容。
+同一任务的重试沿用同一个 Revision Set；若源 Revision 已无法读取，任务阻断并要求创建新任务，不得静默切换到最新内容。规范化方式固定为 UTF-8 JSON、对象键排序、无多余空白（等价于 sort_keys=true、separators=(',', ':')），数组按 source_id 升序；对该字节序列计算 SHA-256 并使用 sha256: 前缀。
 
 ### 3.3 Evidence
 
@@ -194,10 +194,27 @@ Job 代表用户的一次逻辑请求；Attempt 代表某个 Worker 的一次实
 | 身份 | job_id | attempt_id / attempt_no |
 | 幂等 | owner + KB + operation + idempotency_key | job_id + attempt_no |
 | 输入 | request digest、base Snapshot、Raw Revision Set、Skill fingerprint | worker_id、lease generation、工作区 |
-| 状态 | queued / claimed / running / validating / freezing / delivered / failed / interrupted / cancelled | claimed / running / validating / freezing / succeeded / failed / interrupted / cancelled |
+| 状态 | queued / claimed / running / validating / freezing / delivered / failed / interrupted / cancel_requested / cancelled | claimed / running / validating / freezing / succeeded / failed / interrupted / cancel_requested / cancelled |
 | 产物 | 最多一个 Candidate | 可有日志和临时产物，不得自行登记 Candidate |
 
 每个 Job 最多一个 Candidate，逻辑唯一键为 candidate.job_id。若用户要基于不同输入重跑，必须创建新 Job。
+
+Job 状态转换规则：
+
+| 当前状态 | 触发条件 | 下一状态 |
+|---|---|---|
+| queued | Worker 原子领取并获得 Lease | claimed |
+| claimed | Worker 已启动 Agent | running |
+| running | Skill 执行完成，进入检查 | validating |
+| validating | 完整 Snapshot 可稳定冻结 | freezing |
+| freezing | Snapshot / Candidate / Job 交付事务完成 | delivered |
+| queued | 领取前取消 | cancelled |
+| claimed / running / validating / freezing | 收到取消请求 | cancel_requested；Worker 在安全检查点确认后 cancelled |
+| 任一活动状态 | 不可恢复错误 | failed |
+| 任一持有 Lease 的状态 | Lease 过期 | interrupted |
+| interrupted | 确认旧 Agent 停止后显式 Retry | queued，并创建新 Attempt |
+
+Candidate 的状态独立于 Job。Job delivered 后即终态；Candidate 后续可进入 approved、rejected、changes_requested、published 或 stale，不回写 Job 状态。
 
 ### 5.3 租约和 fencing
 
@@ -417,7 +434,7 @@ Rollback 创建新的 Release Event，action=rollback，记录 from / to、操�
 | audit_events | actor、action、resource、reason、request_id、created_at | SQLite append-only | Control Plane |
 | snapshot_indexes | kb_id、snapshot_id、index_type、version、status、path | SQLite + indexes/ | Index Builder |
 
-既有 runs、run_events、chat_sessions、chat_turns、browser_identities 保留给 Query / DeepQuery 和历史会话。新 Job 表不复用 Run 的状态字段。所有新控制面元数据与旧 Run 表共用实例 SQLite，便于在一个事务内校验 Head、Candidate、Approval 和 Release。
+既有 runs、run_events、chat_sessions、chat_turns、browser_identities 保留给 Query / DeepQuery 和历史会话。新 Job 表不复用 Run 的状态字段。所有新控制面元数据与旧 Run 表共用实例 SQLite，便于在一个事务内校验 Head、Candidate、Approval 和 Release。当前 RunStore 仅允许 schema 0 / 3 / 4 / 5 / 6；实施时必须新增受测的 v6 -> v7 原子迁移分支，并扩展 schema 版本白名单。迁移前停止 API / Worker、备份数据库，升级失败必须整体回滚，不能自动创建空库覆盖旧数据。
 
 ## 11. Phase 0 场景走查
 

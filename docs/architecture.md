@@ -77,6 +77,7 @@ instance/
     ├── state/
     │   └── runs.sqlite3                # 现有 DB；通过 v6 -> v7 增量扩展
     ├── artifacts/
+    │   ├── .staging/                  # 与 snapshots 同卷，供原子 rename
     │   └── knowledge-bases/
     │       └── <kb-id>/
     │           ├── snapshots/
@@ -115,7 +116,7 @@ Worker 运行时只获得本次 Attempt 的工作区写权限，以及经过授�
 - runtime_root：SQLite、Artifact Store、Attempt Workspace、索引和日志的持久化根目录。清理缓存不得删除 artifacts/。
 - 现有 knowledge_bases[].path 在迁移期只作为旧配置的 Import 来源路径；首次导入后，Reader 不再把它当成正式 Wiki 的实时读取路径。
 - Wiki 内 sources.yaml 记录知识来源 / Revision / Evidence；Web 配置 raw_sources 是实例允许访问的 Raw Source 清单；用户级授权是第三层。三者不能互相替代。
-- 现有 SQLite schema v6 必须增量迁移到 v7；保留既有 Run、Chat 和 browser identity 记录，不新建空库替代旧库。迁移前备份并停止 API / Worker。
+- 现有 SQLite schema v6 必须增量迁移到 v7；保留既有 Run、Chat 和 browser identity 记录，不新建空库替代旧库。当前旧 RunStore 只接受 schema 0 / 3 / 4 / 5 / 6，迁移代码必须先增加 v7 的事务化升级分支和版本检查，再允许新代码打开数据库。迁移前备份并停止 API / Worker。
 
 ## 4. Snapshot 与首次接入
 
@@ -184,6 +185,24 @@ flowchart TD
 - Lint、来源核验和 AI Review 报告必须绑定同一 base_snapshot_id、candidate_snapshot_id、raw_revision_set_id 和策略版本。
 - Snapshot 可稳定冻结但报告发现问题时，Candidate 仍可交付供审核 / 要求修改；阻断状态必须保留。无法建立稳定、安全的完整清单时不得冻结 Candidate。
 - Job delivered 与 Candidate 插入在同一 SQLite 事务中完成；唯一约束保证一个 Job 最多交付一个 Candidate。
+
+### 5.1 Job 状态转换
+
+| 当前状态 | 事件 / 条件 | 下一状态 | 约束 |
+|---|---|---|---|
+| queued | Worker 原子领取并获得租约 | claimed | 只能有一个有效 lease |
+| claimed | Worker 启动 Agent | running | Attempt 工作区已建立 |
+| running | Skill 执行完成，进入质量检查 | validating | 输入 Base / Raw Revision 不变 |
+| validating | Snapshot 可稳定冻结 | freezing | 报告绑定预期摘要 |
+| freezing | Artifact 与 DB 交付事务完成 | delivered | 同一 Job 最多一个 Candidate |
+| queued | 用户取消 | cancelled | 尚未领取时立即取消 |
+| claimed / running / validating / freezing | 用户请求取消 | cancel_requested | Worker 在安全检查点确认后变为 cancelled |
+| 任一活动状态 | 不可恢复错误 | failed | 保存失败码和事件 |
+| 任一持有租约状态 | 租约过期 / Worker 消失 | interrupted | 不自动复用旧工作区 |
+| interrupted | 确认旧 Agent 已停止并显式 Retry | queued | 新建 Attempt，输入快照不变 |
+
+Candidate 的状态与 Job 状态独立：Job delivered 后 Candidate 进入 pending_review；Job 不因 Candidate 被驳回、要求修改或发布而重新执行。
+
 
 ## 6. 审核、批准和发布
 
