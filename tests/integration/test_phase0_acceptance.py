@@ -7,7 +7,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
 
 from engineer_wiki_document import PARSER_VERSION, parse_document_path
 from engineer_wiki_web.deepquery_snapshot import build_raw_catalog, materialize_raw_file
@@ -28,8 +27,6 @@ from engineer_wiki_web.skill_discovery import discover_skills
 ROOT = Path(__file__).resolve().parents[2]
 BASELINE = ROOT / ".baseline"
 WIKI_REPO = BASELINE / "engineer-llm-wiki"
-DOCUMENT_SKILL_REPO = BASELINE / "engineer-wiki-document-skill"
-DOCUMENT_WORKER_REPO = BASELINE / "engineer-wiki-document-worker"
 FIXTURE = ROOT / "tests" / "fixtures" / "engineering-wiki-sample"
 RAW_REVISION = "sha256:2ce88416cee42c393abe8d8c913361e56e3cdeb2ed8e02eb83830018922b9a0d"
 DOCX_SHA256 = "c4435a85346871a7540f4bac85d4f69c3c5be01fb9a49010e48154603f044565"
