@@ -1,0 +1,90 @@
+name: Phase 0 Cross-Repository Acceptance
+
+on:
+  push:
+    paths:
+      - ".github/workflows/phase0-cross-repo-acceptance.yml"
+      - "tests/**"
+      - "docs/migration/**"
+  pull_request:
+    paths:
+      - ".github/workflows/phase0-cross-repo-acceptance.yml"
+      - "tests/**"
+      - "docs/migration/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  acceptance:
+    name: ${{ matrix.os }} / Python 3.11
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout Monorepo
+        uses: actions/checkout@v4
+
+      - name: Checkout Wiki Skills baseline
+        uses: actions/checkout@v4
+        with:
+          repository: SwartzMss/engineer-llm-wiki
+          ref: 9a173af197667b15f0102820ce2bcc401db3f773
+          path: .baseline/engineer-llm-wiki
+
+      - name: Checkout Document Parser baseline used by Skills
+        uses: actions/checkout@v4
+        with:
+          repository: SwartzMss/engineer-wiki-document
+          ref: 994437c9cd9a736594b657390c719bb47a0e0a13
+          path: .baseline/engineer-wiki-document-skill
+
+      - name: Checkout Document Parser baseline pinned by Web Worker
+        uses: actions/checkout@v4
+        with:
+          repository: SwartzMss/engineer-wiki-document
+          ref: 409cef298a7cc57cff9540b656d1d41ba82a4961
+          path: .baseline/engineer-wiki-document-worker
+
+      - name: Checkout Web baseline
+        uses: actions/checkout@v4
+        with:
+          repository: SwartzMss/engineer-wiki-web
+          ref: db920ade6d6f0f0e7484632dfcb98de7d002b074
+          path: .baseline/engineer-wiki-web
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Re-check out Monorepo with core.autocrlf enabled
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          git config --local core.autocrlf true
+          git checkout-index --force --all
+
+      - name: Install baseline dependencies
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".baseline/engineer-wiki-document-worker"
+          python -m pip install --target ".baseline/parser-skill" ".baseline/engineer-wiki-document-skill"
+          python -m pip install -e ".baseline/engineer-wiki-web[dev]"
+
+      - name: Run Wiki Skills and Validator baseline tests
+        run: python -m unittest discover -s .baseline/engineer-llm-wiki/tests -v
+
+      - name: Run Document Parser baseline tests
+        run: python -m pytest -q .baseline/engineer-wiki-document-worker/tests
+
+      - name: Run Web backend baseline tests
+        run: python -m pytest -q .baseline/engineer-wiki-web/backend/tests
+
+      - name: Run shared cross-repository acceptance tests
+        run: python -m pytest -q tests/integration/test_phase0_acceptance.py -v
