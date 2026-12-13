@@ -209,8 +209,8 @@ Dependency Manifest 至少包含：
 - `classification` 只能是 `raw_derived`、`declared_non_raw` 或 `unknown`。没有 Evidence 不等于没有 Raw 依赖；不能仅凭“未发现 Evidence”自动认定为 `declared_non_raw`。
 - Dependency Manifest 的摘要使用规范 JSON，独立于内容 Snapshot ID；因此 Snapshot ID 仍只代表文件内容，来源归属变化不会伪装成内容变化。
 - `raw_source_ids` 是整个 Snapshot 所有 `raw_derived` 文件依赖的 Source ID 并集，而不是本次 Job 的输入列表。
-- `unknown_paths` 非空时，Visibility Manifest 的 `classification_status=unclassified`，普通 KB Reader 一律不可见，仅具备 `kb.admin` 的主体可访问。未完成分类前不得 declassify 到 `kb_readers`。
-- 全部文件都明确归属后，`classification_status=complete`。v1 默认 `source_intersection\)：读者必须拥有 KB read，并拥有整个 Snapshot 依赖的全部 Raw Source read。
+- `unknown_paths` 非空时，Visibility Manifest 的 `classification_status=unclassified`、`visibility_mode=quarantined`。普通 Reader / Search / Graph / Query / Citation / Diff / 报告 / 导出接口一律拒绝内容读取；只有原始 Import 操作者在仍具备 `kb.import` 且保有源目录读取权限时，能通过专用 Import Classification 流程查看隔离预览。`kb.admin` 本身不绕过 Raw Grant。未完成分类前不得发布给普通 Reader 或 declassify 到 `kb_readers`。
+- 全部文件都明确归属后，`classification_status=complete`。v1 默认 `source_intersection`：读者必须拥有 KB read，并拥有整个 Snapshot 依赖的全部 Raw Source read。
 - `kb_readers`：可见于全部 KB reader，但必须经 `kb.declassify` 授权审核，记录目标范围、批准人、理由、Dependency Manifest ID 和策略版本；Worker 或普通发布请求不能自动扩大范围。
 - v1 不提供页面级 ACL。只要 Snapshot 中存在来自受限 Raw 的派生内容，整个 Snapshot 按上述规则保护。
 
@@ -218,7 +218,7 @@ Dependency Manifest 至少包含：
 
 - 优先从现有 Wiki Evidence / 来源登记中解析 `source_id + revision`。
 - 管理员必须对未带 Evidence 的文件显式声明 `declared_non_raw`，或通过 Import Dependency Map 指定其 Raw 来源。
-- 无法确认来源的文件标记为 `unknown`，不能推断为公开内容；导入可保留为受限 Snapshot，但普通 Reader 不可见。
+- 无法确认来源的文件标记为 `unknown`，不能推断为公开内容；导入可保留为 quarantined Snapshot，但正常 Reader API 不可读取，只有原 Import 操作者可通过专用分类预览访问，且必须仍具备源目录读取权限和 `kb.import`。
 - 后续补齐归属时生成新的 Dependency / Visibility Manifest，并进入审核或受控管理操作；不能原地覆盖历史 Manifest。
 
 **增量 Update 的依赖继承：**
@@ -233,7 +233,7 @@ Dependency Manifest 至少包含：
 
 - Candidate、报告、Diff、Reader、Search、Graph、Query、Citation、导出和附件读取都必须引用同一 `visibility_manifest_id` 并在服务端执行访问检查；不能只保护 Raw 文件接口或前端入口。
 - 发布事务必须校验 Candidate 绑定的 Dependency / Visibility Manifest 完整、不可变且策略合法；审核人必须具备全部依赖 Raw Source 的读取权限。扩大到 `kb_readers` 时还必须有 `kb.declassify`。
-- Head 与每条 Release Event 保存 `visibility_manifest_id`。回滚必须恢复目标历史 Release 对应的同一份 Visibility Manifest，不得沿用当前 Head 的权限，也不得把受限 Snapshot 自动变成公开 Snapshot。
+- Head 保存 `current_visibility_manifest_id`，每条 Release Event 保存 `target_visibility_manifest_id`。回滚必须恢复目标历史 Release 对应的同一份 Visibility Manifest，不得沿用当前 Head 的权限，也不得把受限 Snapshot 自动变成公开 Snapshot。
 - Raw Grant 撤销后，所有读取入口按当前 Grant 重新判定；历史 Release / Approval 不会绕过当前授权。
 - Snapshot 内容 ID 与 Dependency / Visibility Manifest ID 分离。同一内容重新导入，只有 Snapshot ID、Dependency Manifest ID 和 Visibility Manifest ID 全部相同才是 no-op；若来源归属或可见性变化，必须产生新的候选 / 受控 Release 并推进 Release Sequence，不能静默复用旧权限记录。
 
@@ -325,7 +325,7 @@ Freeze Intent 至少包含：
 }
 ~~~
 
-Intent 状态只能按以下规则转换：
+Intent 状态只能按以下规则转换。数据库必须保证同一 Job 最多一个 state 为 PREPARING / FROZEN 的活动 Intent（例如对活动状态建立部分唯一索引）；终态 Intent 永不复活：
 
 | 状态 | 含义 | 允许的下一状态 |
 |---|---|---|
@@ -458,7 +458,7 @@ policy_version
 - 绑定的报告 ID 集合和报告摘要
 - target_visibility；若扩大到 kb_readers，还需 declassification 权限和理由
 
-Review Decision / Approval 必须不可变地复制 Review Round 的 `base_release_sequence`、Candidate、两个 Revision Set ID、Dependency Manifest ID、Visibility Manifest ID 和报告摘要，不能只保存一个 approve 状态。批准前服务端重新检查所有硬门禁、报告绑定、Base Snapshot 与 Base Release Sequence 是否仍有效、审核人权限和目标读者范围。审核人必须能读取 Candidate Dependency Manifest 中全部 Raw Source，并能读取需要核验的精确 Evidence Revision；扩大到 kb_readers 时还必须有 kb.declassify 权限。客户端展示的 PASS 不能替代服务端复核。
+Review Decision / Approval 必须不可变地复制 Review Round 的 `base_release_sequence`、Candidate、两个 Revision Set ID、Dependency Manifest ID、Visibility Manifest ID 和报告摘要，不能只保存一个 approve 状态。若 target_visibility 为 `kb_readers`，Approval 还必须绑定该次 declassification 的目标范围、授权人和理由。批准前服务端重新检查所有硬门禁、报告绑定、Base Snapshot 与 Base Release Sequence 是否仍有效、审核人权限和目标读者范围。审核人必须能读取 Candidate Dependency Manifest 中全部 Raw Source，并能读取需要核验的精确 Evidence Revision；扩大到 kb_readers 时还必须有 kb.declassify 权限。客户端展示的 PASS 不能替代服务端复核。
 
 
 
@@ -501,9 +501,9 @@ SQLite 的 knowledge_base_heads 是唯一权威指针。Reader 必须在请求�
 }
 ~~~
 
-`sequence` 是 Knowledge Base 级单调递增序列，initial_import、publish 和 rollback 每次都递增；任何操作都不能回退或重置它。`base_release_sequence` 是本次发布所依据的 Head 序列，必须与 Candidate / Approval 绑定值一致。
+`sequence` 是 Knowledge Base 级单调递增序列，从 initial_import 的 1 开始；initial_import、publish 和 rollback 每次都递增，任何操作都不能回退或重置它。`base_release_sequence` 是本次发布所依据的 Head 序列，必须与 Candidate / Approval 绑定值一致。
 
-首次 Import 是特殊的 initial_import Release：要求管理员显式操作、完整 Snapshot 稳定且 Lint PASS；同时必须生成 Dependency / Visibility Manifest。若有 unknown 内容，Head 可以初始化为受限状态，但普通 KB Reader 不可见；不伪装成普通 Candidate Approval。后续发布必须有有效 Approval。
+首次 Import 是特殊的 initial_import Release：要求管理员显式操作、完整 Snapshot 稳定且 Lint PASS；同时必须生成 Dependency / Visibility Manifest。若有 unknown 内容，Head 可以初始化为 quarantined 状态，但所有正常 Reader API 均拒绝内容读取；仅 Import Classification 流程可在原 Import 操作者仍有源目录读取权限时提供隔离预览。不伪装成普通 Candidate Approval。后续发布必须有有效 Approval。
 
 相同内容重新导入，只有 Snapshot ID、Dependency Manifest ID 和 Visibility Manifest ID 全部相同才是 no-op。若来源归属或可见性变化，即使 Snapshot ID 相同，也必须走受控候选 / 发布流程并推进 sequence。
 
@@ -540,7 +540,7 @@ SQLite 的 knowledge_base_heads 是唯一权威指针。Reader 必须在请求�
 
 Rollback 创建新的 Release Event，action=rollback，记录 from / to、操作者、理由和幂等 Key；不删除或改写旧 Release。请求必须指定 `rollback_target_release_id`，不能只指定 Snapshot ID，因为同一 Snapshot 内容可能在不同 Release 中绑定不同来源归属。目标 Snapshot 必须存在、曾经发布过，并恢复该目标历史 Release 绑定的同一个 `target_visibility_manifest_id`，不得套用当前 Head 的可见性，也不得重新推断或扩大目标范围。
 
-回滚前校验目标 Visibility Manifest 仍完整、策略允许；Reader 仍按该 Manifest 与当前 Raw Grants 做实时授权检查。若 Raw Grant 已撤销，相关用户仍不可读取，不得因回滚恢复旧权限。回滚事务使用 expected-current Snapshot + expected-current Release Sequence 原子校验；回滚成功后 sequence 继续递增，不恢复历史 sequence。此前基于旧 sequence 的 Candidate / Approval 全部 stale，即使目标 Snapshot ID 被回滚到相同值也不能复活。
+回滚前校验目标历史 Release 的 Visibility Manifest 仍完整、策略允许；Reader 仍按该 Manifest 与当前 Raw Grants 做实时授权检查。若 Raw Grant 已撤销，相关用户仍不可读取，不得因回滚恢复旧权限。回滚事务使用 expected-current Snapshot + expected-current Release Sequence 原子校验；回滚成功后 sequence 继续递增，不恢复历史 sequence。此前基于旧 sequence 的 Candidate / Approval 全部 stale，即使目标 Snapshot ID 被回滚到相同值也不能复活。
 
 
 
@@ -562,7 +562,7 @@ Rollback 创建新的 Release Event，action=rollback，记录 from / to、操�
 |---|---|---|---|
 | knowledge_base_heads | kb_id、current_snapshot_id、current_visibility_manifest_id、release_sequence | SQLite | Import / Publish Service |
 | snapshots | snapshot_id、manifest_path、file_count、created_by | SQLite + Artifact Store | Snapshot Service |
-| snapshot_dependency_manifests | dependency_manifest_id、snapshot_id、path_dependencies、evidence_revision_set | SQLite + Artifact Store | Snapshot / Import Service |
+| snapshot_dependency_manifests | dependency_manifest_id、snapshot_id、path_dependencies、candidate_evidence_revision_set_id | SQLite + Artifact Store | Snapshot / Import Service |
 | snapshot_visibility_manifests | visibility_manifest_id、dependency_manifest_id、visibility_mode、classification_status、policy_version、declassification_approval | SQLite + Artifact Store | Snapshot / Review Service |
 | production_jobs | job_id、owner、operation、base_snapshot、base_release_sequence、job_input_revision_set、active_attempt_id、attempt_generation、request_digest、status | SQLite | API / Job Service |
 | job_attempts | attempt_id、job_id、attempt_generation、worker、lease_generation、workspace、status | SQLite + jobs/ | Worker / Job Service |
@@ -572,7 +572,7 @@ Rollback 创建新的 Release Event，action=rollback，记录 from / to、操�
 | validation_reports | report_id、type、base、candidate、job_input_revision_set、candidate_evidence_revision_set、dependency_manifest_id、visibility_manifest_id、path、status | SQLite + artifacts/reports | Validator / Review Worker |
 | review_rounds | candidate_id、round、base_release_sequence、revision_set_ids、dependency_manifest_id、visibility_manifest_id、report_set、policy_version、status | SQLite | Review Service |
 | review_decisions | approval_id、decision、principal、base_release_sequence、candidate_id、revision_set_ids、dependency_manifest_id、visibility_manifest_id、reason、waivers、created_at | SQLite | Review Service |
-| release_events | release_id、sequence、from、to、target_visibility_manifest_id、base_release_sequence、action、actor、reason | SQLite | Publish Service |
+| release_events | release_id、sequence、from、to、target_visibility_manifest_id、rollback_target_release_id、base_release_sequence、action、actor、reason | SQLite | Publish Service |
 | kb_principal_grants | principal、kb_id、role | SQLite | Admin Service |
 | raw_source_grants | principal、kb_id、source_id、permission | SQLite | Admin Service |
 | audit_events | actor、action、resource、reason、request_id、created_at | SQLite append-only | Control Plane |
@@ -630,7 +630,7 @@ Rollback 创建新的 Release Event，action=rollback，记录 from / to、操�
 
 1. 首次 Import 扫描已有 Evidence 和来源登记，并要求管理员显式声明未带 Evidence 文件的来源归属。
 2. 已确认非 Raw 的文件标记 declared_non_raw；能识别来源的文件标记 raw_derived；无法确认的文件标记 unknown。
-3. unknown_paths 非空时，Visibility Manifest 标记 unclassified；Snapshot 可以被管理员接入和整理，但普通 KB Reader 无权读取。
+3. unknown_paths 非空时，Visibility Manifest 标记 unclassified / quarantined；普通 Reader API 无权读取内容，仅原 Import 操作者可在仍具备源目录读取权限和 kb.import 时使用专用分类预览。
 4. 补齐依赖映射后生成新的 Dependency / Visibility Manifest，经过规定的审核或受控发布；不能把旧 Manifest 原地改成公开。
 
 ## 12. 按依赖排序的 PR 计划

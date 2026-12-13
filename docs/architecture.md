@@ -160,7 +160,7 @@ flowchart TD
 - 平台只读取源目录，不覆盖、不移动、不清理原目录。
 - 校验和冻结针对 staging 副本执行；复制前后或校验期间发生变化则失败。
 - 优先从现有 Evidence / 来源登记识别 Raw 依赖；无 Evidence 的文件必须由管理员显式声明为非 Raw 或映射 Raw 来源。无法确认的文件标记 unknown，不得推断为公开内容。
-- unknown 路径存在时可以初始化为受限 Snapshot，但仅 kb.admin 可读取，普通 KB Reader 不可见；未完成分类不得 declassify 到 kb_readers。
+- unknown 路径存在时可以登记为 quarantined Snapshot，但正常 Reader / Search / Graph / Query 接口均拒绝内容读取；仅原始 Import 操作者在仍具备 kb.import 和源目录读取权限时可通过专用分类预览访问。未完成分类不得 declassify 到 kb_readers。
 - Snapshot 冻结成功后，在同一 SQLite 事务中登记 Snapshot、Dependency / Visibility Manifest、初始 Release 事件和正式指针。
 - 相同内容重新导入，只有 Snapshot ID、Dependency Manifest ID 和 Visibility Manifest ID 全部相同才返回 no-op；来源归属或可见性变化不能静默复用旧权限记录，必须走受控候选 / Release 并推进 Release Sequence。
 - 当前已有正式版本时，外部目录的显式导入生成 Candidate，不能直接覆盖正式指针。
@@ -283,7 +283,7 @@ Candidate 的状态与 Job 状态独立：Job delivered 后 Candidate 进入 pen
 - Snapshot 对应不可变 Dependency Manifest（逐路径记录 Raw / 非 Raw / unknown）和 Visibility Manifest（读者范围、分类完整性、策略及 declassification 记录）；Head、Candidate、Release 都引用确定的 Manifest ID。
 - 默认可见范围是具有 KB 读取权限且拥有整个 Snapshot 依赖的全部 Raw Source 读取权限的用户（source_intersection）。
 - 增量更新时，未修改内容继承 Base 的来源依赖；新内容根据 Evidence 和显式归属声明建立依赖。不能用本次 Job 读取的 Source 列表覆盖整个 Snapshot 的依赖。
-- 首次 Import 必须显式分类无 Evidence 文件；来源不明的文件标记 unknown，整个 Snapshot 仅 kb.admin 可读，完成分类前不得对普通 KB Reader 开放。
+- 首次 Import 必须显式分类无 Evidence 文件；来源不明的文件标记 unknown，整个 Snapshot 进入 quarantined，正常 Reader / Search / Graph / Query 接口均拒绝内容读取；仅原 Import 操作者可在仍具备 kb.import 和源目录读取权限时通过专用分类预览访问。
 - 若要将 Raw 派生内容发布给更广的 KB 读者，审核人必须同时具备全部相关 Raw Source 的读取权限和 kb.declassify 权限，并明确批准目标读者范围、逐项说明理由；不能由 Worker 或普通发布请求自动扩大范围。
 - Reader、Search、Graph、Query、Citation、Diff、报告和导出均使用同一 Visibility Manifest 做服务端检查。用户失去 Raw Grant 后，读取时重新检查，不能仅在 Job 创建时检查一次。
 - 回滚恢复目标历史 Release 的 Visibility Manifest，并重新执行当前 Grant 检查；不能恢复旧权限或扩大范围。
@@ -300,7 +300,7 @@ Candidate 的状态与 Job 状态独立：Job delivered 后 Candidate 进入 pen
 | 冻结后崩溃 | Snapshot 已原子落盘，但 DB 事务尚未提交 | Reconciler 仅能提交仍绑定 active Attempt / generation 且未取消的 FROZEN Intent |
 | Raw 依赖继承 | Base 有 Raw-A 页面，本次 Job 只读取 Raw-B 并更新另一页 | Candidate 仍依赖 Raw-A + Raw-B；只有 Raw-B 权限的用户不能读取整个 Snapshot |
 | 多 Revision Evidence | Candidate 同时引用同一 Source 的 R0 和 R1，Job 只读取 R1 | Source Verification 分别核验 R0 / R1；R0 不可读时标记 unverified 并按关键性阻断 |
-| 首次 Import unknown | 老 Wiki 有无 Evidence 的文件且无法确认来源 | unknown 内容仅 kb.admin 可见；不能默认公开或 declassify |
+| 首次 Import unknown | 老 Wiki 有无 Evidence 的文件且无法确认来源 | Snapshot 进入 quarantined；正常 Reader API 拒绝内容读取，不能默认公开或 declassify |
 | 外部目录编辑 | 当前正式 S0，用户修改 Import 目录 | Reader 仍显示 S0；显式 Import 后产生 Candidate，批准发布前仍不切换 |
 | 重复导入 | 相同字节重复导入 | 仅当 Snapshot、Dependency 和 Visibility Manifest ID 全部相同才 no-op；来源归属变化必须产生新受控 Release |
 | 报告绑定失效 | 报告来自旧 Candidate 或不同 Raw Revision Set | Approval / Publish 返回阻断，不允许复用旧报告 |
