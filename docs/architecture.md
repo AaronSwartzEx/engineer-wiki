@@ -158,7 +158,7 @@ flowchart TD
 
 ### 4.3 后续外部编辑
 
-用户在原始目录中编辑，不会自动改变 Web 读者看到的内容。用户必须显式执行 Import；平台将目录冻结为 Candidate，与当前正式 Snapshot 计算 Diff，并进入审核。发布前 Reader 始终读取旧指针。
+用户在原始目录中编辑，不会自动改变 Web 读者看到的内容。用户必须显式执行 Import；平台将目录冻结为 Candidate，与当前正式 Snapshot 计算 Diff，并进入同一审核报告链路（Lint、来源核验、AI Review）。Import 不启动 Ingest / Update 生产 ACP，但可以由独立 Review Worker 生成 AI Review 报告。发布前 Reader 始终读取旧指针。
 
 ## 5. Ingest / Update 生产链路
 
@@ -268,7 +268,7 @@ Candidate 的状态与 Job 状态独立：Job delivered 后 Candidate 进入 pen
 
 - Candidate / Snapshot 记录其依赖的 Raw Source IDs。
 - 默认可见范围是具有 KB 读取权限且拥有全部依赖 Raw Source 读取权限的用户（source_intersection）。
-- 若要将 Raw 派生内容发布给更广的 KB 读者，必须由具有 kb.declassify 权限的审核人明确批准，记录目标读者范围和理由；不能由 Worker 或普通发布请求自动扩大范围。
+- 若要将 Raw 派生内容发布给更广的 KB 读者，审核人必须同时具备相关 Raw Source 的读取权限和 kb.declassify 权限，并明确批准目标读者范围、逐项说明理由；不能由 Worker 或普通发布请求自动扩大范围。
 - 用户失去 Raw Grant 后，服务端仍需在读取派生 Snapshot 时重新检查访问策略，不能仅在 Job 创建时检查一次。
 - 页面级拆分、字段级脱敏和复杂数据标签留作后续，不作为 v1 的隐式能力。
 

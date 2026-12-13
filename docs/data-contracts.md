@@ -50,7 +50,7 @@ url_encode_utf8(relative_path, safe="/-._~") + TAB
 }
 ~~~
 
-Manifest 的 files 按规范路径排序。示例摘要为占位值。Manifest 自身不放入被计算的 wiki/ 目录，不参与自身摘要。操作者、创建时间、父 Snapshot、Import 路径等 provenance 存 SQLite 元数据，不写进内容摘要。
+Manifest 的 files 按规范路径排序。示例摘要为占位值。Manifest 自身不放入被计算的 wiki/ 目录，不参与自身摘要。操作者、创建时间、父 Snapshot、Import 路径等 provenance 存 SQLite 元数据，不写进内容摘要。初次 Import 也必须在切换正式指针前完成必需索引构建；索引失败则保留未初始化状态或旧 Head。
 
 ### 2.3 历史 Web ID 兼容
 
@@ -183,7 +183,7 @@ v1 不提供页面级 ACL。只要 Snapshot 中存在来自受限 Raw 的派生�
 }
 ~~~
 
-operation 为 ingest、update 或 import。Import 由平台 Snapshot Service 执行，不启动 ACP；Ingest / Update 由 Production Worker 执行。首次 Import 的 base 可为空；后续 Import 必须绑定当前正式 Snapshot。
+operation 为 ingest、update 或 import。Import 由平台 Snapshot Service 执行，不启动 Ingest / Update 生产 ACP；导入 Candidate 后仍进入同一必需报告与人工审核链路，AI Review 可由独立 Review Worker 执行。Ingest / Update 由 Production Worker 执行。首次 Import 的 base 可为空；后续 Import 必须绑定当前正式 Snapshot。
 
 ### 5.2 Job 与 Attempt 分离
 
@@ -275,8 +275,8 @@ changes_requested 不允许原地修改旧 Candidate；新一轮修改必须生�
 | report_type | 检查对象 | 必须包含 |
 |---|---|---|
 | lint | 完整 Candidate 文件树 | Validator 版本、Snapshot ID、PASS / ISSUES / BLOCKED、findings、Evidence 语法计数、内容核验限制 |
-| source_verification | Candidate 中每条 Evidence | Base / Candidate / Raw Revision Set、逐条 locator、verified / unverified / contradicted、失败原因、覆盖统计 |
-| ai_review | Base 与 Candidate Diff | 模型 / Skill / Prompt 标识、Base / Candidate / Raw Revision Set、覆盖范围、findings 和建议 |
+| source_verification | Candidate 中每条 Evidence | Base / Candidate / Raw Revision Set、逐条 locator、verified / unverified / contradicted、失败原因、覆盖统计；状态 PASS / PARTIAL / BLOCKED / FAIL |
+| ai_review | Base 与 Candidate Diff | 模型 / Skill / Prompt 标识、Base / Candidate / Raw Revision Set、覆盖范围、findings 和建议；状态 PASS / ISSUES / BLOCKED / FAIL |
 
 每份报告至少包含：
 
@@ -333,7 +333,7 @@ policy_version
 - 绑定的报告 ID 集合和报告摘要
 - target_visibility；若扩大到 kb_readers，还需 declassification 权限和理由
 
-批准前服务端重新检查所有硬门禁、报告绑定、Base 是否仍有效、审核人权限和目标读者范围。客户端展示的 PASS 不能替代服务端复核。
+批准前服务端重新检查所有硬门禁、报告绑定、Base 是否仍有效、审核人权限和目标读者范围。审核人必须能读取 Candidate 依赖的 Raw Sources；扩大到 kb_readers 时还必须有 kb.declassify 权限。客户端展示的 PASS 不能替代服务端复核。
 
 ## 8. Published Head / Release 契约
 
