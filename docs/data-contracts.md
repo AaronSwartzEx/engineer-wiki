@@ -100,7 +100,7 @@ Raw Source 的配置 ID、Wiki `sources.yaml` 中的来源记录和 Principal �
 - 规范化方式同上，但数组按 `(source_id, adapter, revision)` 字典序排列。
 - 增量 Update 必须保留未修改页面中的历史 Evidence，因此该集合可能包含本次 Job 没有读取的历史 Revision。
 - Source Verification 必须按每条 Evidence 的 `(source_id, revision)` 获取精确版本并核验，不能只检查 Job Input Revision Set。
-- 每次读取历史 Revision 都重新校验当前 Principal 的 `raw.read` Grant，并区分授权状态与内容可用性：当前 Grant 缺失、Source 不在 allow-list 或绑定不匹配，记为 ACCESS_DENIED，不得伪装成普通历史缺失，也不可 waiver；当前 Grant 有效但精确 Git Commit / Filesystem Revision 已不存在或无法恢复，记为 REVISION_UNAVAILABLE，对应 Evidence 为 unverified，再按关键性执行门禁；临时 Adapter 故障记为 RETRYABLE_ERROR，重试前不可 waiver；Locator / 文件摘要与实际内容矛盾记为 contradicted 并硬阻断。任何情况都不得用最新 Revision 替代。
+- 每次读取历史 Revision 都重新校验当前 Principal 的 `raw.read` Grant，并区分授权状态与内容可用性：当前 Grant 缺失、Source 不在 allow-list 或绑定不匹配，记为 RAW_ACCESS_DENIED，不得伪装成普通历史缺失，也不可 waiver；当前 Grant 有效但精确 Git Commit / Filesystem Revision 已不存在或无法恢复，记为 REVISION_UNAVAILABLE，对应 Evidence 为 unverified，再按关键性执行门禁；临时 Adapter 故障记为 RETRYABLE_ERROR，重试前不可 waiver；Locator / 文件摘要与实际内容矛盾记为 contradicted 并硬阻断。任何情况都不得用最新 Revision 替代。
 - Adapter 必须提供按不可变 Revision 读取的能力。Filesystem Revision 若无法长期保留或重建，应明确报告 REVISION_UNAVAILABLE，不得声称已验证。
 
 ### 3.4 Evidence
@@ -250,7 +250,7 @@ Dependency Manifest 至少包含：
 
 - 以 Base Snapshot 的 Dependency Manifest 为起点。Raw 依赖跟随内容血缘，不跟随当前路径，也不能只根据 Candidate 最终 Evidence 重算。
 - 同路径文件只要在 Base 中存在，无论内容摘要是否变化，都必须继承该路径的全部原依赖；标题修改、格式调整或 Evidence 未覆盖旧段落，都不能自动缩小依赖。
-- 移动、复制、拆分或合并文件时，Candidate 必须为每个输出文件提供 lineage，列出 base_snapshot_id、base_path 和关系类型（moved、copied、split、merged）。多个来源的依赖取并集。内容摘要完全相同且 Base 匹配唯一时，服务端可自动建立血缘；匹配不唯一时必须合并所有可能来源的依赖，不能任选一个。移动后同时修改内容、复制后再编辑等情况必须显式提供血缘映射。
+- 移动、复制、拆分或合并文件时，Candidate 必须为每个输出文件提供 lineage，列出 base_snapshot_id、base_path 和关系类型（same_path_unchanged、same_path_modified、moved、copied、split、merged）。多个来源的依赖取并集。内容摘要完全相同且 Base 匹配唯一时，服务端可自动建立血缘；匹配不唯一时必须合并所有可能来源的依赖，不能任选一个。移动后同时修改内容、复制后再编辑等情况必须显式提供血缘映射。
 - 最终 Evidence 和显式 Raw 来源声明只能增加依赖，不能覆盖或删除从 Base 血缘继承的依赖。新文件若无法证明为独立非 Raw 内容、也没有完整血缘映射，必须标记 unknown，不能因缺少 Evidence 自动变成 declared_non_raw。
 - 删除一个文件只移除该路径自身的依赖；若任一保留文件的 lineage 仍指向它，来源依赖必须继续保留。无法确定某个新路径是否保留了旧内容时，按 unknown 处理并隔离。
 - 对修改后仍保留的文件，普通编辑、Diff、Evidence 缺失或文本片段删除都不能自动缩小来源依赖。只有显式 Dependency Reduction Review 才能移除某个来源：审核人必须同时具有该 Source 的当前 raw.read Grant 和 kb.dependency.reduce 权限，检查对应历史来源 Revision 与最终 Candidate 文件，确认受限派生内容已完全移除，并记录被移除的 Source、Base Snapshot / 路径、Candidate Snapshot / 路径 / 文件摘要、精确 Revision、理由、审核人和时间。新 Dependency Manifest 必须引用该不可变审批记录。若历史 Revision 不可用或审核人没有 Grant，不能批准依赖缩减；只能保守保留原依赖。
@@ -422,7 +422,7 @@ changes_requested 不允许原地修改旧 Candidate；新一轮修改必须生�
 | report_type | 检查对象 | 必须包含 |
 |---|---|---|
 | lint | 完整 Candidate 文件树 | Validator 版本、Snapshot ID、PASS / ISSUES / BLOCKED、findings、Evidence 语法计数、内容核验限制 |
-| source_verification | Candidate 中每条 Evidence | Base / Candidate、Job Input Revision Set、Candidate Evidence Revision Set、逐条 locator、verified / unverified / contradicted、失败原因、覆盖统计；状态 PASS / PARTIAL / BLOCKED / FAIL |
+| source_verification | Candidate 中每条 Evidence | Base / Candidate、Job Input Revision Set、Candidate Evidence Revision Set、逐条 locator、verified / unverified / contradicted、failure_code（RAW_ACCESS_DENIED / REVISION_UNAVAILABLE / RETRYABLE_ERROR / CONTRADICTED）、失败原因、覆盖统计；状态 PASS / PARTIAL / BLOCKED / FAIL |
 | ai_review | Base 与 Candidate Diff | 模型 / Skill / Prompt 标识、Base / Candidate、两个 Revision Set ID、Dependency / Visibility Manifest ID、覆盖范围、findings 和建议；状态 PASS / ISSUES / BLOCKED / FAIL |
 
 每份报告至少包含：
@@ -459,7 +459,7 @@ Lint 不读取 Raw 时，两个 Revision Set 字段可以为 null；Source Verif
 - 每条 Evidence 的关键性为 critical、non_critical 或 unclassified；未分类按 critical 处理。
 - contradicted 一律阻断；critical / unclassified 的 unverified 阻断。
 - 只有 failure_code=REVISION_UNAVAILABLE 的 non-critical Evidence 才允许逐项 waiver。审核人必须具有该 Source 的当前 raw.read Grant 和批准权限；Waiver 记录 finding_id、report_id、source_id、revision、failure_code、理由、Principal、Grant 检查结果和时间。
-- ACCESS_DENIED 不可 waiver；RETRYABLE_ERROR 必须重试或按失败处理，不得以 Waiver 掩盖；contradicted、关键 / 未分类 Evidence 未核验均硬阻断。
+- RAW_ACCESS_DENIED 不可 waiver；RETRYABLE_ERROR 必须重试或按失败处理，不得以 Waiver 掩盖；contradicted、关键 / 未分类 Evidence 未核验均硬阻断。
 - Waiver 不把 unverified 改成 verified，不移除 Dependency Manifest 中的 Raw 依赖，也不代表内容已安全公开。Waiver 仅可在默认 source_intersection 范围下满足 non-critical Evidence 的批准门禁；若申请 kb_readers declassification 或 Dependency Reduction，相关 Evidence 必须全部可核验，不能依赖 Waiver。
 - AI Review 的非阻断建议可被接受或记录理由后豁免。
 - Lint BLOCKED / ISSUES、报告缺失、绑定失效、关键 Evidence 未核验或任何 Evidence 矛盾均不可 waiver。
@@ -488,10 +488,11 @@ policy_version
 - decision：approve / reject / request_changes
 - principal_id、created_at、reason
 - 逐条 Evidence 关键性分类与 Waiver
+- Dependency Reduction Approval：绑定 Base Snapshot / Dependency Manifest、Candidate Snapshot / 路径 / 文件摘要、被移除的 Raw Source IDs 和精确 Revision、审核人、理由及时间；新 Dependency Manifest 引用该审批 ID
 - 绑定的报告 ID 集合和报告摘要
 - target_visibility；若扩大到 kb_readers，还需 declassification 权限和理由
 
-Review Decision / Approval 必须不可变地复制 Review Round 的 `base_release_sequence`、Candidate、两个 Revision Set ID、Dependency Manifest ID、Visibility Manifest ID 和报告摘要，不能只保存一个 approve 状态。若 target_visibility 为 `kb_readers`，Approval 还必须绑定该次 declassification 的目标范围、授权人和理由。批准前服务端重新检查所有硬门禁、报告绑定、Base Snapshot 与 Base Release Sequence 是否仍有效、审核人权限和目标读者范围。审核人必须持有 Candidate Dependency Manifest 中全部 Raw Source 的当前 `raw.read` Grant；对可用的 Evidence Revision，Source Verification 必须已按精确 Revision 核验。若某条 non-critical Evidence 因 `REVISION_UNAVAILABLE` 无法读取，审核人可以在保有该 Source 当前 Grant 的前提下查看不可用诊断并逐项 Waiver，不要求其读取不存在的 Revision；这不适用于 `ACCESS_DENIED` 或 `RETRYABLE_ERROR`。Dependency Reduction 还必须具有 `kb.dependency.reduce`，并实际读取被移除依赖对应的精确历史 Revision 与最终 Candidate 文件；历史内容不可用时不得批准缩减。扩大到 `kb_readers` 时还必须有 `kb.declassify`，且相关 Evidence 不得依赖 Waiver。客户端展示的 PASS 不能替代服务端复核。
+Review Decision / Approval 必须不可变地复制 Review Round 的 `base_release_sequence`、Candidate、两个 Revision Set ID、Dependency Manifest ID、Visibility Manifest ID 和报告摘要，不能只保存一个 approve 状态。若 target_visibility 为 `kb_readers`，Approval 还必须绑定该次 declassification 的目标范围、授权人和理由。批准前服务端重新检查所有硬门禁、报告绑定、Base Snapshot 与 Base Release Sequence 是否仍有效、审核人权限和目标读者范围。审核人必须持有 Candidate Dependency Manifest 中全部 Raw Source 的当前 `raw.read` Grant；对可用的 Evidence Revision，Source Verification 必须已按精确 Revision 核验。若某条 non-critical Evidence 因 `REVISION_UNAVAILABLE` 无法读取，审核人可以在保有该 Source 当前 Grant 的前提下查看不可用诊断并逐项 Waiver，不要求其读取不存在的 Revision；这不适用于 `RAW_ACCESS_DENIED` 或 `RETRYABLE_ERROR`。Dependency Reduction 还必须具有 `kb.dependency.reduce`，并实际读取被移除依赖对应的精确历史 Revision 与最终 Candidate 文件；历史内容不可用时不得批准缩减。扩大到 `kb_readers` 时还必须有 `kb.declassify`，且相关 Evidence 不得依赖 Waiver。客户端展示的 PASS 不能替代服务端复核。
 
 
 
@@ -564,8 +565,10 @@ SQLite 的 knowledge_base_heads 是唯一权威指针。Reader 必须在请求�
 | APPROVAL_STALE | Approval 绑定的 Candidate / Base / Release Sequence / Reports 不一致 |
 | REVIEW_BLOCKED | 存在不可豁免的审核阻断项 |
 | REPORT_MISSING | 必需报告不存在或未完成 |
-| RAW_ACCESS_DENIED | 当前 Principal 无权访问依赖 Raw 或精确 Revision |
+| RAW_ACCESS_DENIED | 当前 Principal 无权访问依赖 Raw 或精确 Revision；不得通过 Waiver 绕过 |
 | VISIBILITY_MANIFEST_INVALID | 依赖或可见性制品缺失、冲突或策略不合法 |
+| DEPENDENCY_LINEAGE_UNRESOLVED | 无法确认保留内容的来源血缘；将相关路径标记 unknown 并隔离 |
+| DEPENDENCY_REDUCTION_DENIED | 缺少当前 Raw Grant / kb.dependency.reduce 权限，或精确历史 Revision 不可用；保留原依赖 |
 | INDEX_NOT_READY | 必需索引未准备完成，保持旧版正式指针 |
 | IDEMPOTENCY_CONFLICT | 同一幂等 Key 对应不同请求 |
 
@@ -584,9 +587,10 @@ Rollback 创建新的 Release Event，action=rollback，记录 from / to、操�
 - 新 Snapshot 发布前准备好必需索引；失败不改变 Head。旧索引保留以支持回滚和历史引用。
 - 每个 Reader / Search / Graph / Query 请求固定一个 Snapshot ID 和与之对应的 visibility_manifest_id，所有页面、摘要、图谱节点和引用返回同一版本对。
 - Query Citation：knowledge_base_id + snapshot_id + visibility_manifest_id + page_path + optional heading/anchor。
+- DeepQuery Run 创建时必须原子固定 knowledge_base_id、wiki_snapshot_id、visibility_manifest_id 和 run_input_revision_set_id；该 Run 产生的所有 DeepQuery Citation 原样继承这组版本绑定。
 - DeepQuery Citation：knowledge_base_id + wiki_snapshot_id + visibility_manifest_id + run_input_revision_set_id + source_id + revision + path + locator + file_sha256 + parser_version。这里的 visibility_manifest_id 始终指向该引用所绑定的 Wiki Snapshot 的可见性版本；Candidate Evidence Citation 另绑定整个 candidate_evidence_revision_set_id。
 - Citation 是不可变的历史定位信息，不是永久授权凭证。解析时必须校验 Visibility Manifest 确实属于引用的 KB / Snapshot，再按请求时 Principal 的当前 KB Role 和 Raw Grant 重新授权；历史 Manifest 或历史 Approval 不恢复已撤销的 Grant。
-- 若历史 Snapshot / Visibility Manifest 不存在、摘要不匹配或当前 Principal 不再有权访问，返回不可解析 / ACCESS_DENIED；禁止静默替换为当前 Head 的 Snapshot 或 Visibility Manifest。
+- 若历史 Snapshot / Visibility Manifest 不存在、摘要不匹配或当前 Principal 不再有权访问，返回不可解析 / RAW_ACCESS_DENIED；禁止静默替换为当前 Head 的 Snapshot 或 Visibility Manifest。
 - Snapshot ID 过期或制品缺失时返回不可解析状态，不允许静默解析到当前最新版。
 
 ## 10. 逻辑持久化映射
@@ -659,7 +663,7 @@ Rollback 创建新的 Release Event，action=rollback，记录 from / to、操�
 2. 本次 Job 只读取 Source-A / R1，并新增引用 R1 的内容。
 3. Candidate Evidence Revision Set 必须同时包含 (Source-A, R0) 与 (Source-A, R1)；Job Input Revision Set 只包含 R1。
 4. Source Verification 分别读取 R0、R1 的精确内容并校验 locator / file hash。
-5. 若审核人仍有 Source-A 的当前 Grant，但 R0 已被仓库清理，R0 标记 unverified / REVISION_UNAVAILABLE；若为 non-critical，可逐项 Waiver 并保留 Raw-A 依赖，只能按 source_intersection 发布。若审核人没有当前 Grant，记为 ACCESS_DENIED，不得 Waiver；critical / unclassified 仍阻断。
+5. 若审核人仍有 Source-A 的当前 Grant，但 R0 已被仓库清理，R0 标记 unverified / REVISION_UNAVAILABLE；若为 non-critical，可逐项 Waiver 并保留 Raw-A 依赖，只能按 source_intersection 发布。若审核人没有当前 Grant，记为 RAW_ACCESS_DENIED，不得 Waiver；critical / unclassified 仍阻断。
 
 ### 11.5 首次 Import 的未知来源
 
@@ -685,7 +689,7 @@ Rollback 创建新的 Release Event，action=rollback，记录 from / to、操�
 
 1. Reviewer 仍有 Source-A 的当前 raw.read Grant，但精确历史 Revision R0 已不可恢复：标记 REVISION_UNAVAILABLE。
 2. 若 Evidence 为 non-critical，可基于失败诊断逐项 Waiver；Evidence 仍为 unverified，Raw 依赖不变，发布范围仍为 source_intersection。
-3. 若 Reviewer 缺少当前 Grant，标记 ACCESS_DENIED，不允许 Waiver；若 Evidence 为 critical / unclassified，或错误为临时故障 / 内容矛盾，同样不能放行。
+3. 若 Reviewer 缺少当前 Grant，标记 RAW_ACCESS_DENIED，不允许 Waiver；若 Evidence 为 critical / unclassified，或错误为临时故障 / 内容矛盾，同样不能放行。
 
 ## 12. 按依赖排序的 PR 计划
 

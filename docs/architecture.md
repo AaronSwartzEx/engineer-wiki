@@ -223,7 +223,7 @@ Candidate 的状态与 Job 状态独立：Job delivered 后 Candidate 进入 pen
 ### 6.1 三层检查不能混为一谈
 
 1. **Lint**：确定性结构校验。只证明文件清单、Markdown 链接、Source Registry 和 Evidence 语法等结构条件；evidence_content_status=NOT_CHECKED 不代表 Evidence 已被来源核验。
-2. **Source Verification**：对 Candidate 中每条 Evidence 的 `(source_id, revision)` 精确读取并核验 Locator、文件摘要和解析器版本。Candidate 可能同时保留同一 Source 的 R0、R1；本次 Job 的输入版本不能代替完整 Evidence Revision 集合。必须区分 ACCESS_DENIED（当前 Grant 不足，不可 Waiver）、REVISION_UNAVAILABLE（Grant 有效但历史内容不可恢复，可按 non-critical 规则 Waiver）和 RETRYABLE_ERROR（必须重试）；内容矛盾记为 contradicted 并硬阻断。
+2. **Source Verification**：对 Candidate 中每条 Evidence 的 `(source_id, revision)` 精确读取并核验 Locator、文件摘要和解析器版本。Candidate 可能同时保留同一 Source 的 R0、R1；本次 Job 的输入版本不能代替完整 Evidence Revision 集合。必须区分 RAW_ACCESS_DENIED（当前 Grant 不足，不可 Waiver）、REVISION_UNAVAILABLE（Grant 有效但历史内容不可恢复，可按 non-critical 规则 Waiver）和 RETRYABLE_ERROR（必须重试）；内容矛盾记为 contradicted 并硬阻断。
 3. **AI Review**：对 Candidate 与 Base 的差异进行独立语义复核，记录发现、建议和检查覆盖范围。
 
 每份报告都是不可变制品。缺失、失败、覆盖不足、绑定错误或与当前 Candidate 不匹配都必须显式呈现，不能用一个总的 PASS 掩盖。
@@ -235,7 +235,8 @@ Candidate 的状态与 Job 状态独立：Job delivered 后 Candidate 进入 pen
 - 任一 Evidence 与结论矛盾：阻断。
 - 未分类的 Evidence 默认按关键 Evidence 处理；关键 Evidence 无法核验：阻断。
 - 只有 REVISION_UNAVAILABLE 的 non-critical Evidence 可由审核人逐项 Waiver；审核人必须持有该 Source 的当前 raw.read Grant，并记录失败诊断、理由和身份。Waiver 不把 Evidence 改成 verified、不移除 Raw 依赖，且仅允许在 source_intersection 范围内发布。
-- ACCESS_DENIED、RETRYABLE_ERROR、Evidence 矛盾、关键 / 未分类 Evidence 未核验均不可 Waiver；Lint 阻断、报告缺失或绑定失效也不可放行。申请 kb_readers declassification 或依赖缩减时，相关 Evidence 必须全部可核验。
+- RAW_ACCESS_DENIED、RETRYABLE_ERROR、Evidence 矛盾、关键 / 未分类 Evidence 未核验均不可 Waiver；Lint 阻断、报告缺失或绑定失效也不可放行。申请 kb_readers declassification 或依赖缩减时，相关 Evidence 必须全部可核验。
+- AI Review 的非阻断建议仍可由审核人接受，或逐项记录理由后豁免。
 - 候选发生变化必须生成新的 Snapshot / Candidate，重新运行报告并重新审核；旧报告和意见保留在旧 Candidate 上。
 
 ### 6.3 原子发布
@@ -263,6 +264,7 @@ Candidate 的状态与 Job 状态独立：Job delivered 后 Candidate 进入 pen
 - Reader、Search、Graph、Query 在请求开始时原子读取并固定 current_snapshot_id、current_visibility_manifest_id 和 release_sequence，整次请求都使用该组值。
 - Search Index 按 (knowledge_base_id, snapshot_id) 构建。索引准备失败时不切换正式指针，旧 Snapshot 和旧索引继续服务。
 - Chat Session 固定创建时的 snapshot_id + visibility_manifest_id；长对话不能悄悄切换到新 Snapshot 或同一 Snapshot 的新可见性版本。用户需要刷新到新版本时创建新 Session。
+- DeepQuery Run 创建时原子固定 wiki_snapshot_id + visibility_manifest_id + run_input_revision_set_id；该 Run 下所有引用必须继承这组版本，不得在生成引用时读取当前 Head 重新填充。
 - Query Citation 绑定 snapshot_id + visibility_manifest_id + page_path；DeepQuery Citation 同时绑定 wiki_snapshot_id + visibility_manifest_id + run_input_revision_set_id + source_id + revision + path + locator。Candidate Evidence Citation 绑定整个 candidate_evidence_revision_set_id。
 - 历史引用解析时，服务端先校验引用中的 Visibility Manifest 属于指定 KB / Snapshot，再按当前 Principal 的 KB Role 和 Raw Grant 重新授权；历史 Manifest / Approval 不会恢复已撤销的 Grant。若当前无权访问则拒绝，不能静默替换成当前 Head 的 Snapshot 或 Visibility Manifest。
 - 旧 Snapshot 在仍被当前指针、Candidate、Release、Run、Chat、Evidence 或审计记录引用时不得回收。GC 只能清理无引用的 staging / Attempt 临时目录和过期缓存。
@@ -311,7 +313,7 @@ Candidate 的状态与 Job 状态独立：Job delivered 后 Candidate 进入 pen
 | 索引失败 | 新 Snapshot 已冻结但索引构建失败 | 当前正式指针不变，旧版完整可读 |
 | 修改 / 移动 / 复制 Raw 派生页 | Raw-A 页面只改标题、移动或复制，最终 Evidence 未覆盖旧段落 | 所有保留输出继承 Raw-A；无血缘映射则 unknown / quarantined；不能按路径或 Evidence 缺失清除依赖 |
 | 历史引用可见性 | 同一 Snapshot 绑定过两个 Visibility Manifest，历史 Citation 指向旧 Manifest | 按 Citation 中的 Manifest 定位并检查当前 Grant；不能替换为当前 Manifest |
-| 历史 Revision 不可用 | Reviewer 有当前 Raw Grant，但 non-critical 的精确 Revision 已不存在 | 标记 REVISION_UNAVAILABLE，可逐项 Waiver；ACCESS_DENIED 不可 Waiver，依赖和 source_intersection 范围保持不变 |
+| 历史 Revision 不可用 | Reviewer 有当前 Raw Grant，但 non-critical 的精确 Revision 已不存在 | 标记 REVISION_UNAVAILABLE，可逐项 Waiver；RAW_ACCESS_DENIED 不可 Waiver，依赖和 source_intersection 范围保持不变 |
 
 ## 10. 实施顺序
 
