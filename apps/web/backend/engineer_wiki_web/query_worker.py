@@ -242,13 +242,12 @@ class QueryWorker:
             )
         except AuthorizationDenied as error:
             raise QueryFailure("任务发起账号已失去知识库读取权限") from error
-        if check_config:
-            config = load_config(self.settings).config
-            if config is None:
-                raise QueryFailure("知识库配置不可用，请检查 YAML 后新建会话")
-            current = next((item for item in config.knowledge_bases if item.knowledge_base_id == kb.knowledge_base_id), None)
-            if current is None or current.path != kb.path:
-                raise QueryFailure("知识库已删除或目录配置已变化，请刷新后新建会话")
+        config = load_config(self.settings).config
+        if config is None:
+            raise QueryFailure("知识库配置不可用，请检查 YAML 后新建会话")
+        current = next((item for item in config.knowledge_bases if item.knowledge_base_id == kb.knowledge_base_id), None)
+        if current is None or current.path != kb.path:
+            raise QueryFailure("知识库已删除或目录配置已变化，请刷新后新建会话")
 
     def close(self):
         self.store.withdraw_query_worker(self.worker_id)
