@@ -126,6 +126,7 @@ def test_schema_v6_upgrade_adds_job_tables_without_rewriting_chat_data(tmp_path)
 
     with sqlite3.connect(database) as connection:
         for table in (
+            "auth_sessions", "auth_login_attempts", "users",
             "validation_reports", "candidates", "freeze_intents",
             "job_events", "job_attempts", "production_jobs",
         ):
