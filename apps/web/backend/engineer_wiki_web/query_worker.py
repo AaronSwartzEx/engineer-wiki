@@ -232,7 +232,7 @@ class QueryWorker:
         if self.settings.workspace_root.resolve() != self.root:
             raise ValueError("Worker 与配置的授权工作区不一致")
 
-    def verify_authorization(self, kb: KnowledgeBase, principal_id: str | None, *, check_config=True):
+    def verify_authorization(self, kb: KnowledgeBase, principal_id: str | None):
         principal = self.authorization.resolve_active_principal(principal_id)
         if principal is None:
             raise QueryFailure("任务发起账号已失效，拒绝执行历史匿名任务")
@@ -274,7 +274,7 @@ class QueryWorker:
 
             def authorized_checkpoint(*, force=False):
                 control.checkpoint(force=force)
-                self.verify_authorization(kb, principal_id, check_config=False)
+                self.verify_authorization(kb, principal_id)
 
             snapshot = load_snapshot_data(
                 kb, self.root, checkpoint=authorized_checkpoint, use_cache=False
