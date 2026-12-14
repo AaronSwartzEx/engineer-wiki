@@ -23,6 +23,7 @@ from .reader import (
 from .graph import GraphError, build_graph
 from .search import SearchError, search_snapshot
 from .run_models import ChatCreateRequest, DeepQueryRunCreateRequest, RunCreateRequest
+from .local_auth import (AuthenticationError, LocalAuthStore, LoginRateLimited, LoginRequest)
 from .run_store import (
     IdempotencyConflict,
     RunNotFound,
@@ -401,11 +402,117 @@ def open_session(request: Request) -> Response:
     return response
 
 
+_AUTH_COOKIE = "__Host-ewauth"
+_AUTH_CSRF_COOKIE = "__Host-ewauth-csrf"
+_AUTH_DEV_COOKIE = "ewauth_dev"
+_AUTH_DEV_CSRF_COOKIE = "ewauth_csrf_dev"
+
+
+def _auth_cookie_names(request: Request) -> tuple[str, str]:
+    if request.url.scheme == "https":
+        return _AUTH_COOKIE, _AUTH_CSRF_COOKIE
+    if request.url.hostname in _LOOPBACK and request.client and request.client.host in _LOOPBACK:
+        return _AUTH_DEV_COOKIE, _AUTH_DEV_CSRF_COOKIE
+    raise HTTPException(status_code=403, detail={"code": "HTTPS_REQUIRED", "message": "账号会话需要 HTTPS"})
+
+
+def _auth_store() -> LocalAuthStore:
+    return LocalAuthStore(_load_run_store(Settings.from_project()))
+
+
+def _auth_user(request: Request) -> dict | None:
+    cookie_name, _ = _auth_cookie_names(request)
+    return _auth_store().get_session(request.cookies.get(cookie_name))
+
+
+def _check_auth_csrf(request: Request, csrf_cookie_name: str) -> None:
+    _check_origin(request)
+    cookie_token = request.cookies.get(csrf_cookie_name)
+    header_token = request.headers.get("x-csrf-token")
+    if not cookie_token or not header_token or not secrets.compare_digest(cookie_token, header_token):
+        raise HTTPException(status_code=403, detail={"code": "CSRF_INVALID", "message": "CSRF 校验失败"})
+
+
+@app.post("/api/v1/auth/login")
+def login(payload: LoginRequest, request: Request) -> Response:
+    _check_origin(request)
+    cookie_name, csrf_cookie_name = _auth_cookie_names(request)
+    try:
+        session = _auth_store().authenticate(
+            payload.username, payload.password,
+            request.client.host if request.client else "unknown",
+        )
+    except LoginRateLimited as error:
+        raise HTTPException(
+            status_code=429,
+            detail={"code": "LOGIN_RATE_LIMITED", "message": str(error)},
+            headers={"Retry-After": "300"},
+        ) from error
+    except AuthenticationError as error:
+        raise HTTPException(
+            status_code=401,
+            detail={"code": "INVALID_CREDENTIALS", "message": "用户名或密码错误"},
+        ) from error
+    response = JSONResponse(
+        {"authenticated": True, "user": session.user, "csrf_token": session.csrf_token},
+        headers={"Cache-Control": "no-store"},
+    )
+    secure = cookie_name == _AUTH_COOKIE
+    response.set_cookie(
+        cookie_name, session.session_token, max_age=30 * 24 * 60 * 60,
+        httponly=True, secure=secure, samesite="lax", path="/",
+    )
+    response.set_cookie(
+        csrf_cookie_name, session.csrf_token, max_age=30 * 24 * 60 * 60,
+        httponly=False, secure=secure, samesite="strict", path="/",
+    )
+    return response
+
+
+@app.get("/api/v1/auth/session")
+def auth_session(request: Request) -> Response:
+    cookie_name, csrf_cookie_name = _auth_cookie_names(request)
+    try:
+        user = _auth_store().get_session(request.cookies.get(cookie_name))
+    except (RunStoreError, OSError, sqlite3.Error) as error:
+        raise _run_store_http_error(error) from error
+    if user is None:
+        response = JSONResponse({"authenticated": False}, headers={"Cache-Control": "no-store"})
+        response.delete_cookie(cookie_name, path="/")
+        response.delete_cookie(csrf_cookie_name, path="/")
+        return response
+    csrf_token = request.cookies.get(csrf_cookie_name) or secrets.token_urlsafe(32)
+    response = JSONResponse(
+        {"authenticated": True, "user": user, "csrf_token": csrf_token},
+        headers={"Cache-Control": "no-store"},
+    )
+    if not request.cookies.get(csrf_cookie_name):
+        response.set_cookie(
+            csrf_cookie_name, csrf_token, max_age=30 * 24 * 60 * 60,
+            httponly=False, secure=cookie_name == _AUTH_COOKIE, samesite="strict", path="/",
+        )
+    return response
+
+
+@app.post("/api/v1/auth/logout")
+def auth_logout(request: Request) -> Response:
+    cookie_name, csrf_cookie_name = _auth_cookie_names(request)
+    _check_auth_csrf(request, csrf_cookie_name)
+    try:
+        _auth_store().revoke_session(request.cookies.get(cookie_name))
+    except (RunStoreError, OSError, sqlite3.Error) as error:
+        raise _run_store_http_error(error) from error
+    response = JSONResponse({"authenticated": False}, headers={"Cache-Control": "no-store"})
+    response.delete_cookie(cookie_name, path="/", secure=cookie_name == _AUTH_COOKIE, httponly=True, samesite="lax")
+    response.delete_cookie(csrf_cookie_name, path="/", secure=cookie_name == _AUTH_COOKIE, samesite="strict")
+    return response
+
+
 @app.middleware("http")
 async def prevent_private_response_caching(request: Request, call_next):
     response = await call_next(request)
     path = request.url.path
-    if path.startswith(("/api/v1/chats/", "/api/v1/runs", "/api/v1/session")) or (
+    if path.startswith(("/api/v1/chats/", "/api/v1/runs", "/api/v1/session", "/api/v1/auth/")) or (
         path.startswith("/api/v1/knowledge-bases/") and
         ("/chats" in path or "/deepquery-sessions" in path)
     ):
