@@ -711,7 +711,7 @@ Rollback 创建新的 Release Event，action=rollback，记录 from / to、操�
 
 - v1 是单实例、单机 SQLite；不承诺多机共享 SQLite、分布式 Worker 或跨站点调度。
 - v1 使用整个 Snapshot 级 Raw 派生可见性，不实现页面级 ACL。
-- 可信身份 Provider 的具体选型在 #6 按部署环境决定；契约不把匿名浏览器 ID 当成账号。
+- v1 可信身份 Provider 采用 Engineer Wiki 内置 Local Account Provider（用户名 / 密码）；不依赖外部身份服务。账号、密码、Session、管理员 Bootstrap 与兼容迁移见 [Local Account Authentication](architecture/local-authentication.md)。契约不把匿名浏览器 ID 当成账号。
 - Agent Runtime 必须能限制生产 Worker 的写入范围；无法约束的 Runtime 不允许直接参与正式生产任务。
 - AI Review 模型、Prompt 和 Skill Fingerprint 作为报告 provenance 保存；不把模型判断当作结构校验或来源核验。
 - Snapshot Hash v1 复用现有 Wiki Lint 算法；若未来要改变清单范围或规范化规则，必须升级 snapshot_scheme，不能悄悄改变已有 ID 的含义。

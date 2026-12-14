@@ -273,7 +273,7 @@ Candidate 的状态与 Job 状态独立：Job delivered 后 Candidate 进入 pen
 
 身份认证和授权策略分离：
 
-- Authentication Adapter 将可信登录态映射为不可由客户端伪造的 principal_id。
+- Authentication Adapter 将可信登录态映射为不可由客户端伪造的 principal_id。v1 采用 Engineer Wiki 内置 Local Account Provider（用户名 / 密码），具体生命周期、Session、密码存储与安全验收见 [Local Account Authentication](local-authentication.md)。
 - KB Role 控制知识库读取、导入、生产、审核、发布和管理操作。
 - Raw Source Grant 单独控制每个 Principal 能否读取某个 KB 下的某个 Raw Source。
 - 有效 Raw 权限 = 实例配置明确登记的 Raw Source 上限 ∩ Principal 的 Raw Grant。
