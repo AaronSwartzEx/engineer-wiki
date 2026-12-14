@@ -660,6 +660,29 @@ def grant_special_knowledge_base_permission(
             "permission": payload.permission}
 
 
+@app.delete("/api/v1/admin/knowledge-bases/{knowledge_base_id}/principals/{user_id}/permissions/{permission}")
+def revoke_special_knowledge_base_permission(
+    knowledge_base_id: str, user_id: str, permission: str, request: Request,
+    reason: str = Query(..., min_length=1, max_length=1000),
+    actor: Principal = Depends(_authenticated_principal),
+) -> dict:
+    _load_reader_knowledge_base(knowledge_base_id)
+    _, csrf_cookie_name = _auth_cookie_names(request)
+    _check_auth_csrf(request, csrf_cookie_name)
+    if not re.fullmatch(r"user_[0-9a-f]{32}", user_id):
+        raise HTTPException(status_code=404, detail={"code": "USER_NOT_FOUND"})
+    try:
+        revoked = _authorization_store().revoke_special_permission(
+            actor, user_id, knowledge_base_id, permission, reason
+        )
+    except AuthorizationDenied as error:
+        raise _authorization_error(error) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail={"code": "INVALID_AUTHORIZATION", "message": str(error)}) from error
+    return {"revoked": revoked, "user_id": user_id, "knowledge_base_id": knowledge_base_id,
+            "permission": permission}
+
+
 @app.get("/api/v1/admin/audit-events")
 def get_authorization_audit_events(
     limit: int = Query(default=100, ge=1, le=500),
