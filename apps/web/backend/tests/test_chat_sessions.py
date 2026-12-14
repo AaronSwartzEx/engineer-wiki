@@ -156,9 +156,12 @@ def test_web_poll_interrupts_expired_worker_without_new_worker(tmp_path, monkeyp
 def test_chat_poll_returns_only_unfinished_suffix_and_resets_invalid_cursor(tmp_path):
     kb, store = _setup(tmp_path)
     snapshot = load_snapshot_data(kb, tmp_path)
-    chat = store.create_chat(kb.knowledge_base_id, snapshot["snapshot_id"])
+    owner_id = store.test_principal_id
+    chat = store.create_chat(kb.knowledge_base_id, snapshot["snapshot_id"], owner_id=owner_id)
     cid = chat["chat_id"]
-    first, _ = store.create_run(_request(kb, chat, "first"), kb.model_dump(mode="json"))
+    first, _ = store.create_run(
+        _request(kb, chat, "first"), kb.model_dump(mode="json"), owner_id=owner_id
+    )
     host = Host(store, cid)
     assert _worker(tmp_path, store, host, "worker").run_once()["execution_status"] == "completed"
     full = store.get_chat(cid)
@@ -168,7 +171,9 @@ def test_chat_poll_returns_only_unfinished_suffix_and_resets_invalid_cursor(tmp_
     delta = store.get_chat(cid, after_turn=1)
     assert delta["turns"] == []
     assert delta["turn_count"] == 1 and delta["can_continue"]
-    second, _ = store.create_run(_request(kb, chat, "second"), kb.model_dump(mode="json"))
+    second, _ = store.create_run(
+        _request(kb, chat, "second"), kb.model_dump(mode="json"), owner_id=owner_id
+    )
     delta = store.get_chat(cid, after_turn=1)
     assert delta["active"] and not delta["can_continue"]
     assert [r["run_id"] for r in delta["turns"]] == [second["run_id"]]
