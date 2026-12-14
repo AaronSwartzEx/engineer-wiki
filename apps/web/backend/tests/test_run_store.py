@@ -362,6 +362,9 @@ def test_run_store_v4_adds_separate_deepquery_worker_registry(tmp_path):
     store = RunStore(database)
     with sqlite3.connect(database) as connection:
         connection.execute("PRAGMA foreign_keys=OFF")
+        connection.execute("DROP TABLE auth_sessions")
+        connection.execute("DROP TABLE auth_login_attempts")
+        connection.execute("DROP TABLE users")
         connection.execute("DROP TABLE deepquery_workers")
         old_sql = connection.execute("SELECT sql FROM sqlite_master WHERE name='runs'").fetchone()[0]
         old_sql = old_sql.replace("owner_id TEXT NOT NULL REFERENCES browser_identities(owner_id),", "")
