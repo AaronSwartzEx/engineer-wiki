@@ -134,6 +134,8 @@ class LocalAuthStore:
         now = datetime.now(timezone.utc)
         timestamp = _timestamp(now)
         with self.run_store._transaction() as connection:
+            stale_before = _timestamp(now - timedelta(days=1))
+            connection.execute("DELETE FROM auth_login_attempts WHERE updated_at<?", (stale_before,))
             row = connection.execute(
                 """SELECT failure_count,window_started_at FROM auth_login_attempts
                    WHERE username_key=? AND client_key=?""",
@@ -182,6 +184,7 @@ class LocalAuthStore:
         if row is None or not row["enabled"] or not verified:
             self._record_failure(username_key, client_digest)
             raise AuthenticationError("用户名或密码错误")
+        replacement_hash = _PASSWORDS.hash(password) if _PASSWORDS.check_needs_rehash(encoded_hash) else None
 
         now = datetime.now(timezone.utc)
         timestamp = _timestamp(now)
@@ -194,10 +197,17 @@ class LocalAuthStore:
             ).fetchone()
             if current is None:
                 raise AuthenticationError("用户名或密码错误")
-            connection.execute(
-                """UPDATE users SET last_login_at=?,updated_at=? WHERE user_id=?""",
-                (timestamp, timestamp, current["user_id"]),
-            )
+            if replacement_hash is None:
+                connection.execute(
+                    "UPDATE users SET last_login_at=?,updated_at=? WHERE user_id=?",
+                    (timestamp, timestamp, current["user_id"]),
+                )
+            else:
+                connection.execute(
+                    """UPDATE users SET password_hash=?,last_login_at=?,updated_at=?
+                       WHERE user_id=?""",
+                    (replacement_hash, timestamp, timestamp, current["user_id"]),
+                )
             connection.execute(
                 "DELETE FROM auth_login_attempts WHERE username_key=? AND client_key=?",
                 (username_key, client_digest),
