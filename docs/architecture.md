@@ -122,7 +122,7 @@ Worker 运行时只获得本次 Attempt 的工作区写权限，以及经过授�
 - runtime_root：SQLite、Artifact Store、Attempt Workspace、索引和日志的持久化根目录。清理缓存不得删除 artifacts/。
 - 现有 knowledge_bases[].path 在迁移期只作为旧配置的 Import 来源路径；首次导入后，Reader 不再把它当成正式 Wiki 的实时读取路径。
 - Wiki 内 sources.yaml 记录知识来源 / Revision / Evidence；Web 配置 raw_sources 是实例允许访问的 Raw Source 清单；用户级授权是第三层。三者不能互相替代。
-- 现有 SQLite schema v6 必须增量迁移到 v7；保留既有 Run、Chat 和 browser identity 记录，不新建空库替代旧库。当前旧 RunStore 只接受 schema 0 / 3 / 4 / 5 / 6，迁移代码必须先增加 v7 的事务化升级分支和版本检查，再允许新代码打开数据库。迁移前备份并停止 API / Worker。
+- 现有 SQLite schema v8 必须增量迁移到 v9（身份与认证表已在 v8 落地）；保留既有 Run、Chat 和 browser identity 记录，不新建空库替代旧库。当前旧 RunStore 只接受 schema 0 / 3 / 4 / 5 / 6，迁移代码必须先增加 v7 的事务化升级分支和版本检查，再允许新代码打开数据库。迁移前备份并停止 API / Worker。
 
 ## 4. Snapshot 与首次接入
 
