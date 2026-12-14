@@ -15,7 +15,6 @@ from engineer_wiki_web.deepquery_worker import (
     verify_deepquery_citations,
 )
 from engineer_wiki_web.models import KnowledgeBase
-from engineer_wiki_web.authorization import AuthorizationStore
 from engineer_wiki_web.authorization import AuthorizationStore, Principal
 from engineer_wiki_web.local_auth import LocalAuthStore
 from engineer_wiki_web.reader import load_snapshot_data
