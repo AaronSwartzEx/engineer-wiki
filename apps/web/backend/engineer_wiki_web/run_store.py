@@ -860,6 +860,12 @@ class RunStore:
             row = self._get_row(connection, run_id, owner_id)
             return self._public_run(row)
 
+    def get_run_config_snapshot(self, run_id: str, *, owner_id: str | None = None) -> dict:
+        """Read the server-persisted configuration bound to a Run."""
+        with self._connection() as connection:
+            row = self._get_row(connection, run_id, owner_id)
+            return json.loads(row["config_snapshot_json"])
+
     @staticmethod
     def _deepquery_session_rows(connection, knowledge_base_id: str, owner_id: str):
         rows = connection.execute(
@@ -1267,6 +1273,20 @@ class RunStore:
         with self._transaction() as connection:
             row = self._require_worker_lease(connection, run_id, worker_id, {"starting"})
             return json.loads(row["request_json"]), json.loads(row["config_snapshot_json"])
+
+    def run_principal_id(self, run_id: str, worker_id: str) -> str | None:
+        """Return the authenticated Principal bound to a claimed Run, if any."""
+        with self._transaction() as connection:
+            row = self._require_worker_lease(connection, run_id, worker_id, {"starting"})
+            owner_id = row["owner_id"]
+        if (
+            isinstance(owner_id, str)
+            and len(owner_id) == 42
+            and owner_id.startswith("principal_")
+            and all(char in "0123456789abcdef" for char in owner_id[10:])
+        ):
+            return owner_id
+        return None
 
     def announce_query_worker(self, worker_id: str) -> None:
         if not _WORKER_ID_RE.fullmatch(worker_id):
