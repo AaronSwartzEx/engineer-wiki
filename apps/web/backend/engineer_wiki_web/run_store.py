@@ -133,15 +133,15 @@ class RunStore:
             connection.close()
 
     def _initialize(self) -> None:
-        # Stop API and Workers before upgrading. v7 adds the production Job control plane.
+        # Stop API and Workers before upgrading. Schema migrations are transactional through v9.
         with self._connection() as connection:
             connection.execute("PRAGMA foreign_keys=OFF")
             connection.execute("BEGIN IMMEDIATE")
             try:
                 version = int(connection.execute("PRAGMA user_version").fetchone()[0])
-                if version not in {0, 3, 4, 5, 6, 7, 8}:
+                if version not in {0, 3, 4, 5, 6, 7, 8, 9}:
                     raise RunStoreError(f"Run Store schema {version} 不支持直接升级；请先备份并使用 v3 版本升级")
-                if version not in {4, 5, 6, 7, 8}:
+                if version not in {4, 5, 6, 7, 8, 9}:
                     table = "runs_v4" if version == 3 else "runs"
                     connection.execute(f"""CREATE TABLE {table} (
                         run_id TEXT PRIMARY KEY, knowledge_base_id TEXT NOT NULL,
@@ -218,12 +218,17 @@ class RunStore:
                 if version < 8:
                     self._upgrade_local_authentication(connection)
                     connection.execute("PRAGMA user_version=8")
+                if version < 9:
+                    self._upgrade_authorization(connection)
+                    connection.execute("PRAGMA user_version=9")
                 required = {
                     "runs", "run_events", "query_workers", "deepquery_workers",
                     "chat_sessions", "chat_turns", "browser_identities",
                     "production_jobs", "job_attempts", "job_events",
                     "freeze_intents", "candidates", "validation_reports",
                     "users", "auth_sessions", "auth_login_attempts",
+                    "principal_kb_roles", "raw_source_grants",
+                    "principal_permissions", "audit_events",
                 }
                 tables = {row["name"] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 if not required.issubset(tables):
@@ -326,6 +331,59 @@ class RunStore:
             updated_at TEXT NOT NULL,
             PRIMARY KEY(username_key,client_key)
         )""")
+
+    @staticmethod
+    def _upgrade_authorization(connection: sqlite3.Connection) -> None:
+        """Add principal-scoped KB roles, Raw grants, special permissions and audit."""
+        connection.execute("""CREATE TABLE principal_kb_roles (
+            principal_id TEXT NOT NULL,
+            user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+            knowledge_base_id TEXT NOT NULL,
+            role TEXT NOT NULL CHECK (role IN ('reader','producer','reviewer','publisher','admin')),
+            granted_by TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY(principal_id,knowledge_base_id,role)
+        )""")
+        connection.execute("""CREATE INDEX idx_principal_kb_roles_user
+            ON principal_kb_roles(user_id,knowledge_base_id)""")
+        connection.execute("""CREATE TABLE raw_source_grants (
+            grant_id TEXT PRIMARY KEY,
+            principal_id TEXT NOT NULL,
+            user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+            knowledge_base_id TEXT NOT NULL,
+            raw_source_id TEXT NOT NULL,
+            permission TEXT NOT NULL CHECK (permission='raw.read'),
+            granted_by TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            revoked_at TEXT,
+            UNIQUE(principal_id,knowledge_base_id,raw_source_id,permission)
+        )""")
+        connection.execute("""CREATE INDEX idx_raw_grants_lookup
+            ON raw_source_grants(principal_id,knowledge_base_id,raw_source_id,permission,revoked_at)""")
+        connection.execute("""CREATE TABLE principal_permissions (
+            principal_id TEXT NOT NULL,
+            user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+            knowledge_base_id TEXT NOT NULL,
+            permission TEXT NOT NULL CHECK (permission IN ('kb.dependency.reduce','kb.declassify')),
+            granted_by TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            revoked_at TEXT,
+            PRIMARY KEY(principal_id,knowledge_base_id,permission)
+        )""")
+        connection.execute("""CREATE TABLE audit_events (
+            event_id TEXT PRIMARY KEY,
+            actor_principal_id TEXT NOT NULL,
+            action TEXT NOT NULL,
+            target_type TEXT NOT NULL,
+            target_id TEXT NOT NULL,
+            outcome TEXT NOT NULL CHECK (outcome IN ('allowed','denied','changed')),
+            reason TEXT,
+            metadata_json TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )""")
+        connection.execute("CREATE INDEX idx_audit_events_created ON audit_events(created_at,event_id)")
+        connection.execute("CREATE INDEX idx_audit_events_actor ON audit_events(actor_principal_id,created_at)")
 
     @staticmethod
     def _upgrade_production_jobs(connection: sqlite3.Connection) -> None:

@@ -23,42 +23,49 @@ def _admin(tmp_path):
     return auth, user
 
 
-def test_schema_v8_adds_auth_tables_and_preserves_existing_data(tmp_path):
+def test_schema_v9_adds_authz_tables_and_preserves_existing_data(tmp_path):
     database = tmp_path / "runs.sqlite3"
     store = RunStore(database)
     store.create_chat("demo", "a" * 64)
 
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 9
         before = connection.execute("SELECT COUNT(*) FROM chat_sessions").fetchone()[0]
         assert before == 1
         tables = {row[0] for row in connection.execute(
             "SELECT name FROM sqlite_master WHERE type='table'"
         )}
-        assert {"users", "auth_sessions", "auth_login_attempts"} <= tables
+        assert {"users", "auth_sessions", "auth_login_attempts",
+                "principal_kb_roles", "raw_source_grants",
+                "principal_permissions", "audit_events"} <= tables
         assert not connection.execute("PRAGMA foreign_key_check").fetchall()
 
     reopened = RunStore(database)
     assert reopened.list_chats("demo")
 
 
-def test_schema_v7_upgrade_adds_auth_tables_and_preserves_jobs(tmp_path):
+def test_schema_v7_upgrade_adds_auth_and_authz_tables_and_preserves_jobs(tmp_path):
     database = tmp_path / "runs.sqlite3"
     store = RunStore(database)
     chat = store.create_chat("demo", "a" * 64)
     with sqlite3.connect(database) as connection:
         connection.execute("DROP TABLE auth_sessions")
         connection.execute("DROP TABLE auth_login_attempts")
+        connection.execute("DROP TABLE principal_permissions")
+        connection.execute("DROP TABLE raw_source_grants")
+        connection.execute("DROP TABLE principal_kb_roles")
+        connection.execute("DROP TABLE audit_events")
         connection.execute("DROP TABLE users")
         connection.execute("PRAGMA user_version=7")
 
     upgraded = RunStore(database)
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 9
         tables = {row[0] for row in connection.execute(
             "SELECT name FROM sqlite_master WHERE type='table'"
         )}
-        assert {"production_jobs", "job_attempts", "users", "auth_sessions"} <= tables
+        assert {"production_jobs", "job_attempts", "users", "auth_sessions",
+                "principal_kb_roles", "raw_source_grants", "audit_events"} <= tables
         assert not connection.execute("PRAGMA foreign_key_check").fetchall()
     assert upgraded.get_chat(chat["chat_id"])["snapshot_id"] == "a" * 64
 
