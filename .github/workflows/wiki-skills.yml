@@ -1,0 +1,62 @@
+name: Wiki Skills Bundle
+
+on:
+  push:
+    paths:
+      - ".github/workflows/wiki-skills.yml"
+      - "packages/wiki-skills/**"
+      - "packages/wiki-document/**"
+  pull_request:
+    paths:
+      - ".github/workflows/wiki-skills.yml"
+      - "packages/wiki-skills/**"
+      - "packages/wiki-document/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Skills tests (${{ matrix.os }} / Python ${{ matrix.python-version }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11", "3.12", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Run Skill bundle and Validator tests
+        run: python -m unittest discover -s packages/wiki-skills/tests -p "test_*.py" -v
+      - name: Validate known-good Wiki fixture
+        run: python packages/wiki-skills/skills/wiki-lint/scripts/validate.py packages/wiki-skills/tests/fixtures/wiki-lint/valid --json
+
+  offline-bundle:
+    name: Offline Skills bundle (${{ matrix.os }} / Python ${{ matrix.python-version }})
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11", "3.12", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Build complete offline bundle
+        run: python packages/wiki-skills/scripts/build_offline.py --output dist/wiki-skills-offline
+      - name: Verify Skills-only offline installation and DOCX Evidence locators
+        run: python packages/wiki-skills/scripts/verify_offline_install.py --bundle dist/wiki-skills-offline
+      - name: Upload offline bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: engineer-wiki-skills-${{ runner.os }}-py${{ matrix.python-version }}
+          path: dist/wiki-skills-offline/
+          if-no-files-found: error
+          retention-days: 30
