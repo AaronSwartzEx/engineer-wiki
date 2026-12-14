@@ -120,13 +120,14 @@ def test_auth_http_login_session_and_csrf_protected_logout(tmp_path, monkeypatch
     )
     client = TestClient(app, base_url="https://testserver")
 
-    failed = client.post("/api/v1/auth/login", json={
+    origin = {"Origin": "https://testserver"}
+    failed = client.post("/api/v1/auth/login", headers=origin, json={
         "username": "wiki.admin", "password": "wrong password"
     })
     assert failed.status_code == 401
     assert failed.json()["detail"]["code"] == "INVALID_CREDENTIALS"
 
-    logged_in = client.post("/api/v1/auth/login", json={
+    logged_in = client.post("/api/v1/auth/login", headers=origin, json={
         "username": "wiki.admin", "password": "correct horse battery staple"
     })
     assert logged_in.status_code == 200
@@ -141,9 +142,9 @@ def test_auth_http_login_session_and_csrf_protected_logout(tmp_path, monkeypatch
     assert current.status_code == 200
     assert current.json()["authenticated"] is True
 
-    denied = client.post("/api/v1/auth/logout")
+    denied = client.post("/api/v1/auth/logout", headers=origin)
     assert denied.status_code == 403
     csrf = client.cookies.get("__Host-ewauth-csrf")
-    logged_out = client.post("/api/v1/auth/logout", headers={"X-CSRF-Token": csrf})
+    logged_out = client.post("/api/v1/auth/logout", headers={**origin, "X-CSRF-Token": csrf})
     assert logged_out.status_code == 200
     assert client.get("/api/v1/auth/session").json()["authenticated"] is False
