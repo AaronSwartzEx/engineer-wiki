@@ -7,6 +7,8 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from typing import Iterable
 
+from pydantic import BaseModel, ConfigDict, Field
+
 from .run_store import RunStore, _timestamp
 
 
@@ -41,6 +43,23 @@ class Principal:
             "display_name": self.display_name,
             "is_system_admin": self.is_system_admin,
         }
+
+
+class RoleAssignmentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    role: str = Field(min_length=1, max_length=32)
+    reason: str | None = Field(default=None, max_length=1000)
+
+
+class RawGrantRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    reason: str | None = Field(default=None, max_length=1000)
+
+
+class SpecialPermissionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    permission: str = Field(min_length=1, max_length=64)
+    reason: str = Field(min_length=1, max_length=1000)
 
 
 class AuthorizationDenied(RuntimeError):
