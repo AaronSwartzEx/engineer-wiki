@@ -25,6 +25,7 @@ def _write(root, relative, content):
 
 def _client(tmp_path, monkeypatch):
     import engineer_wiki_web.settings as settings_module
+    from test_auth_helpers import authenticated_client
 
     monkeypatch.setattr(settings_module, "PROJECT_ROOT", tmp_path)
     _write(tmp_path, "config.yaml", yaml.safe_dump({
@@ -36,7 +37,7 @@ def _client(tmp_path, monkeypatch):
             "path": "knowledge/demo",
         }],
     }))
-    return TestClient(app)
+    return authenticated_client(tmp_path)
 
 
 def _page(client):
