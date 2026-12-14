@@ -248,6 +248,14 @@ class LocalAuthStore:
             )
             return self._public_user(row)
 
+    def resolve_principal(self, token: str | None):
+        """Resolve a valid browser session to a server-created authorization Principal."""
+        user = self.get_session(token)
+        if user is None:
+            return None
+        from .authorization import Principal
+        return Principal.from_user(user)
+
     def revoke_session(self, token: str | None) -> None:
         if not token or len(token) > 256:
             return
