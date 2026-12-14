@@ -1,0 +1,652 @@
+from __future__ import annotations
+
+import re
+import sqlite3
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+from starlette.responses import JSONResponse
+from urllib.parse import urlsplit
+
+from .config import load_config
+from .settings import Settings
+from .skill_discovery import discover_skills
+from .deepquery import deepquery_status
+from .validation import validate_knowledge_base
+from .reader import (
+    ReaderError,
+    load_snapshot_data,
+    read_asset,
+    read_page,
+    read_snapshot,
+)
+from .graph import GraphError, build_graph
+from .search import SearchError, search_snapshot
+from .run_models import ChatCreateRequest, DeepQueryRunCreateRequest, RunCreateRequest
+from .run_store import (
+    IdempotencyConflict,
+    RunNotFound,
+    RunStateConflict,
+    RunStore,
+    web_run_store,
+    RunStoreError,
+)
+
+app = FastAPI(
+    title="Engineer Wiki Web API",
+    version="0.1.0",
+    description="只读工程知识浏览与问答 API",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type"],
+)
+
+
+@app.get("/api/v1/health")
+def health() -> dict[str, str]:
+    return {"status": "ok", "service": "engineer-wiki-web"}
+
+
+@app.get("/api/v1/skills")
+def get_skill_status() -> dict:
+    """Return user-level TRAE Skill file discovery; ACP load state is not observable."""
+    return discover_skills()
+
+
+def _load_catalog():
+    settings = Settings.from_project()
+    result = load_config(settings)
+    if result.config is None:
+        return settings, result, []
+
+    entries = []
+    for knowledge_base in result.config.knowledge_bases:
+        validation = validate_knowledge_base(knowledge_base, settings.workspace_root)
+        entries.append(
+            {
+                "knowledge_base": knowledge_base.model_dump(mode="json"),
+                "validation": validation.model_dump(mode="json"),
+            }
+        )
+    return settings, result, entries
+
+
+@app.get("/api/v1/knowledge-bases")
+def list_knowledge_bases() -> dict:
+    settings, result, entries = _load_catalog()
+    return {
+        "config_status": result.status,
+        "config_file": settings.config_display_path,
+        "errors": result.errors,
+        "knowledge_bases": [
+            {
+                **entry["knowledge_base"],
+                "validation": entry["validation"],
+            }
+            for entry in entries
+        ],
+    }
+
+
+@app.get("/api/v1/knowledge-bases/{knowledge_base_id}")
+def get_knowledge_base(knowledge_base_id: str) -> dict:
+    settings, result, entries = _load_catalog()
+    if result.config is None:
+        raise HTTPException(
+            status_code=503,
+            detail={"config_status": result.status, "errors": result.errors},
+        )
+
+    for entry in entries:
+        if entry["knowledge_base"]["knowledge_base_id"] == knowledge_base_id:
+            return {
+                "config_file": settings.config_display_path,
+                **entry,
+            }
+    raise HTTPException(status_code=404, detail="Knowledge Base 不存在")
+
+
+@app.get("/api/v1/knowledge-bases/{knowledge_base_id}/deepquery-status")
+def get_deepquery_status(knowledge_base_id: str) -> dict:
+    """Report DeepQuery Skill and explicitly authorized Raw Source readiness."""
+    settings, knowledge_base = _load_reader_knowledge_base(knowledge_base_id)
+    return deepquery_status(knowledge_base, settings.workspace_root)
+
+
+def _load_reader_knowledge_base(knowledge_base_id: str):
+    settings = Settings.from_project()
+    result = load_config(settings)
+    if result.config is None:
+        raise HTTPException(
+            status_code=503,
+            detail={"config_status": result.status, "errors": result.errors},
+        )
+    for knowledge_base in result.config.knowledge_bases:
+        if knowledge_base.knowledge_base_id == knowledge_base_id:
+            return settings, knowledge_base
+    raise HTTPException(status_code=404, detail="Knowledge Base 不存在")
+
+
+def _reader_error(error: ReaderError) -> HTTPException:
+    status_code = {
+        "page_not_found": 404,
+        "asset_not_found": 404,
+        "invalid_page_id": 404,
+        "invalid_asset_path": 422,
+        "unsupported_asset_type": 415,
+        "asset_too_large": 413,
+        "snapshot_changed": 409,
+    }.get(error.code, 409)
+    return HTTPException(
+        status_code=status_code,
+        detail={"code": error.code, "message": str(error)},
+    )
+
+
+@app.get("/api/v1/knowledge-bases/{knowledge_base_id}/snapshot")
+def get_snapshot(knowledge_base_id: str) -> dict:
+    settings, knowledge_base = _load_reader_knowledge_base(knowledge_base_id)
+    try:
+        return read_snapshot(knowledge_base, settings.workspace_root)
+    except ReaderError as error:
+        raise _reader_error(error) from error
+
+
+def _search_error(error: SearchError) -> HTTPException:
+    status_code = {
+        "invalid_query": 422,
+        "snapshot_changed": 409,
+    }.get(error.code, 503)
+    return HTTPException(
+        status_code=status_code,
+        detail={"code": error.code, "message": str(error)},
+    )
+
+
+@app.get("/api/v1/knowledge-bases/{knowledge_base_id}/search")
+def search_pages(
+    knowledge_base_id: str,
+    q: str = Query(...),
+    limit: int = 20,
+    offset: int = 0,
+    snapshot_id: str | None = None,
+) -> dict:
+    settings, knowledge_base = _load_reader_knowledge_base(knowledge_base_id)
+    try:
+        if snapshot_id is not None and (
+            not snapshot_id.strip()
+            or len(snapshot_id) > 128
+            or any(ord(char) < 32 for char in snapshot_id)
+        ):
+            raise SearchError("snapshot_id 参数无效", "invalid_query")
+        snapshot = load_snapshot_data(knowledge_base, settings.workspace_root)
+        if snapshot_id is not None and snapshot_id != snapshot["snapshot_id"]:
+            raise SearchError(
+                "Wiki 快照已变化，请刷新后重新搜索",
+                "snapshot_changed",
+            )
+        return search_snapshot(
+            knowledge_base,
+            settings.workspace_root,
+            snapshot,
+            query=q,
+            limit=limit,
+            offset=offset,
+        )
+    except ReaderError as error:
+        raise _reader_error(error) from error
+    except SearchError as error:
+        raise _search_error(error) from error
+
+
+def _graph_error(error: GraphError) -> HTTPException:
+    status_code = {
+        "invalid_query": 422,
+        "page_not_found": 404,
+        "snapshot_changed": 409,
+    }.get(error.code, 503)
+    return HTTPException(
+        status_code=status_code,
+        detail={"code": error.code, "message": str(error)},
+    )
+
+
+@app.get("/api/v1/knowledge-bases/{knowledge_base_id}/graph")
+def graph_pages(
+    knowledge_base_id: str,
+    page_id: str | None = Query(None, max_length=128),
+    direction: str = "both",
+    depth: int = Query(1, ge=1, le=2),
+    limit: int = Query(100, ge=1, le=200),
+    snapshot_id: str | None = Query(None, max_length=128),
+) -> dict:
+    settings, knowledge_base = _load_reader_knowledge_base(knowledge_base_id)
+    try:
+        if snapshot_id is not None and (
+            not snapshot_id.strip()
+            or len(snapshot_id) > 128
+            or any(ord(char) < 32 for char in snapshot_id)
+        ):
+            raise GraphError("snapshot_id 参数无效", "invalid_query")
+        snapshot = load_snapshot_data(knowledge_base, settings.workspace_root)
+        if snapshot_id is not None and snapshot_id != snapshot["snapshot_id"]:
+            raise GraphError(
+                "Wiki 快照 已变化，请刷新快照后重新获取图谱",
+                "snapshot_changed",
+            )
+        return build_graph(
+            knowledge_base,
+            snapshot,
+            page_id=page_id,
+            direction=direction,
+            depth=depth,
+            limit=limit,
+        )
+    except ReaderError as error:
+        raise _reader_error(error) from error
+    except GraphError as error:
+        raise _graph_error(error) from error
+
+
+@app.get("/api/v1/knowledge-bases/{knowledge_base_id}/pages/{page_id}")
+def get_page(knowledge_base_id: str, page_id: str) -> dict:
+    settings, knowledge_base = _load_reader_knowledge_base(knowledge_base_id)
+    try:
+        return read_page(knowledge_base, settings.workspace_root, page_id)
+    except ReaderError as error:
+        raise _reader_error(error) from error
+
+
+@app.get("/api/v1/knowledge-bases/{knowledge_base_id}/assets")
+def get_asset(
+    knowledge_base_id: str,
+    page_id: str = Query(..., max_length=128),
+    path: str = Query(..., min_length=1, max_length=1024),
+    snapshot_id: str = Query(..., max_length=128),
+    root_relative: bool = False,
+) -> Response:
+    settings, knowledge_base = _load_reader_knowledge_base(knowledge_base_id)
+    try:
+        content, media_type = read_asset(
+            knowledge_base,
+            settings.workspace_root,
+            page_id=page_id,
+            asset_path=path,
+            snapshot_id=snapshot_id,
+            root_relative=root_relative,
+        )
+        return Response(
+            content=content,
+            media_type=media_type,
+            headers={
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+                "Cross-Origin-Resource-Policy": "same-origin",
+            },
+        )
+    except ReaderError as error:
+        raise _reader_error(error) from error
+
+
+def _load_run_store(settings: Settings) -> RunStore:
+    try:
+        return web_run_store(settings.workspace_root)
+    except (RunStoreError, OSError, sqlite3.Error) as error:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "RUN_STORE_UNAVAILABLE",
+                "message": "Run Store 不可用，请检查授权工作区的 runtime/state 目录及数据库权限。",
+            },
+        ) from error
+
+
+def _run_store_http_error(error: Exception) -> HTTPException:
+    if isinstance(error, RunNotFound):
+        return HTTPException(
+            status_code=404,
+            detail={"code": "RUN_NOT_FOUND", "message": str(error)},
+        )
+    if isinstance(error, IdempotencyConflict):
+        return HTTPException(
+            status_code=409,
+            detail={"code": "IDEMPOTENCY_CONFLICT", "message": str(error)},
+        )
+    if isinstance(error, RunStateConflict):
+        return HTTPException(
+            status_code=409,
+            detail={"code": error.code, "message": str(error)},
+        )
+    return HTTPException(
+        status_code=503,
+        detail={
+            "code": "RUN_STORE_UNAVAILABLE",
+            "message": "Run Store 不可用，请检查授权工作区的 runtime/state 目录及数据库权限。",
+        },
+    )
+
+
+_RUNNER_NOT_CONNECTED_MESSAGE = (
+    "TRAE ACP Query Worker 由管理员独立启动；runner_available 仅表示近期心跳。"
+)
+_DEEPQUERY_RUNNER_MESSAGE = (
+    "TRAE ACP DeepQuery Worker 由管理员独立启动；runner_available 仅表示近期心跳。"
+)
+
+
+_SESSION_COOKIE = "__Host-ewid"
+_DEV_COOKIE = "ewid_dev"
+_LOOPBACK = {"localhost", "127.0.0.1", "::1"}
+_SESSION_SECONDS = 180 * 24 * 60 * 60
+
+
+def _cookie_name(request: Request) -> str:
+    if request.url.scheme == "https":
+        return _SESSION_COOKIE
+    # Only loopback development uses a non-Secure cookie. Production reverse
+    # proxies must preserve Host and forward the trusted HTTPS scheme.
+    if request.url.hostname in _LOOPBACK and request.client and request.client.host in _LOOPBACK:
+        return _DEV_COOKIE
+    raise HTTPException(status_code=403, detail={"code": "HTTPS_REQUIRED", "message": "会话服务需要 HTTPS"})
+
+
+def _check_origin(request: Request) -> None:
+    if request.headers.get("sec-fetch-site") in {"cross-site", "same-site"}:
+        raise HTTPException(status_code=403, detail={"code": "ORIGIN_DENIED", "message": "不允许跨站会话请求"})
+    origin = request.headers.get("origin")
+    if not origin:
+        return
+    expected = f"{request.url.scheme}://{request.url.netloc}"
+    if origin == expected:
+        return
+    # Vite's local dev proxy may rewrite Host to the loopback backend port.
+    parsed = urlsplit(origin)
+    if (_cookie_name(request) == _DEV_COOKIE and parsed.scheme == "http"
+            and parsed.hostname in _LOOPBACK and not parsed.username and not parsed.password):
+        return
+    raise HTTPException(status_code=403, detail={"code": "ORIGIN_DENIED", "message": "不允许跨站会话请求"})
+
+
+def _browser_owner(request: Request) -> str:
+    name = _cookie_name(request)
+    if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        _check_origin(request)
+    store = _load_run_store(Settings.from_project())
+    try:
+        owner = store.browser_owner(request.cookies.get(name))
+    except (RunStoreError, OSError, sqlite3.Error) as error:
+        raise _run_store_http_error(error) from error
+    if owner is None:
+        raise HTTPException(status_code=401, detail={"code": "SESSION_REQUIRED", "message": "浏览器身份已失效，请刷新页面"})
+    return owner
+
+
+@app.get("/api/v1/session")
+def open_session(request: Request) -> Response:
+    name = _cookie_name(request)
+    _check_origin(request)
+    store = _load_run_store(Settings.from_project())
+    try:
+        token = store.open_browser_identity(request.cookies.get(name))
+    except (RunStoreError, OSError, sqlite3.Error) as error:
+        raise _run_store_http_error(error) from error
+    response = JSONResponse({"status": "ready"}, headers={"Cache-Control": "no-store"})
+    response.set_cookie(name, token, max_age=_SESSION_SECONDS, httponly=True,
+                        secure=name == _SESSION_COOKIE, samesite="lax", path="/")
+    return response
+
+
+@app.middleware("http")
+async def prevent_private_response_caching(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path.startswith(("/api/v1/chats/", "/api/v1/runs", "/api/v1/session")) or (
+        path.startswith("/api/v1/knowledge-bases/") and
+        ("/chats" in path or "/deepquery-sessions" in path)
+    ):
+        response.headers["Cache-Control"] = "no-store"
+        response.headers.add_vary_header("Cookie")
+    return response
+
+
+@app.get("/api/v1/knowledge-bases/{knowledge_base_id}/chat-status")
+def chat_status(knowledge_base_id: str) -> dict[str, bool]:
+    settings, _ = _load_reader_knowledge_base(knowledge_base_id)
+    try:
+        return {"runner_available": _load_run_store(settings).query_worker_available()}
+    except (RunStoreError, OSError, sqlite3.Error) as error:
+        raise _run_store_http_error(error) from error
+
+
+@app.get("/api/v1/knowledge-bases/{knowledge_base_id}/chats")
+def list_chats(knowledge_base_id: str, owner_id: str = Depends(_browser_owner)) -> dict:
+    settings, _ = _load_reader_knowledge_base(knowledge_base_id)
+    try:
+        return {"chats": _load_run_store(settings).list_chats(knowledge_base_id, owner_id=owner_id)}
+    except (RunStoreError, OSError, sqlite3.Error) as error:
+        raise _run_store_http_error(error) from error
+
+
+@app.get("/api/v1/knowledge-bases/{knowledge_base_id}/deepquery-sessions")
+def list_deepquery_sessions(knowledge_base_id: str, owner_id: str = Depends(_browser_owner)) -> dict:
+    settings, _ = _load_reader_knowledge_base(knowledge_base_id)
+    try:
+        store = _load_run_store(settings)
+        store.interrupt_expired_leases()
+        return {"sessions": store.list_deepquery_sessions(knowledge_base_id, owner_id=owner_id)}
+    except (RunStoreError, OSError, sqlite3.Error) as error:
+        raise _run_store_http_error(error) from error
+
+
+@app.get("/api/v1/knowledge-bases/{knowledge_base_id}/deepquery-sessions/{session_id}")
+def get_deepquery_session(knowledge_base_id: str, session_id: str, owner_id: str = Depends(_browser_owner)) -> dict:
+    settings, _ = _load_reader_knowledge_base(knowledge_base_id)
+    try:
+        store = _load_run_store(settings)
+        store.interrupt_expired_leases()
+        return store.get_deepquery_session(knowledge_base_id, session_id, owner_id=owner_id)
+    except (RunStoreError, OSError, sqlite3.Error) as error:
+        raise _run_store_http_error(error) from error
+
+
+@app.post("/api/v1/knowledge-bases/{knowledge_base_id}/chats", status_code=201)
+def create_chat(knowledge_base_id: str, request: ChatCreateRequest, owner_id: str = Depends(_browser_owner)) -> dict:
+    settings, kb = _load_reader_knowledge_base(knowledge_base_id)
+    try:
+        snapshot = load_snapshot_data(kb, settings.workspace_root)
+        if snapshot["snapshot_id"] != request.snapshot_id:
+            raise RunStateConflict("Wiki 快照已变化，请刷新", "CHAT_SNAPSHOT_CHANGED")
+        return _load_run_store(settings).create_chat(knowledge_base_id, request.snapshot_id, owner_id=owner_id)
+    except ReaderError as error:
+        raise _reader_error(error) from error
+    except (RunStoreError, OSError, sqlite3.Error) as error:
+        raise _run_store_http_error(error) from error
+
+
+@app.get("/api/v1/chats/{chat_id}")
+def get_chat(chat_id: str, after_turn: int = Query(default=0, ge=0, le=100), owner_id: str = Depends(_browser_owner)) -> dict:
+    store = _load_run_store(Settings.from_project())
+    try:
+        store.interrupt_expired_leases()
+        return {**store.get_chat(chat_id, after_turn=after_turn, owner_id=owner_id), "runner_available": store.query_worker_available()}
+    except (RunStoreError, OSError, sqlite3.Error) as error:
+        raise _run_store_http_error(error) from error
+
+
+@app.post("/api/v1/runs", status_code=202)
+def create_run(request: RunCreateRequest | DeepQueryRunCreateRequest, owner_id: str = Depends(_browser_owner)) -> dict:
+    settings, knowledge_base = _load_reader_knowledge_base(request.knowledge_base_id)
+    store = _load_run_store(settings)
+    try:
+        store.interrupt_expired_leases()
+        existing = store.find_idempotent_run(request, owner_id=owner_id)
+        if existing is not None:
+            available = (
+                store.query_worker_available() if request.operation == "query"
+                else store.deepquery_worker_available()
+            )
+            return {
+                **existing,
+                "created": False,
+                "runner_available": available,
+                "message": _RUNNER_NOT_CONNECTED_MESSAGE if request.operation == "query"
+                    else "TRAE ACP DeepQuery Worker 由管理员独立启动。",
+            }
+
+        if request.operation == "deepquery":
+            readiness = deepquery_status(knowledge_base, settings.workspace_root)
+            if not readiness["ready"]:
+                raise RunStateConflict(readiness["message"], "DEEPQUERY_NOT_READY")
+            wiki_snapshot = load_snapshot_data(
+                knowledge_base, settings.workspace_root, use_cache=False
+            )
+            if request.input.snapshot_id != wiki_snapshot["snapshot_id"]:
+                raise RunStateConflict("Wiki 快照已变化，请刷新后重新提交 DeepQuery", "CHAT_SNAPSHOT_CHANGED")
+        if request.operation == "query":
+            run, created = store.create_run(
+                request,
+                config_snapshot=knowledge_base.model_dump(mode="json"), owner_id=owner_id,
+            )
+        else:
+            run, created = store.create_deepquery_run(
+                request,
+                config_snapshot=knowledge_base.model_dump(mode="json"), owner_id=owner_id,
+            )
+    except ReaderError as error:
+        raise _reader_error(error) from error
+    except (IdempotencyConflict, RunStateConflict, RunNotFound) as error:
+        raise _run_store_http_error(error) from error
+    except (RunStoreError, OSError, sqlite3.Error) as error:
+        raise _run_store_http_error(error) from error
+    return {
+        **run,
+        "created": created,
+        "runner_available": (
+            store.query_worker_available() if request.operation == "query"
+            else store.deepquery_worker_available()
+        ),
+        "message": _RUNNER_NOT_CONNECTED_MESSAGE if request.operation == "query"
+            else "TRAE ACP DeepQuery Worker 由管理员独立启动。",
+    }
+
+
+@app.get("/api/v1/runs/{run_id}")
+def get_run(run_id: str, owner_id: str = Depends(_browser_owner)) -> dict:
+    settings = Settings.from_project()
+    store = _load_run_store(settings)
+    try:
+        store.interrupt_expired_leases()
+        run = store.get_run(run_id, owner_id=owner_id)
+        return {
+            **run,
+            "runner_available": (
+                store.query_worker_available() if run["operation"] == "query"
+                else store.deepquery_worker_available() if run["operation"] == "deepquery"
+                else False
+            ),
+            "message": _RUNNER_NOT_CONNECTED_MESSAGE if run["operation"] == "query"
+                else _DEEPQUERY_RUNNER_MESSAGE if run["operation"] == "deepquery" else "",
+        }
+    except (RunStoreError, OSError, sqlite3.Error) as error:
+        raise _run_store_http_error(error) from error
+
+
+@app.get("/api/v1/runs/{run_id}/evidence/{evidence_id}")
+def get_deepquery_evidence_preview(run_id: str, evidence_id: str, owner_id: str = Depends(_browser_owner)) -> dict:
+    """Return only the bounded excerpt retained from this completed Run's verified snapshot."""
+    if not re.fullmatch(r"[0-9a-f]{64}", evidence_id):
+        raise HTTPException(status_code=404, detail={"code": "EVIDENCE_NOT_FOUND"})
+    settings = Settings.from_project()
+    store = _load_run_store(settings)
+    try:
+        run = store.get_run(run_id, owner_id=owner_id)
+    except (RunStoreError, OSError, sqlite3.Error) as error:
+        raise _run_store_http_error(error) from error
+    if run["operation"] != "deepquery":
+        raise HTTPException(status_code=404, detail={"code": "EVIDENCE_NOT_FOUND"})
+    if run["execution_status"] != "completed" or not isinstance(run.get("query_result"), dict):
+        raise HTTPException(status_code=409, detail={"code": "EVIDENCE_NOT_READY"})
+    citations = run["query_result"].get("citations", [])
+    citation = next(
+        (item for item in citations
+         if isinstance(item, dict) and item.get("evidence_id") == evidence_id
+         and item.get("verified") is True),
+        None,
+    )
+    if citation is None:
+        raise HTTPException(status_code=404, detail={"code": "EVIDENCE_NOT_FOUND"})
+    preview_lines = citation.get("preview_lines")
+    preview_start = citation.get("preview_start")
+    if (not isinstance(preview_lines, list) or not preview_lines
+            or not all(isinstance(line, str) for line in preview_lines)
+            or type(preview_start) is not int or preview_start < 1):
+        raise HTTPException(status_code=404, detail={"code": "EVIDENCE_PREVIEW_UNAVAILABLE"})
+    return {
+        "run_id": run_id,
+        "evidence_id": evidence_id,
+        "source_id": citation["source_id"],
+        "revision": citation["revision"],
+        "path": citation["path"],
+        "line_start": citation["line_start"],
+        "line_end": citation["line_end"],
+        "locator": citation.get("locator"),
+        "content_type": citation.get("content_type", "text"),
+        "document_kind": citation.get("document_kind"),
+        "parser_version": citation.get("parser_version"),
+        "file_sha256": citation["file_sha256"],
+        "preview_start": preview_start,
+        "preview_end": citation.get("preview_end"),
+        "preview_lines": preview_lines,
+        "preview_truncated": citation.get("preview_truncated", False),
+        "verified": True,
+    }
+
+
+@app.get("/api/v1/runs/{run_id}/events")
+def get_run_events(
+    run_id: str,
+    cursor: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+    owner_id: str = Depends(_browser_owner),
+) -> dict:
+    settings = Settings.from_project()
+    store = _load_run_store(settings)
+    try:
+        store.interrupt_expired_leases()
+        return {
+            **store.list_events(run_id, cursor=cursor, limit=limit, owner_id=owner_id),
+            "runner_available": (
+                store.query_worker_available() if store.get_run(run_id, owner_id=owner_id)["operation"] == "query"
+                else store.deepquery_worker_available() if store.get_run(run_id, owner_id=owner_id)["operation"] == "deepquery"
+                else False
+            ),
+        }
+    except (RunStoreError, OSError, sqlite3.Error) as error:
+        raise _run_store_http_error(error) from error
+
+
+@app.post("/api/v1/runs/{run_id}/cancel")
+def cancel_run(run_id: str, owner_id: str = Depends(_browser_owner)) -> dict:
+    settings = Settings.from_project()
+    store = _load_run_store(settings)
+    try:
+        store.interrupt_expired_leases()
+        run = store.request_cancel(run_id, owner_id=owner_id)
+        available = (
+            store.query_worker_available() if run["operation"] == "query"
+            else store.deepquery_worker_available() if run["operation"] == "deepquery"
+            else False
+        )
+        return {
+            **run,
+            "runner_available": available,
+            "message": _RUNNER_NOT_CONNECTED_MESSAGE if run["operation"] == "query"
+                else _DEEPQUERY_RUNNER_MESSAGE if run["operation"] == "deepquery" else "",
+        }
+    except (RunStoreError, OSError, sqlite3.Error) as error:
+        raise _run_store_http_error(error) from error
