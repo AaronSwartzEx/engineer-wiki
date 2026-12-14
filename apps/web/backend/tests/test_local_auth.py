@@ -71,7 +71,7 @@ def test_schema_v7_upgrade_adds_auth_and_authz_tables_and_preserves_jobs(tmp_pat
 
 
 def test_create_user_creates_regular_account_without_implicit_access(tmp_path):
-    auth, admin = _admin(tmp_path)
+    auth, _ = _admin(tmp_path)
     user = auth.create_user(
         "wiki.reader", "reader account password", display_name="Wiki Reader"
     )
