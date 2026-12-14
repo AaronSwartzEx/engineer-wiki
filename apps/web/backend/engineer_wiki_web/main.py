@@ -621,6 +621,7 @@ def grant_raw_source_read(
 @app.delete("/api/v1/admin/knowledge-bases/{knowledge_base_id}/principals/{user_id}/raw-sources/{raw_source_id}")
 def revoke_raw_source_read(
     knowledge_base_id: str, user_id: str, raw_source_id: str, request: Request,
+    reason: str = Query(..., min_length=1, max_length=1000),
     actor: Principal = Depends(_authenticated_principal),
 ) -> dict:
     _, kb = _load_reader_knowledge_base(knowledge_base_id)
@@ -631,9 +632,11 @@ def revoke_raw_source_read(
     if not re.fullmatch(r"user_[0-9a-f]{32}", user_id):
         raise HTTPException(status_code=404, detail={"code": "USER_NOT_FOUND"})
     try:
-        revoked = _authorization_store().revoke_raw_read(actor, user_id, knowledge_base_id, raw_source_id)
+        revoked = _authorization_store().revoke_raw_read(actor, user_id, knowledge_base_id, raw_source_id, reason)
     except AuthorizationDenied as error:
         raise _authorization_error(error) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail={"code": "INVALID_AUTHORIZATION", "message": str(error)}) from error
     return {"revoked": revoked, "user_id": user_id, "knowledge_base_id": knowledge_base_id,
             "raw_source_id": raw_source_id, "permission": "raw.read"}
 
