@@ -45,8 +45,10 @@ def test_skill_status_endpoint_reports_discovery_without_claiming_loaded(monkeyp
 
 
 def test_missing_config_does_not_crash(tmp_path, monkeypatch):
+    from test_auth_helpers import authenticated_client
+
     _use_test_workspace(tmp_path, monkeypatch)
-    client = TestClient(app)
+    client = authenticated_client(tmp_path)
 
     response = client.get("/api/v1/knowledge-bases")
     body = response.json()
@@ -61,8 +63,10 @@ def test_invalid_config_is_reported_without_crashing(tmp_path, monkeypatch):
     config_path = tmp_path / "config.yaml"
     config_path.parent.mkdir(parents=True, exist_ok=True)
     config_path.write_text("schema_version: 99\nworkspace_root: .\nknowledge_bases: []\n", encoding="utf-8")
+    from test_auth_helpers import authenticated_client
+
     _use_test_workspace(tmp_path, monkeypatch)
-    client = TestClient(app)
+    client = authenticated_client(tmp_path)
 
     response = client.get("/api/v1/knowledge-bases")
     body = response.json()
@@ -120,7 +124,9 @@ def test_search_endpoint_returns_results_from_reader_snapshot(tmp_path, monkeypa
         },
     )
 
-    response = TestClient(app).get(
+    from test_auth_helpers import authenticated_client
+    client = authenticated_client(tmp_path)
+    response = client.get(
         "/api/v1/knowledge-bases/demo/search",
         params={"q": "startup"},
     )
@@ -147,7 +153,9 @@ def test_search_endpoint_rejects_a_changed_snapshot(tmp_path, monkeypatch):
         },
     )
 
-    response = TestClient(app).get(
+    from test_auth_helpers import authenticated_client
+    client = authenticated_client(tmp_path)
+    response = client.get(
         "/api/v1/knowledge-bases/demo/search",
         params={"q": "startup", "snapshot_id": "snapshot-old"},
     )
@@ -170,7 +178,9 @@ def test_search_endpoint_rejects_blank_queries(tmp_path, monkeypatch):
         },
     )
 
-    response = TestClient(app).get(
+    from test_auth_helpers import authenticated_client
+    client = authenticated_client(tmp_path)
+    response = client.get(
         "/api/v1/knowledge-bases/demo/search",
         params={"q": "   "},
     )
@@ -215,7 +225,9 @@ def _prepare_graph_endpoint(tmp_path, monkeypatch):
 def test_graph_endpoint_returns_reader_snapshot_relationships(tmp_path, monkeypatch):
     _prepare_graph_endpoint(tmp_path, monkeypatch)
 
-    response = TestClient(app).get(
+    from test_auth_helpers import authenticated_client
+    client = authenticated_client(tmp_path)
+    response = client.get(
         "/api/v1/knowledge-bases/demo/graph",
         params={
             "page_id": "runtime.startup",
@@ -250,7 +262,9 @@ def test_graph_endpoint_returns_reader_snapshot_relationships(tmp_path, monkeypa
 def test_graph_endpoint_rejects_a_changed_snapshot(tmp_path, monkeypatch):
     _prepare_graph_endpoint(tmp_path, monkeypatch)
 
-    response = TestClient(app).get(
+    from test_auth_helpers import authenticated_client
+    client = authenticated_client(tmp_path)
+    response = client.get(
         "/api/v1/knowledge-bases/demo/graph",
         params={"snapshot_id": "snapshot-old"},
     )
@@ -260,8 +274,10 @@ def test_graph_endpoint_rejects_a_changed_snapshot(tmp_path, monkeypatch):
 
 
 def test_graph_endpoint_validates_direction_depth_and_page_id(tmp_path, monkeypatch):
+    from test_auth_helpers import authenticated_client
+
     _prepare_graph_endpoint(tmp_path, monkeypatch)
-    client = TestClient(app)
+    client = authenticated_client(tmp_path)
 
     invalid_direction = client.get(
         "/api/v1/knowledge-bases/demo/graph",
@@ -290,7 +306,9 @@ def test_graph_endpoint_validates_direction_depth_and_page_id(tmp_path, monkeypa
 def test_graph_endpoint_returns_404_for_unknown_knowledge_base(tmp_path, monkeypatch):
     _prepare_graph_endpoint(tmp_path, monkeypatch)
 
-    response = TestClient(app).get("/api/v1/knowledge-bases/missing/graph")
+    from test_auth_helpers import authenticated_client
+    client = authenticated_client(tmp_path)
+    response = client.get("/api/v1/knowledge-bases/missing/graph")
 
     assert response.status_code == 404
 
@@ -300,9 +318,8 @@ def _prepare_run_api(tmp_path, monkeypatch):
     wiki = tmp_path / "knowledge/wiki"
     wiki.mkdir(parents=True)
     (wiki / "index.md").write_text("# Wiki", encoding="utf-8")
-    client = TestClient(app, base_url='https://testserver')
-    assert client.get('/api/v1/session').status_code == 200
-    return client
+    from test_auth_helpers import authenticated_client
+    return authenticated_client(tmp_path)
 
 
 def _query_run_payload(client, idempotency_key="run-request-001"):
@@ -471,7 +488,9 @@ def test_deepquery_status_endpoint_reports_explicit_source_authorization(tmp_pat
         lambda: {"skills": [{"name": "wiki-deepquery", "status": "available"}]},
     )
 
-    response = TestClient(app).get("/api/v1/knowledge-bases/demo/deepquery-status")
+    from test_auth_helpers import authenticated_client
+    client = authenticated_client(tmp_path)
+    response = client.get("/api/v1/knowledge-bases/demo/deepquery-status")
 
     assert response.status_code == 200
     body = response.json()
@@ -488,7 +507,9 @@ def test_deepquery_status_endpoint_rejects_unknown_knowledge_base(tmp_path, monk
         encoding="utf-8",
     )
 
-    response = TestClient(app).get("/api/v1/knowledge-bases/missing/deepquery-status")
+    from test_auth_helpers import authenticated_client
+    client = authenticated_client(tmp_path)
+    response = client.get("/api/v1/knowledge-bases/missing/deepquery-status")
 
     assert response.status_code == 404
 
@@ -521,8 +542,8 @@ def test_create_deepquery_run_requires_explicit_authorization_and_worker_isolati
         "discover_skills",
         lambda: {"skills": [{"name": "wiki-deepquery", "status": "available"}]},
     )
-    client = TestClient(app, base_url='https://testserver')
-    assert client.get('/api/v1/session').status_code == 200
+    from test_auth_helpers import authenticated_client
+    client = authenticated_client(tmp_path)
     payload = {
         "contract_version": "1",
         "idempotency_key": "deepquery-api-001",
@@ -566,14 +587,14 @@ def test_create_deepquery_run_fails_closed_without_raw_source_authorization(tmp_
         "discover_skills",
         lambda: {"skills": [{"name": "wiki-deepquery", "status": "available"}]},
     )
-    client = TestClient(app, base_url="https://testserver")
-    assert client.get("/api/v1/session").status_code == 200
+    from test_auth_helpers import authenticated_client
+    client = authenticated_client(tmp_path)
     response = client.post("/api/v1/runs", json={
         "contract_version": "1",
         "idempotency_key": "deepquery-api-002",
         "knowledge_base_id": "demo",
         "operation": "deepquery",
-        "input": {"question": "分析启动流程", "snapshot_id": TestClient(app).get("/api/v1/knowledge-bases/demo/snapshot").json()["snapshot_id"]},
+        "input": {"question": "分析启动流程", "snapshot_id": client.get("/api/v1/knowledge-bases/demo/snapshot").json()["snapshot_id"]},
     })
 
     assert response.status_code == 409
