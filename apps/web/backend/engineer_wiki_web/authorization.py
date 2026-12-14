@@ -286,6 +286,29 @@ class AuthorizationStore:
                         target_principal_id, "changed", reason,
                         {"knowledge_base_id": knowledge_base_id, "permission": permission})
 
+    def revoke_special_permission(
+        self, actor: Principal, user_id: str, knowledge_base_id: str,
+        permission: str, reason: str,
+    ) -> bool:
+        if permission not in self.SPECIAL_PERMISSIONS:
+            raise ValueError("未知特殊权限")
+        if not reason or not reason.strip():
+            raise ValueError("撤销特殊权限必须填写原因")
+        target_principal_id = f"principal_{user_id.removeprefix('user_')}"
+        with self.run_store._transaction() as connection:
+            self._require_manage(actor, knowledge_base_id)
+            cursor = connection.execute(
+                """UPDATE principal_permissions SET revoked_at=?
+                   WHERE principal_id=? AND user_id=? AND knowledge_base_id=?
+                     AND permission=? AND revoked_at IS NULL""",
+                (_timestamp(), target_principal_id, user_id, knowledge_base_id, permission),
+            )
+            if cursor.rowcount:
+                self._audit(connection, actor, "permission.revoke", "principal",
+                            target_principal_id, "changed", reason,
+                            {"knowledge_base_id": knowledge_base_id, "permission": permission})
+            return bool(cursor.rowcount)
+
     def list_audit_events(self, limit: int = 100) -> list[dict]:
         with self.run_store._connection() as connection:
             rows = connection.execute(
