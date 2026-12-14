@@ -133,7 +133,7 @@ class RunStore:
             connection.close()
 
     def _initialize(self) -> None:
-        # Stop API and Workers before upgrading. v7 adds the production Job control plane.
+        # Stop API and Workers before upgrading. Schema migrations are transactional through v9.
         with self._connection() as connection:
             connection.execute("PRAGMA foreign_keys=OFF")
             connection.execute("BEGIN IMMEDIATE")
@@ -141,7 +141,7 @@ class RunStore:
                 version = int(connection.execute("PRAGMA user_version").fetchone()[0])
                 if version not in {0, 3, 4, 5, 6, 7, 8, 9}:
                     raise RunStoreError(f"Run Store schema {version} 不支持直接升级；请先备份并使用 v3 版本升级")
-                if version not in {4, 5, 6, 7, 8}:
+                if version not in {4, 5, 6, 7, 8, 9}:
                     table = "runs_v4" if version == 3 else "runs"
                     connection.execute(f"""CREATE TABLE {table} (
                         run_id TEXT PRIMARY KEY, knowledge_base_id TEXT NOT NULL,
