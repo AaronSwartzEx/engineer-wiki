@@ -116,21 +116,21 @@ def test_special_permissions_require_explicit_grant_and_reason(tmp_path):
         acl.grant_special_permission(admin, target_id, "kb-one", "kb.declassify", "")
     acl.grant_special_permission(admin, target_id, "kb-one", "kb.declassify", "Approved declassification duty")
     assert acl.has_kb_permission(reviewer, "kb-one", "kb.declassify")
+    assert acl.revoke_special_permission(admin, target_id, "kb-one", "kb.declassify", "Duty ended")
+    assert not acl.has_kb_permission(reviewer, "kb-one", "kb.declassify")
 
 
 def test_non_admin_cannot_manage_roles_or_raw_grants(tmp_path):
     store = RunStore(tmp_path / "runs.sqlite3")
     auth = LocalAuthStore(store)
-    auth.create_initial_admin("wiki.admin", "correct horse battery staple")
+    admin_user = auth.create_initial_admin("wiki.admin", "correct horse battery staple")
     producer_id = _create_user(store, "wiki.producer")
     target_id = _create_user(store, "wiki.target")
     producer = Principal.from_user({
         "user_id": producer_id, "display_name": "wiki.producer", "is_admin": False
     })
     acl = AuthorizationStore(store)
-    acl.grant_role(Principal.from_user({
-        "user_id": "user_" + "0" * 32, "display_name": "system", "is_admin": True
-    }), producer_id, "kb-one", "producer")
+    acl.grant_role(Principal.from_user(admin_user), producer_id, "kb-one", "producer")
 
     with pytest.raises(AuthorizationDenied):
         acl.grant_role(producer, target_id, "kb-one", "reader")
