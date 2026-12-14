@@ -1711,3 +1711,47 @@ button, input, select, textarea { color: var(--label-primary); }
   .conversation-panel-tools { margin-block-start: 3px; }
   .deepquery-settings-content { max-block-size: 45dvh; overflow: auto; }
 }
+
+
+/* Local account sign-in */
+.auth-shell {
+  display: grid;
+  place-items: center;
+  min-block-size: 100dvh;
+  padding: 1.5rem;
+  background:
+    radial-gradient(ellipse at 50% 0%, rgba(141, 233, 191, .09), transparent 48%),
+    #10141a;
+}
+.auth-card {
+  display: grid;
+  gap: .8rem;
+  inline-size: min(100%, 25rem);
+  padding: clamp(1.4rem, 4vw, 2.1rem);
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  background: var(--surface);
+  box-shadow: 0 1.5rem 5rem rgba(0, 0, 0, .28);
+}
+.auth-card h1 { margin: .65rem 0 0; font-size: 1.55rem; letter-spacing: -.035em; }
+.auth-card > p { margin: 0 0 .35rem; color: var(--muted); }
+.auth-card label { color: var(--muted); font-size: .88rem; }
+.auth-card input {
+  inline-size: 100%;
+  min-block-size: 2.8rem;
+  padding: .6rem .75rem;
+  border: 1px solid var(--line);
+  border-radius: .55rem;
+  background: #10161c;
+}
+.auth-submit {
+  min-block-size: 2.8rem;
+  margin-block-start: .5rem;
+  border: 1px solid #79d8ae;
+  border-radius: .55rem;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 750;
+}
+.auth-submit:disabled { opacity: .55; cursor: not-allowed; }
+.workspace-user { margin-inline-start: auto; color: var(--muted); font-size: .86rem; }
