@@ -6,10 +6,11 @@ const overview = { page_id: 'overview', title: '演示总览', path: 'index.md' 
 const core = { page_id: 'core', title: '核心模块', path: 'modules/core.md' };
 const pages = [overview, core];
 
-async function fixture(page) {
+async function fixture(page, { authenticated = true } = {}) {
   const state = {
     snapshot: original, chats: [], runs: [], deepRuns: [], deepEvents: [],
     reads: [], retiredViewRequests: [], online: true, deepqueryReady: true,
+    authenticated,
   };
   const session = (chat, after = 0) => {
     const turns = state.runs.filter(run => run.request.input.chat_id === chat.chat_id);
@@ -26,6 +27,19 @@ async function fixture(page) {
     const method = route.request().method();
     const send = json => route.fulfill({ json });
     const base = '/api/v1/knowledge-bases/demo';
+    if (path === '/api/v1/auth/session') return send(state.authenticated
+      ? { authenticated: true, user: { user_id: 'user-test', username: 'wiki.reader',
+          display_name: 'Wiki Reader', is_admin: false, enabled: true }, csrf_token: 'test-csrf' }
+      : { authenticated: false });
+    if (path === '/api/v1/auth/login' && method === 'POST') {
+      state.authenticated = true;
+      return send({ authenticated: true, user: { user_id: 'user-test', username: 'wiki.reader',
+        display_name: 'Wiki Reader', is_admin: false, enabled: true }, csrf_token: 'test-csrf' });
+    }
+    if (path === '/api/v1/auth/logout' && method === 'POST') {
+      state.authenticated = false;
+      return send({ authenticated: false });
+    }
     if (path === '/api/v1/session') return send({ status: 'ready' });
     if (path === '/api/v1/skills') return send({
       runtime: 'trae-acp', agent_load_state: 'unknown',
@@ -467,4 +481,16 @@ test('A short landscape viewport preserves room for the answer and composer', as
   const send = await page.getByRole('button', { name: '发送', exact: true }).boundingBox();
   expect(transcript.height).toBeGreaterThanOrEqual(90);
   expect(send.y + send.height).toBeLessThanOrEqual(390);
+});
+
+
+test('Workspace requires a local account before loading private knowledge bases', async ({ page }) => {
+  const state = await fixture(page, { authenticated: false });
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: '登录工程知识库' })).toBeVisible();
+  await page.getByLabel('用户名').fill('wiki.reader');
+  await page.getByLabel('密码').fill('correct horse battery staple');
+  await page.getByRole('button', { name: '登录' }).click();
+  await expect(page.getByRole('heading', { name: '对话', exact: true })).toBeVisible();
+  expect(state.authenticated).toBe(true);
 });
