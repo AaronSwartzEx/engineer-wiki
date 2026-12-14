@@ -914,4 +914,7 @@ def test_deepquery_history_is_hidden_immediately_after_raw_grant_revocation(tmp_
     assert client.get(f"/api/v1/runs/{run_id}").status_code == 403
     assert client.get(f"/api/v1/runs/{run_id}/events").status_code == 403
     assert client.get("/api/v1/knowledge-bases/demo/deepquery-sessions").status_code == 403
-    assert client.post(f"/api/v1/runs/{run_id}/cancel").status_code == 403
+    cancelled = client.post(f"/api/v1/runs/{run_id}/cancel")
+    assert cancelled.status_code == 200
+    assert cancelled.json()["execution_status"] == "cancelled"
+    assert "query_result" not in cancelled.json()
