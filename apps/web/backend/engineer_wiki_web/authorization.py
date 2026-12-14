@@ -105,6 +105,29 @@ class AuthorizationStore:
              _timestamp()),
         )
 
+    def resolve_active_principal(self, principal_id: str) -> Principal | None:
+        """Resolve a persisted run owner to an enabled local Principal.
+
+        This is only for trusted Worker use: the ID comes from the Run row, never
+        from an HTTP request. Browser-owner IDs and legacy runs fail closed.
+        """
+        if (
+            not isinstance(principal_id, str)
+            or len(principal_id) != 42
+            or not principal_id.startswith("principal_")
+            or any(char not in "0123456789abcdef" for char in principal_id[10:])
+        ):
+            return None
+        user_id = "user_" + principal_id[10:]
+        with self.run_store._connection() as connection:
+            row = connection.execute(
+                "SELECT user_id,display_name,is_admin,enabled FROM users WHERE user_id=?",
+                (user_id,),
+            ).fetchone()
+        if row is None or not row["enabled"]:
+            return None
+        return Principal.from_user(dict(row))
+
     def roles_for(self, principal: Principal, knowledge_base_id: str) -> list[str]:
         with self.run_store._connection() as connection:
             rows = connection.execute(
