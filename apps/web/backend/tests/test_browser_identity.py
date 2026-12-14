@@ -60,6 +60,7 @@ def test_identity_and_query_isolation(tmp_path, monkeypatch):
 
     anonymous = TestClient(app, base_url="https://testserver")
     assert anonymous.get("/api/v1/session").status_code == 200
+    assert anonymous.get("/api/v1/knowledge-bases").status_code == 401
     assert anonymous.get(base + "/chats").status_code == 401
     anonymous.cookies.set("__Host-ewid", "x" * 43)
     assert anonymous.get(base + "/chats").status_code == 401
