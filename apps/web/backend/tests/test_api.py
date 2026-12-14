@@ -646,7 +646,7 @@ def test_deepquery_evidence_preview_returns_only_verified_stored_excerpt(tmp_pat
         def get_run(self, run_id, *, owner_id):
             assert owner_id == client._test_principal.principal_id
             assert run_id == run["run_id"]
-            return run
+            return {**run, "knowledge_base_id": "demo"}
 
     monkeypatch.setattr(main_module, "_load_run_store", lambda settings: Store())
     monkeypatch.setattr(main_module, "_auth_store", lambda: LocalAuthStore(client._test_store))
@@ -691,7 +691,7 @@ def test_deepquery_evidence_preview_rejects_unavailable_or_unverified_evidence(
     class Store:
         def get_run(self, run_id, *, owner_id):
             assert owner_id == client._test_principal.principal_id
-            return {"run_id": run_id, **run}
+            return {"run_id": run_id, "knowledge_base_id": "demo", **run}
 
     monkeypatch.setattr(main_module, "_load_run_store", lambda settings: Store())
     monkeypatch.setattr(main_module, "_auth_store", lambda: LocalAuthStore(client._test_store))
@@ -753,7 +753,7 @@ def test_deepquery_evidence_preview_returns_document_locator_metadata(tmp_path, 
         def get_run(self, run_id, *, owner_id):
             assert owner_id == client._test_principal.principal_id
             assert run_id == run["run_id"]
-            return run
+            return {**run, "knowledge_base_id": "demo"}
 
     monkeypatch.setattr(main_module, "_load_run_store", lambda settings: Store())
     monkeypatch.setattr(main_module, "_auth_store", lambda: LocalAuthStore(client._test_store))
