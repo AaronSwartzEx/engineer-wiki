@@ -862,3 +862,55 @@ def test_kb_reader_does_not_implicitly_receive_raw_source_access(tmp_path, monke
     })
     assert response.status_code == 403
     assert response.json()["detail"]["permission"] == "raw.read"
+
+
+def test_deepquery_history_is_hidden_immediately_after_raw_grant_revocation(tmp_path, monkeypatch):
+    import yaml
+    import engineer_wiki_web.deepquery as deepquery_module
+    from test_auth_helpers import authenticated_client
+
+    _use_test_workspace(tmp_path, monkeypatch)
+    (tmp_path / "knowledge/wiki").mkdir(parents=True)
+    (tmp_path / "source-code").mkdir()
+    (tmp_path / "knowledge/wiki/index.md").write_text("# Wiki", encoding="utf-8")
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump({
+        "schema_version": 1,
+        "workspace_root": ".",
+        "knowledge_bases": [{
+            "knowledge_base_id": "demo",
+            "display_name": "Demo",
+            "path": "knowledge/wiki",
+            "raw_sources": [{
+                "id": "source-code",
+                "adapter": "filesystem",
+                "location": "source-code",
+            }],
+        }],
+    }), encoding="utf-8")
+    monkeypatch.setattr(
+        deepquery_module,
+        "discover_skills",
+        lambda: {"skills": [{"name": "wiki-deepquery", "status": "available"}]},
+    )
+    client = authenticated_client(tmp_path)
+    snapshot_id = client.get("/api/v1/knowledge-bases/demo/snapshot").json()["snapshot_id"]
+    created = client.post("/api/v1/runs", json={
+        "contract_version": "1",
+        "idempotency_key": "raw-revocation",
+        "knowledge_base_id": "demo",
+        "operation": "deepquery",
+        "input": {"question": "分析启动流程", "snapshot_id": snapshot_id},
+    })
+    assert created.status_code == 202
+    run_id = created.json()["run_id"]
+
+    principal = client._test_principal
+    assert client._test_authorization.revoke_raw_read(
+        principal, principal.user_id, "demo", "source-code",
+        "Raw access revoked during test",
+    )
+
+    assert client.get(f"/api/v1/runs/{run_id}").status_code == 403
+    assert client.get(f"/api/v1/runs/{run_id}/events").status_code == 403
+    assert client.get("/api/v1/knowledge-bases/demo/deepquery-sessions").status_code == 403
+    assert client.post(f"/api/v1/runs/{run_id}/cancel").status_code == 403
