@@ -95,7 +95,7 @@ def test_roles_are_kb_scoped_and_system_admin_does_not_imply_raw_read(tmp_path):
     assert not acl.has_raw_read(reader, "kb-two", "private-source")
     assert not acl.has_kb_permission(reader, "kb-one", "kb.declassify")
 
-    assert acl.revoke_raw_read(admin, reader_id, "kb-one", "private-source")
+    assert acl.revoke_raw_read(admin, reader_id, "kb-one", "private-source", "Access no longer required")
     assert not acl.has_raw_read(reader, "kb-one", "private-source")
 
 
