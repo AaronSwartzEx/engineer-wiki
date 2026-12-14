@@ -277,5 +277,8 @@ def bootstrap_admin() -> None:
     if password != confirmation:
         parser.error("两次输入的密码不一致")
     store = RunStore.for_workspace(workspace_root)
-    user = LocalAuthStore(store).create_initial_admin(username, password)
+    try:
+        user = LocalAuthStore(store).create_initial_admin(username, password)
+    except (AuthenticationError, ValueError) as error:
+        parser.error(str(error))
     print(f"已创建管理员：{user['username']}（{user['user_id']}）")
