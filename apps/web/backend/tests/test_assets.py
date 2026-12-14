@@ -2,9 +2,7 @@ import base64
 
 import pytest
 import yaml
-from fastapi.testclient import TestClient
 
-from engineer_wiki_web.main import app
 import engineer_wiki_web.reader as reader_module
 
 
