@@ -220,6 +220,8 @@ class AuthorizationStore:
         self, actor: Principal, user_id: str, knowledge_base_id: str,
         raw_source_id: str, reason: str | None = None,
     ) -> None:
+        if not reason or not reason.strip():
+            raise ValueError("授予 Raw Source 权限必须填写原因")
         target_principal_id = f"principal_{user_id.removeprefix('user_')}"
         with self.run_store._transaction() as connection:
             self._require_manage(actor, knowledge_base_id)
@@ -244,6 +246,8 @@ class AuthorizationStore:
         self, actor: Principal, user_id: str, knowledge_base_id: str,
         raw_source_id: str, reason: str | None = None,
     ) -> bool:
+        if not reason or not reason.strip():
+            raise ValueError("撤销 Raw Source 权限必须填写原因")
         target_principal_id = f"principal_{user_id.removeprefix('user_')}"
         with self.run_store._transaction() as connection:
             self._require_manage(actor, knowledge_base_id)
