@@ -1,0 +1,280 @@
+import ConversationWorkspace from './ConversationWorkspace';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { MouseEvent } from 'react';
+import { SafeMarkdown } from './SafeMarkdown';
+import { resolveWikiAssetUrl } from './wiki-assets';
+import type { Components } from 'react-markdown';
+import {
+  FileText,
+  RefreshCw,
+  X,
+} from 'lucide-react';
+import { fetchWikiPage, fetchWikiSnapshot } from './api';
+import type { WikiSnapshot, WikiPage, WikiPageSummary } from './types';
+
+interface ReaderProps {
+  knowledgeBaseId: string;
+}
+
+function pageFromUrl(): string | null {
+  return new URLSearchParams(window.location.hash.slice(1)).get('page');
+}
+
+function escapesWikiRoot(href: string, currentPath: string): boolean {
+  const normalizedHref = href.replace(/\\/g, '/');
+  const rawPath = normalizedHref.split(/[?#]/, 1)[0];
+  if (!rawPath) return false;
+  let depth = rawPath.startsWith('/')
+    ? 0
+    : currentPath.split('/').slice(0, -1).length;
+  const segments = rawPath.replace(/^\/+/, '').split('/');
+  for (const segment of segments) {
+    const normalized = segment.replace(/%2e/gi, '.');
+    if (normalized === '.') continue;
+    if (normalized === '..') {
+      if (depth === 0) return true;
+      depth -= 1;
+    } else if (segment !== '') {
+      depth += 1;
+    }
+  }
+  return false;
+}
+
+function resolveWikiTarget(
+  href: string,
+  currentPath: string,
+  pagesByPath: Map<string, WikiPageSummary>,
+): WikiPageSummary | null {
+  try {
+    const base = new URL(currentPath.split('/').map(encodeURIComponent).join('/'), 'https://wiki.local/');
+    const target = new URL(href, base);
+    if (target.origin !== 'https://wiki.local' || escapesWikiRoot(href, currentPath)) return null;
+    const path = decodeURIComponent(target.pathname.replace(/^\/+/, ''));
+    return pagesByPath.get(path) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function WikiImage({
+  src,
+  alt,
+  title,
+  knowledgeBaseId,
+  page,
+}: {
+  src?: string;
+  alt?: string;
+  title?: string;
+  knowledgeBaseId: string;
+  page: WikiPage;
+}) {
+  const imageUrl = resolveWikiAssetUrl(
+    src,
+    page.path,
+    knowledgeBaseId,
+    page.page_id,
+    page.snapshot_id,
+  );
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+
+  if (!imageUrl) {
+    return <span className="wiki-image-placeholder">{alt || '仅支持当前 Wiki 目录内的图片'}</span>;
+  }
+  if (failedUrl === imageUrl) {
+    return <span className="wiki-image-placeholder">{alt || '图片资源暂不可用'}</span>;
+  }
+  return (
+    <img
+      className="wiki-image"
+      src={imageUrl}
+      alt={alt || ''}
+      title={title}
+      loading="lazy"
+      decoding="async"
+      onError={() => setFailedUrl(imageUrl)}
+    />
+  );
+}
+
+function MarkdownContent({
+  page,
+  pages,
+  knowledgeBaseId,
+  onNavigate,
+}: {
+  page: WikiPage;
+  pages: WikiPageSummary[];
+  knowledgeBaseId: string;
+  onNavigate: (pageId: string) => void;
+}) {
+  const pagesByPath = useMemo(() => new Map(pages.map((item) => [item.path, item])), [pages]);
+  const components: Components = {
+    a: ({ href, children }) => {
+      if (!href) return <span>{children}</span>;
+      if (href.startsWith('#')) return <a href={href}>{children}</a>;
+      if (/^(https?:|mailto:|\/\/)/i.test(href)) {
+        return <a href={href} target="_blank" rel="noreferrer noopener">{children}</a>;
+      }
+      const target = resolveWikiTarget(href, page.path, pagesByPath);
+      if (!target) {
+        return <span className="wiki-link-unavailable" title="目标不在当前 Wiki 快照中">{children}</span>;
+      }
+      const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
+        event.preventDefault();
+        onNavigate(target.page_id);
+      };
+      return <a href={'#page=' + encodeURIComponent(target.page_id)} onClick={handleClick}>{children}</a>;
+    },
+    img: ({ src, alt, title }) => (
+      <WikiImage
+        src={src}
+        alt={alt}
+        title={title}
+        knowledgeBaseId={knowledgeBaseId}
+        page={page}
+      />
+    ),
+  };
+
+  return (
+    <div className="markdown-body">
+      <SafeMarkdown markdown={page.markdown} components={components} />
+    </div>
+  );
+}
+
+
+export default function ReaderView({ knowledgeBaseId }: ReaderProps) {
+  const articleDialog = useRef<HTMLDialogElement>(null);
+  const [snapshot, setSnapshot] = useState<WikiSnapshot | null>(null);
+  const [page, setPage] = useState<WikiPage | null>(null);
+  const [selectedPageId, setSelectedPageId] = useState(pageFromUrl);
+  const [snapshotLoading, setSnapshotLoading] = useState(true);
+  const [pageLoading, setPageLoading] = useState(false);
+  const [snapshotError, setSnapshotError] = useState<string | null>(null);
+  const [pageError, setPageError] = useState<string | null>(null);
+  const loadSnapshot = async (signal?: AbortSignal) => {
+    setSnapshotLoading(true);
+    setSnapshotError(null);
+    try {
+      const result = await fetchWikiSnapshot(knowledgeBaseId, signal);
+      setSnapshot(result);
+      setSelectedPageId((current) =>
+        current && result.pages.some((item) => item.page_id === current)
+          ? current
+          : null,
+      );
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return;
+      setSnapshot(null);
+      setSelectedPageId(null);
+      setSnapshotError(error instanceof Error ? error.message : '无法读取 Wiki 快照');
+    } finally {
+      if (!signal?.aborted) setSnapshotLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadSnapshot(controller.signal);
+    return () => controller.abort();
+  }, [knowledgeBaseId]);
+
+  useEffect(() => {
+    const restoreView = () => {
+      const url = new URL(window.location.href);
+      if (url.searchParams.get('view') === 'graph') {
+        url.searchParams.set('view', 'chat');
+        window.history.replaceState(window.history.state, '', url);
+      }
+      setSelectedPageId(pageFromUrl());
+    };
+    restoreView();
+    window.addEventListener('popstate', restoreView);
+    return () => window.removeEventListener('popstate', restoreView);
+  }, []);
+
+  useEffect(() => {
+    if (!snapshot || !selectedPageId) {
+      setPage(null);
+      return;
+    }
+    const controller = new AbortController();
+    setPageLoading(true);
+    setPageError(null);
+    setPage(null);
+    void fetchWikiPage(knowledgeBaseId, selectedPageId, controller.signal)
+      .then((result) => {
+        if (snapshot && result.snapshot_id !== snapshot.snapshot_id) {
+          setPageError('Wiki 快照 已变化，正在刷新快照…');
+          void loadSnapshot();
+          return;
+        }
+        setPage(result);
+      })
+      .catch((error: unknown) => {
+        if (error instanceof DOMException && error.name === 'AbortError') return;
+        setPageError(error instanceof Error ? error.message : '无法读取 Wiki 页面');
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setPageLoading(false);
+      });
+    return () => controller.abort();
+  }, [knowledgeBaseId, selectedPageId, snapshot?.snapshot_id]);
+
+  const handleNavigate = (pageId: string) => {
+    setSelectedPageId(pageId);
+    window.history.replaceState(null, '', '#page=' + encodeURIComponent(pageId));
+  };
+
+  useEffect(() => {
+    const dialog = articleDialog.current;
+    if (!dialog) return;
+    if (snapshot && selectedPageId && !dialog.open) dialog.showModal();
+    if (!selectedPageId && dialog.open) dialog.close();
+  }, [snapshot, selectedPageId]);
+
+  function closeArticle() {
+    if (!selectedPageId) return;
+    setSelectedPageId(null);
+    const url = new URL(window.location.href);
+    url.hash = '';
+    window.history.replaceState(null, '', url);
+  }
+
+  return (
+    <>
+      <main className="workspace-content workspace-content--chat">
+        <header className="workspace-panel-heading workspace-page-heading conversation-heading">
+          <h1 id="conversation-heading">对话</h1>
+          <button className="icon-button" type="button" onClick={() => void loadSnapshot()}
+            disabled={snapshotLoading} title="更新快照" aria-label="重新验证快照">
+            <RefreshCw size={16} aria-hidden="true" className={snapshotLoading ? 'spin' : ''} />
+          </button>
+        </header>
+        {snapshotError ? (
+          <p className="workspace-notice" role="alert">{snapshotError}</p>
+        ) : snapshot ? (
+          <ConversationWorkspace knowledgeBaseId={knowledgeBaseId} snapshotId={snapshot.snapshot_id}
+            pages={snapshot.pages} onNavigate={handleNavigate} />
+        ) : <p className="workspace-notice" role="status">正在加载知识库…</p>}
+        <dialog ref={articleDialog} className="workspace-article-dialog" aria-labelledby="article-dialog-title" onClose={closeArticle}>
+          <header className="workspace-panel-heading">
+            <strong id="article-dialog-title"><FileText size={17} aria-hidden="true" /> Wiki 正文</strong>
+            <form method="dialog"><button className="icon-button" type="submit" aria-label="关闭正文"><X size={20} /></button></form>
+          </header>
+          {pageLoading ? <p className="workspace-notice" role="status">正在读取页面…</p> : pageError ? (
+            <p className="workspace-notice" role="alert">{pageError}</p>
+          ) : page && snapshot && (
+            <article className="reader-article">
+              {page.markdown.trimStart().split(/\r?\n/, 1)[0]?.trimEnd() !== '# ' + page.title && <h1>{page.title}</h1>}
+              <MarkdownContent page={page} pages={snapshot.pages} knowledgeBaseId={knowledgeBaseId} onNavigate={handleNavigate} />
+            </article>
+          )}
+        </dialog>
+      </main>
+    </>
+  );
+}

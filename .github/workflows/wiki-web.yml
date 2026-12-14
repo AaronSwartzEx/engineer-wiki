@@ -1,0 +1,131 @@
+name: Wiki Web CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/wiki-web.yml"
+      - "apps/web/**"
+      - "packages/wiki-document/**"
+  pull_request:
+    paths:
+      - ".github/workflows/wiki-web.yml"
+      - "apps/web/**"
+      - "packages/wiki-document/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            apps/web/pyproject.toml
+            packages/wiki-document/pyproject.toml
+      - name: Install Web and shared Parser
+        run: python apps/web/scripts/install.py --dev
+      - name: Run backend tests
+        run: python -m pytest -q apps/web/backend/tests
+
+  frontend:
+    name: Frontend tests, typecheck, build and browser E2E
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web/frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/web/frontend/package-lock.json
+      - name: Resolve frontend dependency lockfile
+        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+      - name: Prepare complete npm offline cache
+        run: node scripts/create-offline-cache.mjs
+      - name: Verify Linux offline npm installation
+        run: node scripts/install-offline.mjs
+      - name: Frontend regression tests
+        run: npm test
+      - name: Typecheck and build
+        run: npm run build
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Browser regression tests
+        run: npm run test:e2e
+      - name: Upload frontend offline npm cache
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-offline-npm-cache
+          path: |
+            apps/web/frontend/package-lock.json
+            apps/web/frontend/offline/npm-cache.tar.gz
+            apps/web/frontend/offline/manifest.json
+          if-no-files-found: error
+          retention-days: 1
+
+  frontend-offline-windows:
+    name: Verify frontend offline install (Windows)
+    needs: frontend
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: apps/web/frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-offline-npm-cache
+          path: apps/web/frontend
+      - name: Install dependencies without network
+        run: node scripts/install-offline.mjs
+      - name: Frontend regression tests
+        run: npm test
+      - name: Typecheck and build
+        run: npm run build
+
+  commit-frontend-offline-cache:
+    name: Commit refreshed frontend lock and offline cache
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: [frontend, frontend-offline-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-offline-npm-cache
+          path: apps/web/frontend
+      - name: Commit generated lock and offline cache
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          git add apps/web/frontend/package-lock.json apps/web/frontend/offline/npm-cache.tar.gz apps/web/frontend/offline/manifest.json
+          if git diff --cached --quiet; then
+            echo "Frontend offline cache is already up to date."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "build: refresh web frontend offline npm cache"
+          git push origin "HEAD:refs/heads/$HEAD_REF"

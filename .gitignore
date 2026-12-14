@@ -1,1 +1,6 @@
 .baseline/
+
+# Web instance data and local configuration
+apps/web/config.yaml
+runtime/
+.venv/
