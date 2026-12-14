@@ -44,14 +44,16 @@ def _setup(tmp_path):
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text(json.dumps({"schema_version": 1, "workspace_root": ".", "knowledge_bases": [kb.model_dump()]}), encoding="utf-8")
     store = RunStore.for_workspace(tmp_path)
-    user = LocalAuthStore(store).create_initial_admin(
-        "wiki.admin", "correct horse battery staple"
-    )
+    auth = LocalAuthStore(store)
+    admin_user = auth.create_initial_admin("wiki.admin", "correct horse battery staple")
+    admin = Principal.from_user(admin_user)
+    user = auth.create_user("wiki.worker", "worker account password")
     principal = Principal.from_user(user)
     AuthorizationStore(store).grant_role(
-        principal, user["user_id"], kb.knowledge_base_id, "reader", "Query worker test"
+        admin, user["user_id"], kb.knowledge_base_id, "reader", "Query worker test"
     )
     store.test_principal_id = principal.principal_id
+    store.test_admin_principal_id = admin.principal_id
     return kb, store
 
 
@@ -106,9 +108,10 @@ def test_query_worker_stops_when_kb_read_is_revoked(tmp_path):
     run = _enqueue(store, kb)
     acl = AuthorizationStore(store)
     principal = acl.resolve_active_principal(store.test_principal_id)
-    assert principal is not None
+    admin = acl.resolve_active_principal(store.test_admin_principal_id)
+    assert principal is not None and admin is not None
     assert acl.revoke_role(
-        principal, principal.user_id, kb.knowledge_base_id, "reader",
+        admin, principal.user_id, kb.knowledge_base_id, "reader",
         "Revoked before Query Worker starts",
     )
     host = Host()
