@@ -1,6 +1,6 @@
 # Local Account Authentication
 
-> Status: v1 design decision; local account storage, Argon2id login, opaque sessions and first-admin bootstrap are implemented by the runtime-authentication PR. KB Role enforcement and Raw Source Grants remain follow-up work.
+> Status: v1 design decision; local account storage, Argon2id login, opaque sessions, first-admin bootstrap, server-derived Principal, KB Role / Raw Grant persistence and grant-management APIs are implemented. Protected Reader / Search / Graph / Run / Worker / Review call sites remain follow-up work.
 
 ## 1. Decision
 
@@ -68,7 +68,7 @@ Email address, phone number, public invitation, self-service recovery, and exter
 - Login errors are generic; failed attempts are throttled per normalized username and client address.
 - Sessions have a 12-hour idle timeout and a 30-day absolute timeout. Only the SHA-256 digest of the session token is persisted.
 
-These endpoints establish authentication only. Existing browser-owner APIs are not yet transparently converted to authenticated Principals; do not treat this PR as completion of the Raw ACL or multi-user authorization requirement.
+These endpoints establish authentication only. The authorization runtime adds Principal resolution and explicit grant-management APIs, but existing browser-owner APIs are not yet transparently converted to authenticated Principals; do not treat this slice as completion of the Raw ACL or multi-user authorization requirement.
 
 ## 5. Principal and authorization boundary
 
@@ -98,6 +98,10 @@ Authentication answers **who is signed in**. Authorization answers **what that P
 Logical tables (exact SQL and migration are implementation work):
 
 - `users`: immutable user ID, normalized username, display name, encoded password hash, enabled state, timestamps.
+- `principal_kb_roles`: Principal + Knowledge Base + one of reader / producer / reviewer / publisher / admin.
+- `raw_source_grants`: Principal + Knowledge Base + allow-listed Raw Source + `raw.read`.
+- `principal_permissions`: explicit `kb.dependency.reduce` / `kb.declassify` grants.
+- `audit_events`: actor Principal, action, target, outcome, reason, metadata and timestamp.
 - `auth_sessions`: session ID, user ID, token digest, CSRF token digest, created / last-seen / expires timestamps, revoked timestamp.
 - `login_attempts` or equivalent bounded throttle state: normalized account key, client bucket, failure window and retry-after.
 - `principal_kb_roles`: Principal + Knowledge Base + Role.
