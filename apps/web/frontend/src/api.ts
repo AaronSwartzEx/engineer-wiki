@@ -7,6 +7,61 @@ import type {
   WikiPage,
 } from './types';
 
+let authCsrfToken: string | null = null;
+
+export interface AuthUser {
+  user_id: string;
+  username: string;
+  display_name: string;
+  is_admin: boolean;
+  enabled: boolean;
+}
+
+export interface AuthSession {
+  authenticated: boolean;
+  user?: AuthUser;
+  csrf_token?: string;
+}
+
+export async function fetchAuthSession(signal?: AbortSignal): Promise<AuthSession> {
+  const response = await fetch('/api/v1/auth/session', {
+    signal, credentials: 'same-origin', cache: 'no-store',
+  });
+  if (!response.ok) throw await readApiError(response);
+  const session = await response.json() as AuthSession;
+  authCsrfToken = session.authenticated ? session.csrf_token ?? null : null;
+  return session;
+}
+
+export async function login(username: string, password: string): Promise<AuthSession> {
+  const response = await fetch('/api/v1/auth/login', {
+    method: 'POST',
+    credentials: 'same-origin',
+    cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, password }),
+  });
+  if (!response.ok) throw await readApiError(response);
+  const session = await response.json() as AuthSession;
+  authCsrfToken = session.csrf_token ?? null;
+  return session;
+}
+
+export async function logout(): Promise<void> {
+  if (!authCsrfToken) {
+    const session = await fetchAuthSession();
+    if (!session.authenticated || !authCsrfToken) return;
+  }
+  const response = await fetch('/api/v1/auth/logout', {
+    method: 'POST',
+    credentials: 'same-origin',
+    cache: 'no-store',
+    headers: { 'X-CSRF-Token': authCsrfToken },
+  });
+  if (!response.ok) throw await readApiError(response);
+  authCsrfToken = null;
+}
+
 export class ApiError extends Error {
   code?: string;
 
@@ -167,31 +222,25 @@ export async function fetchWikiGraph(
 }
 
 
-// Serialize first-use identity creation in a browser profile, including across
-// tabs when Web Locks is available. Never silently retry a POST on identity loss.
-let sessionReady: Promise<void> | undefined;
-
-async function openBrowserSession(): Promise<void> {
-  const open = async () => {
-    const response = await fetch('/api/v1/session', { cache: 'no-store', credentials: 'same-origin' });
-    if (!response.ok) throw await readApiError(response);
-  };
-  if (typeof navigator !== 'undefined' && navigator.locks) {
-    await navigator.locks.request('engineer-wiki-browser-identity', open);
-  } else {
-    await open();
-  }
-}
-
 async function sessionFetch(url: string, options?: RequestInit): Promise<Response> {
-  sessionReady ??= openBrowserSession().catch(error => {
-    sessionReady = undefined;
-    throw error;
-  });
-  await sessionReady;
+  const method = (options?.method ?? 'GET').toUpperCase();
+  const headers = new Headers(options?.headers);
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
+    if (!authCsrfToken) {
+      const session = await fetchAuthSession();
+      if (!session.authenticated || !authCsrfToken) {
+        throw new ApiError('登录状态已失效，请重新登录', 'AUTHENTICATION_REQUIRED');
+      }
+    }
+    headers.set('X-CSRF-Token', authCsrfToken);
+  }
   if (options?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-  const response = await fetch(url, { ...options, credentials: 'same-origin', cache: 'no-store' });
-  return response;
+  return await fetch(url, {
+    ...options,
+    headers,
+    credentials: 'same-origin',
+    cache: 'no-store',
+  });
 }
 
 export interface QueryCitation {
