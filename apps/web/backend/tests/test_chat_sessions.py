@@ -13,7 +13,7 @@ from test_query_worker import _setup, _worker
 def _principal_owner(store):
     with store._connection() as connection:
         row = connection.execute(
-            "SELECT user_id,display_name,is_admin FROM users WHERE username='wiki.admin'"
+            "SELECT user_id,display_name,is_admin FROM users WHERE username='wiki.worker'"
         ).fetchone()
     return Principal.from_user(dict(row)).principal_id
 
