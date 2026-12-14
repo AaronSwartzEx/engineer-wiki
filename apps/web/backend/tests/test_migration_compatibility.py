@@ -21,7 +21,7 @@ def test_workspace_run_store_path_remains_under_workspace_root(tmp_path: Path):
     assert _workspace_store_path(workspace) == workspace / "runtime" / "state" / "runs.sqlite3"
 
 
-def test_schema_v6_chat_sessions_survive_backup_and_restore(tmp_path: Path):
+def test_schema_v7_chat_sessions_survive_backup_and_restore(tmp_path: Path):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     database = _workspace_store_path(workspace)
@@ -48,7 +48,7 @@ def test_schema_v6_chat_sessions_survive_backup_and_restore(tmp_path: Path):
 
     with sqlite3.connect(backup) as connection:
         assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
 
     restored = RunStore(backup)
     reopened_chat = restored.get_chat(chat["chat_id"])

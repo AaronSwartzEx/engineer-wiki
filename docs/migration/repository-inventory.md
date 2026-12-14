@@ -63,7 +63,8 @@ Validator 位于 skills/wiki-lint/scripts/validate.py，使用 Python 标准库�
 - query_worker.py、deepquery_worker.py：两个独立 ACP Worker。
 - deepquery_snapshot.py、deepquery_view.py：Raw 固定 Revision、按需物化和只读 Agent 视图。
 - acp_client.py、acp_process.py、acp_probe.py：ACP 调用、进程管理和预检。
-- run_store.py、run_models.py：SQLite 会话、Run、事件、证据和状态持久化。
+- run_store.py、run_models.py：SQLite 会话、Query / DeepQuery Run、事件和状态持久化。
+- production_store.py、production_models.py：独立的生产 Job / Attempt、Lease / fencing、Freeze Intent、Candidate 与不可变报告控制面。
 - skill_discovery.py：检查当前用户级 TRAE Skill 文件。
 
 前端是 React 19 / TypeScript / Vite 6。后端为 Python 3.11+、FastAPI、SQLite、ACP 1.1.0。Node.js 要求为 22。
