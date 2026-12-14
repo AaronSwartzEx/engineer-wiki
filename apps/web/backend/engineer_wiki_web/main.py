@@ -519,6 +519,7 @@ def _require_raw_source_grants(
 def _require_run_access(principal: Principal, store: RunStore, run: dict) -> None:
     knowledge_base_id = run["knowledge_base_id"]
     _require_kb_permission(principal, knowledge_base_id)
+    _, current_kb = _load_reader_knowledge_base(knowledge_base_id)
     if run["operation"] != "deepquery":
         return
     config = store.get_run_config_snapshot(run["run_id"], owner_id=principal.principal_id)
@@ -526,7 +527,6 @@ def _require_run_access(principal: Principal, store: RunStore, run: dict) -> Non
         item.get("id") for item in config.get("raw_sources", [])
         if isinstance(item, dict) and isinstance(item.get("id"), str)
     }
-    _, current_kb = _load_reader_knowledge_base(knowledge_base_id)
     _require_raw_source_grants(principal, current_kb, source_ids)
 
 
@@ -901,6 +901,7 @@ def get_chat(
         store.interrupt_expired_leases()
         chat = store.get_chat(chat_id, after_turn=after_turn, owner_id=principal.principal_id)
         _require_kb_permission(principal, chat["knowledge_base_id"])
+        _load_reader_knowledge_base(chat["knowledge_base_id"])
         return {**chat, "runner_available": store.query_worker_available()}
     except (RunStoreError, OSError, sqlite3.Error) as error:
         raise _run_store_http_error(error) from error
@@ -921,6 +922,7 @@ def create_run(
         store.interrupt_expired_leases()
         existing = store.find_idempotent_run(request, owner_id=owner_id)
         if existing is not None:
+            _require_run_access(principal, store, existing)
             available = (
                 store.query_worker_available() if request.operation == "query"
                 else store.deepquery_worker_available()
