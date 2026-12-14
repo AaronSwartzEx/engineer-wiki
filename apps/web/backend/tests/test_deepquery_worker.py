@@ -15,7 +15,7 @@ from engineer_wiki_web.deepquery_worker import (
     verify_deepquery_citations,
 )
 from engineer_wiki_web.models import KnowledgeBase
-from engineer_wiki_web.authorization import AuthorizationStore
+from engineer_wiki_web.authorization import AuthorizationStore, Principal
 from engineer_wiki_web.local_auth import LocalAuthStore
 from engineer_wiki_web.reader import load_snapshot_data
 from engineer_wiki_web.deepquery_snapshot import (
@@ -57,17 +57,19 @@ def _setup(tmp_path):
         "knowledge_bases": [kb.model_dump(mode="json")],
     }), encoding="utf-8")
     store = RunStore.for_workspace(tmp_path)
-    user = LocalAuthStore(store).create_initial_admin(
-        "wiki.admin", "correct horse battery staple"
-    )
+    auth = LocalAuthStore(store)
+    admin_user = auth.create_initial_admin("wiki.admin", "correct horse battery staple")
+    admin = Principal.from_user(admin_user)
+    user = auth.create_user("wiki.worker", "worker account password")
     principal = Principal.from_user(user)
     acl = AuthorizationStore(store)
-    acl.grant_role(principal, user["user_id"], kb.knowledge_base_id, "reader", "DeepQuery worker test")
+    acl.grant_role(admin, user["user_id"], kb.knowledge_base_id, "reader", "DeepQuery worker test")
     acl.grant_raw_read(
-        principal, user["user_id"], kb.knowledge_base_id, "source-code",
+        admin, user["user_id"], kb.knowledge_base_id, "source-code",
         "DeepQuery worker test Raw access",
     )
     store.test_principal_id = principal.principal_id
+    store.test_admin_principal_id = admin.principal_id
     settings = Settings(
         workspace_root=tmp_path.resolve(),
         config_path=config,
@@ -181,9 +183,10 @@ def test_deepquery_worker_stops_when_kb_read_is_revoked(tmp_path):
     run = _enqueue(store, kb, tmp_path)
     acl = AuthorizationStore(store)
     principal = acl.resolve_active_principal(store.test_principal_id)
-    assert principal is not None
+    admin = acl.resolve_active_principal(store.test_admin_principal_id)
+    assert principal is not None and admin is not None
     assert acl.revoke_role(
-        principal, principal.user_id, kb.knowledge_base_id, "reader",
+        admin, principal.user_id, kb.knowledge_base_id, "reader",
         "KB read revoked before DeepQuery Worker starts",
     )
     host = Host()
@@ -200,9 +203,10 @@ def test_deepquery_worker_stops_when_raw_grant_is_revoked(tmp_path):
     run = _enqueue(store, kb, tmp_path)
     acl = AuthorizationStore(store)
     principal = acl.resolve_active_principal(store.test_principal_id)
-    assert principal is not None
+    admin = acl.resolve_active_principal(store.test_admin_principal_id)
+    assert principal is not None and admin is not None
     assert acl.revoke_raw_read(
-        principal, principal.user_id, kb.knowledge_base_id, "source-code",
+        admin, principal.user_id, kb.knowledge_base_id, "source-code",
         "Revoked before Worker starts",
     )
     host = Host()
