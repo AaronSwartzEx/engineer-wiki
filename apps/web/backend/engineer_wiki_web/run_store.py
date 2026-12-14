@@ -289,7 +289,7 @@ class RunStore:
     @staticmethod
     def _upgrade_production_jobs(connection: sqlite3.Connection) -> None:
         """Add the durable production Job / Attempt / Candidate control-plane schema."""
-        connection.execute("""CREATE TABLE production_jobs (
+        connection.execute("""CREATE TABLE IF NOT EXISTS production_jobs (
             job_id TEXT PRIMARY KEY,
             owner_id TEXT NOT NULL REFERENCES browser_identities(owner_id),
             knowledge_base_id TEXT NOT NULL,
@@ -320,7 +320,7 @@ class RunStore:
                 AND base_release_sequence >= 1
             ))
         )""")
-        connection.execute("""CREATE TABLE job_attempts (
+        connection.execute("""CREATE TABLE IF NOT EXISTS job_attempts (
             attempt_id TEXT PRIMARY KEY,
             job_id TEXT NOT NULL REFERENCES production_jobs(job_id) ON DELETE CASCADE,
             attempt_no INTEGER NOT NULL CHECK (attempt_no >= 1),
@@ -341,7 +341,7 @@ class RunStore:
             UNIQUE(job_id,attempt_no),
             UNIQUE(job_id,attempt_generation)
         )""")
-        connection.execute("""CREATE TABLE job_events (
+        connection.execute("""CREATE TABLE IF NOT EXISTS job_events (
             event_id TEXT PRIMARY KEY,
             job_id TEXT NOT NULL REFERENCES production_jobs(job_id) ON DELETE CASCADE,
             cursor INTEGER NOT NULL CHECK (cursor >= 1),
@@ -352,7 +352,7 @@ class RunStore:
             created_at TEXT NOT NULL,
             UNIQUE(job_id,cursor)
         )""")
-        connection.execute("""CREATE TABLE freeze_intents (
+        connection.execute("""CREATE TABLE IF NOT EXISTS freeze_intents (
             intent_id TEXT PRIMARY KEY,
             job_id TEXT NOT NULL REFERENCES production_jobs(job_id) ON DELETE CASCADE,
             attempt_id TEXT NOT NULL REFERENCES job_attempts(attempt_id),
@@ -369,9 +369,9 @@ class RunStore:
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         )""")
-        connection.execute("""CREATE UNIQUE INDEX idx_freeze_intents_one_active_job
+        connection.execute("""CREATE UNIQUE INDEX IF NOT EXISTS idx_freeze_intents_one_active_job
             ON freeze_intents(job_id) WHERE state IN ('PREPARING','FROZEN')""")
-        connection.execute("""CREATE TABLE candidates (
+        connection.execute("""CREATE TABLE IF NOT EXISTS candidates (
             candidate_id TEXT PRIMARY KEY,
             job_id TEXT NOT NULL UNIQUE REFERENCES production_jobs(job_id),
             base_snapshot_id TEXT NOT NULL,
@@ -386,7 +386,7 @@ class RunStore:
             )),
             created_at TEXT NOT NULL
         )""")
-        connection.execute("""CREATE TABLE validation_reports (
+        connection.execute("""CREATE TABLE IF NOT EXISTS validation_reports (
             report_id TEXT PRIMARY KEY,
             candidate_id TEXT NOT NULL REFERENCES candidates(candidate_id) ON DELETE CASCADE,
             report_type TEXT NOT NULL CHECK (report_type IN (
@@ -408,18 +408,18 @@ class RunStore:
             created_at TEXT NOT NULL,
             UNIQUE(candidate_id,report_type)
         )""")
-        connection.execute("CREATE INDEX idx_production_jobs_status_created ON production_jobs(status,created_at)")
-        connection.execute("CREATE INDEX idx_production_jobs_owner_kb ON production_jobs(owner_id,knowledge_base_id,created_at)")
-        connection.execute("CREATE INDEX idx_job_attempts_job_no ON job_attempts(job_id,attempt_no)")
-        connection.execute("CREATE INDEX idx_job_events_job_cursor ON job_events(job_id,cursor)")
-        connection.execute("CREATE INDEX idx_candidates_status_created ON candidates(status,created_at)")
-        connection.execute("CREATE INDEX idx_validation_reports_candidate ON validation_reports(candidate_id,report_type)")
-        connection.execute("""CREATE TRIGGER validation_reports_immutable_update
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_production_jobs_status_created ON production_jobs(status,created_at)")
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_production_jobs_owner_kb ON production_jobs(owner_id,knowledge_base_id,created_at)")
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_job_attempts_job_no ON job_attempts(job_id,attempt_no)")
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_job_events_job_cursor ON job_events(job_id,cursor)")
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_candidates_status_created ON candidates(status,created_at)")
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_validation_reports_candidate ON validation_reports(candidate_id,report_type)")
+        connection.execute("""CREATE TRIGGER IF NOT EXISTS validation_reports_immutable_update
             BEFORE UPDATE ON validation_reports
             BEGIN
                 SELECT RAISE(ABORT, 'validation reports are immutable');
             END""")
-        connection.execute("""CREATE TRIGGER validation_reports_immutable_delete
+        connection.execute("""CREATE TRIGGER IF NOT EXISTS validation_reports_immutable_delete
             BEFORE DELETE ON validation_reports
             BEGIN
                 SELECT RAISE(ABORT, 'validation reports are immutable');
