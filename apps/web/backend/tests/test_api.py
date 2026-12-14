@@ -604,7 +604,20 @@ def test_create_deepquery_run_fails_closed_without_raw_source_authorization(tmp_
 def test_deepquery_evidence_preview_returns_only_verified_stored_excerpt(tmp_path, monkeypatch):
     import engineer_wiki_web.main as main_module
 
+    import yaml
+    from test_auth_helpers import authenticated_client
+    from engineer_wiki_web.local_auth import LocalAuthStore
+
     _use_test_workspace(tmp_path, monkeypatch)
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump({
+        "schema_version": 1, "workspace_root": ".",
+        "knowledge_bases": [{
+            "knowledge_base_id": "demo", "display_name": "Demo",
+            "path": "knowledge/wiki",
+            "raw_sources": [{"id": "source-code", "adapter": "filesystem", "location": "source-code"}],
+        }],
+    }), encoding="utf-8")
+    client = authenticated_client(tmp_path)
     evidence_id = "e" * 64
     run = {
         "run_id": "run_deepquery_001",
@@ -630,16 +643,14 @@ def test_deepquery_evidence_preview_returns_only_verified_stored_excerpt(tmp_pat
     }
 
     class Store:
-        def browser_owner(self, token):
-            return "test-owner"
-
         def get_run(self, run_id, *, owner_id):
-            assert owner_id == "test-owner"
+            assert owner_id == client._test_principal.principal_id
             assert run_id == run["run_id"]
             return run
 
     monkeypatch.setattr(main_module, "_load_run_store", lambda settings: Store())
-    client = TestClient(app, base_url="https://testserver")
+    monkeypatch.setattr(main_module, "_auth_store", lambda: LocalAuthStore(client._test_store))
+    monkeypatch.setattr(main_module, "_authorization_store", lambda: client._test_authorization)
 
     response = client.get(f"/api/v1/runs/{run['run_id']}/evidence/{evidence_id}")
 
@@ -664,18 +675,28 @@ def test_deepquery_evidence_preview_rejects_unavailable_or_unverified_evidence(
 ):
     import engineer_wiki_web.main as main_module
 
+    import yaml
+    from test_auth_helpers import authenticated_client
+    from engineer_wiki_web.local_auth import LocalAuthStore
+
     _use_test_workspace(tmp_path, monkeypatch)
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump({
+        "schema_version": 1, "workspace_root": ".",
+        "knowledge_bases": [{
+            "knowledge_base_id": "demo", "display_name": "Demo", "path": "knowledge/wiki",
+        }],
+    }), encoding="utf-8")
+    client = authenticated_client(tmp_path, raw_access=False)
 
     class Store:
-        def browser_owner(self, token):
-            return "test-owner"
-
         def get_run(self, run_id, *, owner_id):
-            assert owner_id == "test-owner"
+            assert owner_id == client._test_principal.principal_id
             return {"run_id": run_id, **run}
 
     monkeypatch.setattr(main_module, "_load_run_store", lambda settings: Store())
-    response = TestClient(app, base_url="https://testserver").get(
+    monkeypatch.setattr(main_module, "_auth_store", lambda: LocalAuthStore(client._test_store))
+    monkeypatch.setattr(main_module, "_authorization_store", lambda: client._test_authorization)
+    response = client.get(
         f"/api/v1/runs/run_deepquery_002/evidence/{'e' * 64}"
     )
 
@@ -687,7 +708,20 @@ def test_deepquery_evidence_preview_rejects_unavailable_or_unverified_evidence(
 def test_deepquery_evidence_preview_returns_document_locator_metadata(tmp_path, monkeypatch):
     import engineer_wiki_web.main as main_module
 
+    import yaml
+    from test_auth_helpers import authenticated_client
+    from engineer_wiki_web.local_auth import LocalAuthStore
+
     _use_test_workspace(tmp_path, monkeypatch)
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump({
+        "schema_version": 1, "workspace_root": ".",
+        "knowledge_bases": [{
+            "knowledge_base_id": "demo", "display_name": "Demo",
+            "path": "knowledge/wiki",
+            "raw_sources": [{"id": "design-docs", "adapter": "filesystem", "location": "design"}],
+        }],
+    }), encoding="utf-8")
+    client = authenticated_client(tmp_path)
     evidence_id = "d" * 64
     run = {
         "run_id": "run_deepquery_document",
@@ -716,16 +750,15 @@ def test_deepquery_evidence_preview_returns_document_locator_metadata(tmp_path, 
     }
 
     class Store:
-        def browser_owner(self, token):
-            return "test-owner"
-
         def get_run(self, run_id, *, owner_id):
-            assert owner_id == "test-owner"
+            assert owner_id == client._test_principal.principal_id
             assert run_id == run["run_id"]
             return run
 
     monkeypatch.setattr(main_module, "_load_run_store", lambda settings: Store())
-    response = TestClient(app, base_url="https://testserver").get(
+    monkeypatch.setattr(main_module, "_auth_store", lambda: LocalAuthStore(client._test_store))
+    monkeypatch.setattr(main_module, "_authorization_store", lambda: client._test_authorization)
+    response = client.get(
         f"/api/v1/runs/{run['run_id']}/evidence/{evidence_id}"
     )
 
@@ -741,17 +774,27 @@ def test_deepquery_evidence_preview_returns_document_locator_metadata(tmp_path, 
 def test_deepquery_evidence_preview_rejects_invalid_evidence_id(tmp_path, monkeypatch):
     import engineer_wiki_web.main as main_module
 
+    import yaml
+    from test_auth_helpers import authenticated_client
+    from engineer_wiki_web.local_auth import LocalAuthStore
+
     _use_test_workspace(tmp_path, monkeypatch)
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump({
+        "schema_version": 1, "workspace_root": ".",
+        "knowledge_bases": [{
+            "knowledge_base_id": "demo", "display_name": "Demo", "path": "knowledge/wiki",
+        }],
+    }), encoding="utf-8")
+    client = authenticated_client(tmp_path, raw_access=False)
 
     class Store:
-        def browser_owner(self, token):
-            return "test-owner"
-
         def get_run(self, run_id, *, owner_id):
-            assert owner_id == "test-owner"
+            assert owner_id == client._test_principal.principal_id
             raise AssertionError("invalid evidence IDs must be rejected before Run lookup")
 
     monkeypatch.setattr(main_module, "_load_run_store", lambda settings: Store())
-    response = TestClient(app, base_url="https://testserver").get("/api/v1/runs/run_deepquery_003/evidence/not-a-sha")
+    monkeypatch.setattr(main_module, "_auth_store", lambda: LocalAuthStore(client._test_store))
+    monkeypatch.setattr(main_module, "_authorization_store", lambda: client._test_authorization)
+    response = client.get("/api/v1/runs/run_deepquery_003/evidence/not-a-sha")
 
     assert response.status_code == 404
