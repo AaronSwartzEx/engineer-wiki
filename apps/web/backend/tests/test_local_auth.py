@@ -51,6 +51,10 @@ def test_schema_v7_upgrade_adds_auth_tables_and_preserves_jobs(tmp_path):
     with sqlite3.connect(database) as connection:
         connection.execute("DROP TABLE auth_sessions")
         connection.execute("DROP TABLE auth_login_attempts")
+        connection.execute("DROP TABLE principal_permissions")
+        connection.execute("DROP TABLE raw_source_grants")
+        connection.execute("DROP TABLE principal_kb_roles")
+        connection.execute("DROP TABLE audit_events")
         connection.execute("DROP TABLE users")
         connection.execute("PRAGMA user_version=7")
 
