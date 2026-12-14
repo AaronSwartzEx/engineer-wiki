@@ -538,6 +538,14 @@ def _require_run_access(principal: Principal, store: RunStore, run: dict) -> Non
             status_code=403,
             detail={"code": "RAW_ACCESS_DENIED", "permission": "raw.read"},
         )
+    current_sources = {
+        source.id: source.model_dump(mode="json") for source in current_kb.raw_sources
+    }
+    if any(current_sources.get(item["id"]) != item for item in raw_sources):
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "RAW_ACCESS_DENIED", "permission": "raw.read"},
+        )
     _require_raw_source_grants(principal, current_kb, source_ids)
 
 
