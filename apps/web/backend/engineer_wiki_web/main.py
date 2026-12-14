@@ -1046,7 +1046,27 @@ def get_deepquery_evidence_preview(
     if citation is None:
         raise HTTPException(status_code=404, detail={"code": "EVIDENCE_NOT_FOUND"})
     _, current_kb = _load_reader_knowledge_base(run["knowledge_base_id"])
-    _require_raw_source_grants(principal, current_kb, {citation.get("source_id")})
+    config = store.get_run_config_snapshot(run_id, owner_id=principal.principal_id)
+    raw_sources = config.get("raw_sources")
+    source_id = citation.get("source_id")
+    if not isinstance(raw_sources, list) or not isinstance(source_id, str):
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "RAW_ACCESS_DENIED", "permission": "raw.read"},
+        )
+    pinned_source = next(
+        (item for item in raw_sources if isinstance(item, dict) and item.get("id") == source_id),
+        None,
+    )
+    current_sources = {
+        source.id: source.model_dump(mode="json") for source in current_kb.raw_sources
+    }
+    if pinned_source is None or current_sources.get(source_id) != pinned_source:
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "RAW_ACCESS_DENIED", "permission": "raw.read"},
+        )
+    _require_raw_source_grants(principal, current_kb, {source_id})
     preview_lines = citation.get("preview_lines")
     preview_start = citation.get("preview_start")
     if (not isinstance(preview_lines, list) or not preview_lines
