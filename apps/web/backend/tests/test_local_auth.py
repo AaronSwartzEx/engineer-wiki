@@ -44,7 +44,7 @@ def test_schema_v9_adds_authz_tables_and_preserves_existing_data(tmp_path):
     assert reopened.list_chats("demo")
 
 
-def test_schema_v7_upgrade_adds_auth_tables_and_preserves_jobs(tmp_path):
+def test_schema_v7_upgrade_adds_auth_and_authz_tables_and_preserves_jobs(tmp_path):
     database = tmp_path / "runs.sqlite3"
     store = RunStore(database)
     chat = store.create_chat("demo", "a" * 64)
