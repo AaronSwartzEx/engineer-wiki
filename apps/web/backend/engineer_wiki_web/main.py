@@ -445,10 +445,14 @@ def login(payload: LoginRequest, request: Request) -> Response:
     _check_auth_origin(request)
     cookie_name, csrf_cookie_name = _auth_cookie_names(request)
     try:
-        session = _auth_store().authenticate(
+        auth_store = _auth_store()
+        session = auth_store.authenticate(
             payload.username, payload.password,
             request.client.host if request.client else "unknown",
         )
+        previous_token = request.cookies.get(cookie_name)
+        if previous_token and previous_token != session.session_token:
+            auth_store.revoke_session(previous_token)
     except LoginRateLimited as error:
         raise HTTPException(
             status_code=429,
