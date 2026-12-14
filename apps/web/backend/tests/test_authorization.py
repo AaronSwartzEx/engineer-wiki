@@ -135,7 +135,7 @@ def test_non_admin_cannot_manage_roles_or_raw_grants(tmp_path):
     with pytest.raises(AuthorizationDenied):
         acl.grant_role(producer, target_id, "kb-one", "reader")
     with pytest.raises(AuthorizationDenied):
-        acl.grant_raw_read(producer, target_id, "kb-one", "source")
+        acl.grant_raw_read(producer, target_id, "kb-one", "source", "Attempted unauthorized grant")
 
 
 def test_authorization_mutations_are_audited_without_credentials(tmp_path):
@@ -202,7 +202,7 @@ def test_admin_role_and_raw_grant_http_apis_require_login_csrf_and_allowlist(tmp
     assert grant.status_code == 200
     unknown = client.put(
         f"/api/v1/admin/knowledge-bases/demo/principals/{target_id}/raw-sources/not-listed",
-        headers=headers, json={},
+        headers=headers, json={"reason": "Attempt to grant unknown source"},
     )
     assert unknown.status_code == 404
     assert client.get("/api/v1/admin/audit-events").status_code == 200
