@@ -798,3 +798,67 @@ def test_deepquery_evidence_preview_rejects_invalid_evidence_id(tmp_path, monkey
     response = client.get("/api/v1/runs/run_deepquery_003/evidence/not-a-sha")
 
     assert response.status_code == 404
+
+
+def test_reader_and_query_routes_require_kb_read(tmp_path, monkeypatch):
+    from test_auth_helpers import authenticated_client
+
+    _write_search_config(tmp_path, monkeypatch)
+    client = authenticated_client(tmp_path, role=None, raw_access=False)
+
+    assert client.get("/api/v1/knowledge-bases").json()["knowledge_bases"] == []
+    assert client.get("/api/v1/knowledge-bases/demo").status_code == 403
+    assert client.get("/api/v1/knowledge-bases/demo/snapshot").status_code == 403
+    assert client.get(
+        "/api/v1/knowledge-bases/demo/search", params={"q": "startup"}
+    ).status_code == 403
+    assert client.get("/api/v1/knowledge-bases/demo/graph").status_code == 403
+    assert client.get("/api/v1/knowledge-bases/demo/pages/any-page").status_code == 403
+    assert client.get(
+        "/api/v1/knowledge-bases/demo/assets",
+        params={"page_id": "any-page", "path": "diagram.png", "snapshot_id": "a" * 64},
+    ).status_code == 403
+    assert client.get("/api/v1/knowledge-bases/demo/chat-status").status_code == 403
+
+
+def test_kb_reader_does_not_implicitly_receive_raw_source_access(tmp_path, monkeypatch):
+    import yaml
+    from test_auth_helpers import authenticated_client
+
+    _use_test_workspace(tmp_path, monkeypatch)
+    (tmp_path / "knowledge/wiki").mkdir(parents=True)
+    (tmp_path / "design").mkdir()
+    (tmp_path / "knowledge/wiki/index.md").write_text("# Wiki", encoding="utf-8")
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump({
+        "schema_version": 1,
+        "workspace_root": ".",
+        "knowledge_bases": [{
+            "knowledge_base_id": "demo",
+            "display_name": "Demo",
+            "path": "knowledge/wiki",
+            "raw_sources": [{
+                "id": "design-docs",
+                "adapter": "filesystem",
+                "location": "design",
+            }],
+        }],
+    }), encoding="utf-8")
+    client = authenticated_client(tmp_path, raw_access=False)
+
+    # kb.read is sufficient for the Wiki itself, but never implies raw.read.
+    snapshot = client.get("/api/v1/knowledge-bases/demo/snapshot")
+    assert snapshot.status_code == 200
+    snapshot_id = snapshot.json()["snapshot_id"]
+    status = client.get("/api/v1/knowledge-bases/demo/deepquery-status")
+    assert status.status_code == 403
+    assert status.json()["detail"]["permission"] == "raw.read"
+
+    response = client.post("/api/v1/runs", json={
+        "contract_version": "1",
+        "idempotency_key": "raw-denied",
+        "knowledge_base_id": "demo",
+        "operation": "deepquery",
+        "input": {"question": "读取设计文档", "snapshot_id": snapshot_id},
+    })
+    assert response.status_code == 403
+    assert response.json()["detail"]["permission"] == "raw.read"
