@@ -530,6 +530,13 @@ def _require_run_access(principal: Principal, store: RunStore, run: dict) -> Non
     _require_raw_source_grants(principal, current_kb, source_ids)
 
 
+def _require_deepquery_session_access(
+    principal: Principal, store: RunStore, session: dict
+) -> None:
+    for run in session.get("runs", []):
+        _require_run_access(principal, store, run)
+
+
 def _check_auth_origin(request: Request) -> None:
     if not request.headers.get("origin"):
         raise HTTPException(status_code=403, detail={"code": "ORIGIN_REQUIRED", "message": "账号操作必须提供 Origin"})
@@ -824,15 +831,20 @@ def list_deepquery_sessions(
     knowledge_base_id: str,
     principal: Principal = Depends(_principal_dependency),
 ) -> dict:
-    settings, kb = _load_reader_knowledge_base(knowledge_base_id)
+    settings, _ = _load_reader_knowledge_base(knowledge_base_id)
     _require_kb_permission(principal, knowledge_base_id)
-    _require_raw_source_grants(principal, kb)
     try:
         store = _load_run_store(settings)
         store.interrupt_expired_leases()
-        return {"sessions": store.list_deepquery_sessions(
+        sessions = store.list_deepquery_sessions(
             knowledge_base_id, owner_id=principal.principal_id
-        )}
+        )
+        for summary in sessions:
+            session = store.get_deepquery_session(
+                knowledge_base_id, summary["session_id"], owner_id=principal.principal_id
+            )
+            _require_deepquery_session_access(principal, store, session)
+        return {"sessions": sessions}
     except (RunStoreError, OSError, sqlite3.Error) as error:
         raise _run_store_http_error(error) from error
 
@@ -843,15 +855,16 @@ def get_deepquery_session(
     session_id: str,
     principal: Principal = Depends(_principal_dependency),
 ) -> dict:
-    settings, kb = _load_reader_knowledge_base(knowledge_base_id)
+    settings, _ = _load_reader_knowledge_base(knowledge_base_id)
     _require_kb_permission(principal, knowledge_base_id)
-    _require_raw_source_grants(principal, kb)
     try:
         store = _load_run_store(settings)
         store.interrupt_expired_leases()
-        return store.get_deepquery_session(
+        session = store.get_deepquery_session(
             knowledge_base_id, session_id, owner_id=principal.principal_id
         )
+        _require_deepquery_session_access(principal, store, session)
+        return session
     except (RunStoreError, OSError, sqlite3.Error) as error:
         raise _run_store_http_error(error) from error
 
