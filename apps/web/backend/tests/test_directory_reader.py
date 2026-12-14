@@ -2,10 +2,8 @@ from pathlib import Path
 
 import pytest
 import yaml
-from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from engineer_wiki_web.main import app
 from engineer_wiki_web.models import KnowledgeBase, KnowledgeBaseConfig
 from engineer_wiki_web.reader import ReaderError, load_snapshot_data, read_page
 from engineer_wiki_web.validation import validate_knowledge_base
