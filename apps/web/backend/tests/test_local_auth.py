@@ -42,6 +42,26 @@ def test_schema_v8_adds_auth_tables_and_preserves_existing_data(tmp_path):
     assert reopened.list_chats("demo")
 
 
+def test_schema_v7_upgrade_adds_auth_tables_and_preserves_jobs(tmp_path):
+    database = tmp_path / "runs.sqlite3"
+    RunStore(database)
+    with sqlite3.connect(database) as connection:
+        connection.execute("DROP TABLE auth_sessions")
+        connection.execute("DROP TABLE auth_login_attempts")
+        connection.execute("DROP TABLE users")
+        connection.execute("PRAGMA user_version=7")
+
+    upgraded = RunStore(database)
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 8
+        tables = {row[0] for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        )}
+        assert {"production_jobs", "job_attempts", "users", "auth_sessions"} <= tables
+        assert not connection.execute("PRAGMA foreign_key_check").fetchall()
+    assert upgraded.list_chats("demo") == []
+
+
 def test_bootstrap_creates_only_one_admin_and_stores_argon2id_hash(tmp_path):
     auth, user = _admin(tmp_path)
     assert user["username"] == "wiki.admin"
@@ -136,12 +156,15 @@ def test_auth_http_login_session_and_csrf_protected_logout(tmp_path, monkeypatch
     assert client.cookies.get("__Host-ewauth")
     assert client.cookies.get("__Host-ewauth-csrf")
     assert "httponly" in logged_in.headers["set-cookie"].lower()
+    assert "secure" in logged_in.headers["set-cookie"].lower()
     assert "samesite=lax" in logged_in.headers["set-cookie"].lower()
 
     current = client.get("/api/v1/auth/session")
     assert current.status_code == 200
     assert current.json()["authenticated"] is True
 
+    no_origin = client.post("/api/v1/auth/logout")
+    assert no_origin.status_code == 403
     denied = client.post("/api/v1/auth/logout", headers=origin)
     assert denied.status_code == 403
     csrf = client.cookies.get("__Host-ewauth-csrf")
