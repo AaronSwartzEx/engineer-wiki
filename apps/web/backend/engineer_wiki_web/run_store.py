@@ -689,6 +689,7 @@ class RunStore:
         now = _timestamp()
 
         with self._transaction() as connection:
+            self._ensure_principal_owner(connection, owner_id)
             existing = connection.execute(
                 """
                 SELECT * FROM runs
@@ -803,6 +804,7 @@ class RunStore:
         config_json = json.dumps(config_snapshot, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         now = _timestamp()
         with self._transaction() as connection:
+            self._ensure_principal_owner(connection, owner_id)
             if request.input.parent_run_id:
                 self._validate_deepquery_parent(
                     connection, request.input.parent_run_id,
@@ -1369,9 +1371,39 @@ class RunStore:
             FROM chat_turns t JOIN runs r ON r.run_id=t.run_id
             WHERE t.chat_id=? ORDER BY t.turn DESC LIMIT 1""", (chat_id,)).fetchone()
 
+    @staticmethod
+    def _ensure_principal_owner(connection: sqlite3.Connection, owner_id: str) -> None:
+        """Register a Principal-backed owner in the legacy owner FK namespace.
+
+        The row has no browser token hash, so it cannot be resolved from a browser
+        identity cookie. It exists only to preserve owner-scoped Run / Chat FKs.
+        """
+        if not (
+            isinstance(owner_id, str)
+            and len(owner_id) == 42
+            and owner_id.startswith("principal_")
+            and all(char in "0123456789abcdef" for char in owner_id[10:])
+        ):
+            return
+        user_id = "user_" + owner_id[10:]
+        user = connection.execute(
+            "SELECT 1 FROM users WHERE user_id=? AND enabled=1", (user_id,)
+        ).fetchone()
+        if user is None:
+            raise RunStoreError("Run Owner 对应的本地账号不存在或已禁用")
+        now = _timestamp()
+        connection.execute(
+            """INSERT INTO browser_identities
+               (owner_id,token_hash,created_at,last_seen_at,expires_at,revoked_at)
+               VALUES (?,NULL,?,?,?,NULL)
+               ON CONFLICT(owner_id) DO NOTHING""",
+            (owner_id, now, now, "9999-12-31T23:59:59.999Z"),
+        )
+
     def create_chat(self, knowledge_base_id: str, snapshot_id: str, *, owner_id: str = _LEGACY_OWNER) -> dict:
         chat_id = "chat_" + uuid.uuid4().hex
         with self._transaction() as connection:
+            self._ensure_principal_owner(connection, owner_id)
             connection.execute("INSERT INTO chat_sessions (chat_id,knowledge_base_id,snapshot_id,created_at,owner_id) VALUES (?,?,?,?,?)",
                                (chat_id, knowledge_base_id, snapshot_id, _timestamp(), owner_id))
         return self.get_chat(chat_id, owner_id=owner_id)
