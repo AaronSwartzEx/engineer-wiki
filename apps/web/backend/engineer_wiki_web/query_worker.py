@@ -232,7 +232,7 @@ class QueryWorker:
         if self.settings.workspace_root.resolve() != self.root:
             raise ValueError("Worker 与配置的授权工作区不一致")
 
-    def verify_authorization(self, kb: KnowledgeBase, principal_id: str | None):
+    def verify_authorization(self, kb: KnowledgeBase, principal_id: str | None, *, check_config=True):
         principal = self.authorization.resolve_active_principal(principal_id)
         if principal is None:
             raise QueryFailure("任务发起账号已失效，拒绝执行历史匿名任务")
@@ -242,12 +242,13 @@ class QueryWorker:
             )
         except AuthorizationDenied as error:
             raise QueryFailure("任务发起账号已失去知识库读取权限") from error
-        config = load_config(self.settings).config
-        if config is None:
-            raise QueryFailure("知识库配置不可用，请检查 YAML 后新建会话")
-        current = next((item for item in config.knowledge_bases if item.knowledge_base_id == kb.knowledge_base_id), None)
-        if current is None or current.path != kb.path:
-            raise QueryFailure("知识库已删除或目录配置已变化，请刷新后新建会话")
+        if check_config:
+            config = load_config(self.settings).config
+            if config is None:
+                raise QueryFailure("知识库配置不可用，请检查 YAML 后新建会话")
+            current = next((item for item in config.knowledge_bases if item.knowledge_base_id == kb.knowledge_base_id), None)
+            if current is None or current.path != kb.path:
+                raise QueryFailure("知识库已删除或目录配置已变化，请刷新后新建会话")
 
     def close(self):
         self.store.withdraw_query_worker(self.worker_id)
@@ -274,7 +275,7 @@ class QueryWorker:
 
             def authorized_checkpoint(*, force=False):
                 control.checkpoint(force=force)
-                self.verify_authorization(kb, principal_id)
+                self.verify_authorization(kb, principal_id, check_config=False)
 
             snapshot = load_snapshot_data(
                 kb, self.root, checkpoint=authorized_checkpoint, use_cache=False
