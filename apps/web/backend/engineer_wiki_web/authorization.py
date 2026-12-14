@@ -142,6 +142,10 @@ class AuthorizationStore:
     ) -> bool:
         if permission == "raw.read":
             return False
+        # The bootstrap administrator can administer and read Wiki content, but
+        # Raw Source access remains an explicit, independently revocable grant.
+        if principal.is_system_admin and permission == "kb.read":
+            return True
         roles = self.roles_for(principal, knowledge_base_id)
         if any(permission in self.ROLE_PERMISSIONS[role] for role in roles):
             return True
