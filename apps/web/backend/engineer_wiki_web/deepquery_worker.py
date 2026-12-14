@@ -589,6 +589,12 @@ class DeepQueryWorker:
         principal = self.authorization.resolve_active_principal(principal_id)
         if principal is None:
             raise QueryFailure("任务发起账号已失效，拒绝执行历史匿名 DeepQuery")
+        try:
+            self.authorization.require_kb_permission(
+                principal, current.knowledge_base_id, "kb.read"
+            )
+        except AuthorizationDenied as error:
+            raise QueryFailure("任务发起账号已失去知识库读取权限，DeepQuery 已停止") from error
         for source in current.raw_sources:
             try:
                 self.authorization.require_raw_read(
