@@ -378,4 +378,4 @@ def test_run_store_v4_adds_separate_deepquery_worker_registry(tmp_path):
 
     assert upgraded.deepquery_worker_available("deepquery-worker")
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
