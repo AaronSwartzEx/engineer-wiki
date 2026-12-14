@@ -44,7 +44,8 @@ def test_schema_v8_adds_auth_tables_and_preserves_existing_data(tmp_path):
 
 def test_schema_v7_upgrade_adds_auth_tables_and_preserves_jobs(tmp_path):
     database = tmp_path / "runs.sqlite3"
-    RunStore(database)
+    store = RunStore(database)
+    chat = store.create_chat("demo", "a" * 64)
     with sqlite3.connect(database) as connection:
         connection.execute("DROP TABLE auth_sessions")
         connection.execute("DROP TABLE auth_login_attempts")
@@ -59,7 +60,7 @@ def test_schema_v7_upgrade_adds_auth_tables_and_preserves_jobs(tmp_path):
         )}
         assert {"production_jobs", "job_attempts", "users", "auth_sessions"} <= tables
         assert not connection.execute("PRAGMA foreign_key_check").fetchall()
-    assert upgraded.list_chats("demo") == []
+    assert upgraded.get_chat(chat["chat_id"])["snapshot_id"] == "a" * 64
 
 
 def test_bootstrap_creates_only_one_admin_and_stores_argon2id_hash(tmp_path):
