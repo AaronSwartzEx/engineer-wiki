@@ -6,7 +6,7 @@
 
 ## 当前阶段
 
-本仓库是统一 Monorepo 主仓库，按阶段迁移三个现有仓库的能力。Phase 0 跨仓兼容基线和 Snapshot / Job / Review / Authorization 契约已建立；Phase 1 已迁入 Document Parser 和 Wiki Skills；Web 前后端迁移正在通过 PR #17 验收。
+本仓库是统一 Monorepo 主仓库，按阶段迁移三个现有仓库的能力。Phase 0 跨仓兼容基线和架构契约已完成；Phase 1 的 Parser、Skills、Web 迁移已合入；Phase 2 已具备 Job Control Plane 基础，当前正在实现本地账号认证与 Raw ACL。
 
 - 总体规划：[Issue #1](https://github.com/SwartzMss/engineer-wiki/issues/1)
 - 三仓库盘点与兼容验收：[Issue #2](https://github.com/SwartzMss/engineer-wiki/issues/2)
@@ -27,7 +27,13 @@
 |---|---|---|
 | `packages/wiki-document` | DOCX Parser Python API、CLI、测试和离线 wheelhouse 构建 | 已迁入（PR #15） |
 | `packages/wiki-skills` | 聚合入口、五个独立 Skills、Validator、统一安装器和离线 bundle | 已迁入（PR #16） |
-| `apps/web` | React / FastAPI 工作台、Reader、Search、Graph、ACP Workers | PR #17 迁入中 |
+| `apps/web` | React / FastAPI 工作台、Reader、Search、Graph、ACP Workers | 已迁入（PR #17） |
+
+## 当前开发主线
+
+- [Issue #5：生产任务与候选交付](https://github.com/SwartzMss/engineer-wiki/issues/5)
+- [Issue #6：审核身份与 Raw 派生产物访问控制](https://github.com/SwartzMss/engineer-wiki/issues/6)
+- 本地账号认证运行时：`POST /api/v1/auth/login`、`GET /api/v1/auth/session`、`POST /api/v1/auth/logout`；首个管理员通过 `engineer-wiki-admin` 初始化。
 
 ## 现有项目
 
