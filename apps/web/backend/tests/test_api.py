@@ -1,5 +1,6 @@
 import pytest
 from fastapi.testclient import TestClient
+from pathlib import Path
 
 from engineer_wiki_web.main import app
 
@@ -8,6 +9,7 @@ def _use_test_workspace(tmp_path, monkeypatch):
     import engineer_wiki_web.settings as settings_module
 
     monkeypatch.setattr(settings_module, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(settings_module, "DEFAULT_WORKSPACE_ROOT", Path("."))
 
 
 def test_health_endpoint():
