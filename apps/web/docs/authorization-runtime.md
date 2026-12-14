@@ -1,5 +1,11 @@
 # Web Authorization Runtime (Phase 2)
 
+## Account provisioning
+
+- Initialize the first administrator with `engineer-wiki-admin`.
+- Create regular local accounts with `engineer-wiki-user --username <username> [--display-name <name>]`. The command prompts for the password twice and prints the new `user_id`.
+- Grant the account a Knowledge Base role and any required Raw Source grants through the authenticated `/api/v1/admin/knowledge-bases/{knowledge_base_id}/principals/{user_id}/roles` and `/raw-sources/{raw_source_id}` endpoints. Creating an account does not implicitly grant access.
+
 ## Enforced in this change
 
 - Browser access to the Knowledge Base catalog and all Reader, Search, Graph, page, asset, Chat, Query Run, and DeepQuery Run APIs requires a valid local account session.
