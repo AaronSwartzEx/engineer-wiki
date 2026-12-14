@@ -256,6 +256,18 @@ def test_retry_fails_closed_without_process_supervisor(tmp_path):
     assert error.value.code == "AGENT_STOP_NOT_CONFIRMED"
 
 
+def test_production_worker_never_claims_import_jobs(tmp_path):
+    _, jobs = _store(tmp_path)
+    job, _ = _create(jobs)
+    with sqlite3.connect(jobs.run_store.database_path) as connection:
+        connection.execute(
+            "UPDATE production_jobs SET operation='import' WHERE job_id=?",
+            (job["job_id"],),
+        )
+
+    assert jobs.claim_next_job("worker-1") is None
+
+
 def test_queued_cancel_is_idempotent_and_never_claimed(tmp_path):
     _, jobs = _store(tmp_path)
     job, _ = _create(jobs)

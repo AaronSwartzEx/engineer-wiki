@@ -392,7 +392,8 @@ class ProductionJobStore:
             row = connection.execute(
                 """SELECT j.* FROM production_jobs j
                    JOIN job_attempts a ON a.attempt_id=j.active_attempt_id
-                   WHERE j.status='queued' AND a.status='queued'
+                   WHERE j.status='queued' AND j.operation IN ('ingest','update')
+                     AND a.status='queued'
                    ORDER BY j.created_at,j.job_id LIMIT 1"""
             ).fetchone()
             if row is None:
