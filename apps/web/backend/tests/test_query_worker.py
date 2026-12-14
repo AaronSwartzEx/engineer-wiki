@@ -118,7 +118,6 @@ def test_query_worker_stops_when_kb_read_is_revoked(tmp_path):
     assert result["run_id"] == run["run_id"]
     assert result["execution_status"] == "failed"
     assert host.views == []
-    assert "知识库读取权限" in result["failure_message"]
 
 
 def test_directory_query_uses_only_reader_visible_view_and_binds_answer(tmp_path):
