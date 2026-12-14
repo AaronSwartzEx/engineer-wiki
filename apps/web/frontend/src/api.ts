@@ -48,15 +48,17 @@ export async function login(username: string, password: string): Promise<AuthSes
 }
 
 export async function logout(): Promise<void> {
-  if (!authCsrfToken) {
+  let csrf = authCsrfToken;
+  if (!csrf) {
     const session = await fetchAuthSession();
-    if (!session.authenticated || !authCsrfToken) return;
+    csrf = session.authenticated ? authCsrfToken : null;
   }
+  if (!csrf) return;
   const response = await fetch('/api/v1/auth/logout', {
     method: 'POST',
     credentials: 'same-origin',
     cache: 'no-store',
-    headers: { 'X-CSRF-Token': authCsrfToken },
+    headers: { 'X-CSRF-Token': csrf },
   });
   if (!response.ok) throw await readApiError(response);
   authCsrfToken = null;
@@ -226,13 +228,15 @@ async function sessionFetch(url: string, options?: RequestInit): Promise<Respons
   const method = (options?.method ?? 'GET').toUpperCase();
   const headers = new Headers(options?.headers);
   if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
-    if (!authCsrfToken) {
+    let csrf = authCsrfToken;
+    if (!csrf) {
       const session = await fetchAuthSession();
-      if (!session.authenticated || !authCsrfToken) {
-        throw new ApiError('登录状态已失效，请重新登录', 'AUTHENTICATION_REQUIRED');
-      }
+      csrf = session.authenticated ? authCsrfToken : null;
     }
-    headers.set('X-CSRF-Token', authCsrfToken);
+    if (!csrf) {
+      throw new ApiError('登录状态已失效，请重新登录', 'AUTHENTICATION_REQUIRED');
+    }
+    headers.set('X-CSRF-Token', csrf);
   }
   if (options?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   return await fetch(url, {
