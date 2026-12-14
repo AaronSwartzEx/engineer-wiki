@@ -805,7 +805,7 @@ def test_reader_and_query_routes_require_kb_read(tmp_path, monkeypatch):
 
     _write_search_config(tmp_path, monkeypatch)
     (tmp_path / "knowledge/wiki").mkdir(parents=True)
-    client = authenticated_client(tmp_path, role=None, raw_access=False)
+    client = authenticated_client(tmp_path, username="wiki.unassigned", role=None, raw_access=False)
 
     assert client.get("/api/v1/knowledge-bases").json()["knowledge_bases"] == []
     assert client.get("/api/v1/knowledge-bases/demo").status_code == 403
