@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import type { FormEvent } from 'react';
 import { BookOpen, Network, RefreshCw } from 'lucide-react';
 import { fetchAuthSession, fetchKnowledgeBases, login, logout } from './api';
 import type { AuthSession } from './api';
@@ -45,7 +46,7 @@ export default function App() {
     return () => controller.abort();
   }, []);
 
-  async function submitLogin(event: React.FormEvent<HTMLFormElement>) {
+  async function submitLogin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setLoginPending(true);
     setLoginError(null);
