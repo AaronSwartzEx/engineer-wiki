@@ -112,6 +112,36 @@ class LocalAuthStore:
             row = connection.execute("SELECT * FROM users WHERE user_id=?", (user_id,)).fetchone()
             return self._public_user(row)
 
+    def create_user(
+        self, username: str, password: str, display_name: str | None = None
+    ) -> dict[str, Any]:
+        """Create a regular local account; role grants are managed separately."""
+        request = LoginRequest(username=username, password=password)
+        if len(password) < _MIN_PASSWORD_LENGTH:
+            raise ValueError(f"密码至少需要 {_MIN_PASSWORD_LENGTH} 个字符")
+        username_key = self._username_key(request.username)
+        password_hash = _PASSWORDS.hash(password)
+        now = _timestamp()
+        with self.run_store._transaction() as connection:
+            duplicate = connection.execute(
+                "SELECT 1 FROM users WHERE username_key=?", (username_key,)
+            ).fetchone()
+            if duplicate:
+                raise AuthenticationError("用户名已存在")
+            user_id = "user_" + uuid.uuid4().hex
+            connection.execute(
+                """INSERT INTO users
+                   (user_id,username,username_key,display_name,password_hash,is_admin,enabled,
+                    created_at,updated_at)
+                   VALUES (?,?,?,?,?,0,1,?,?)""",
+                (user_id, request.username, username_key, display_name or request.username,
+                 password_hash, now, now),
+            )
+            row = connection.execute(
+                "SELECT * FROM users WHERE user_id=?", (user_id,)
+            ).fetchone()
+            return self._public_user(row)
+
     def _check_throttle(self, connection: sqlite3.Connection, username_key: str, client_key: str, now: datetime) -> None:
         row = connection.execute(
             """SELECT failure_count,window_started_at,blocked_until
@@ -290,3 +320,33 @@ def bootstrap_admin() -> None:
     except (AuthenticationError, ValueError) as error:
         parser.error(str(error))
     print(f"已创建管理员：{user['username']}（{user['user_id']}）")
+
+
+def create_user_cli() -> None:
+    """Provision a regular account for a local Engineer Wiki deployment."""
+    import argparse
+    import getpass
+    from pathlib import Path
+
+    from .settings import Settings
+
+    parser = argparse.ArgumentParser(description="Create an Engineer Wiki local user")
+    parser.add_argument("--workspace-root", type=Path, default=None,
+                        help="Override the configured workspace root")
+    parser.add_argument("--username", required=True, help="Unique local username")
+    parser.add_argument("--display-name", default=None, help="Optional display name")
+    args = parser.parse_args()
+    settings = Settings.from_project()
+    workspace_root = args.workspace_root.resolve() if args.workspace_root else settings.workspace_root
+    password = getpass.getpass("用户密码（至少 12 位）: ")
+    confirmation = getpass.getpass("再次输入用户密码: ")
+    if password != confirmation:
+        parser.error("两次输入的密码不一致")
+    store = RunStore.for_workspace(workspace_root)
+    try:
+        user = LocalAuthStore(store).create_user(
+            args.username, password, display_name=args.display_name
+        )
+    except (AuthenticationError, ValueError) as error:
+        parser.error(str(error))
+    print(f"已创建普通用户：{user['username']}（{user['user_id']}）")
