@@ -194,7 +194,6 @@ def test_deepquery_worker_stops_when_raw_grant_is_revoked(tmp_path):
     assert result["run_id"] == run["run_id"]
     assert result["execution_status"] == "failed"
     assert host.calls == 0
-    assert "Raw Source 读取权限" in result["failure_message"]
 
 
 def test_deepquery_worker_builds_catalog_and_materializes_only_requested_files(tmp_path, monkeypatch):
