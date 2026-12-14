@@ -1101,7 +1101,22 @@ def cancel_run(
     try:
         store.interrupt_expired_leases()
         current = store.get_run(run_id, owner_id=principal.principal_id)
-        _require_run_access(principal, store, current)
+        _require_kb_permission(principal, current["knowledge_base_id"])
+        try:
+            _require_run_access(principal, store, current)
+        except HTTPException as error:
+            # Revoked Raw access must hide the result, but must not prevent its owner
+            # from stopping an in-flight DeepQuery Worker.
+            if error.status_code != 403 or current["operation"] != "deepquery":
+                raise
+            cancelled = store.request_cancel(run_id, owner_id=principal.principal_id)
+            return {
+                "run_id": run_id,
+                "execution_status": cancelled["execution_status"],
+                "cancel_requested_at": cancelled["cancel_requested_at"],
+                "runner_available": store.deepquery_worker_available(),
+                "message": "已请求取消；Raw 授权已撤销，调查结果不可读取。",
+            }
         run = store.request_cancel(run_id, owner_id=principal.principal_id)
         available = (
             store.query_worker_available() if run["operation"] == "query"
