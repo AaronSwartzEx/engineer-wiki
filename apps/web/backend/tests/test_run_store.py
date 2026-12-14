@@ -261,7 +261,7 @@ def test_v3_upgrade_preserves_chat_history_and_interrupts_old_runs(tmp_path):
     assert reopened.list_events("old-completed")["events"][0]["message"] == "historical"
     assert len(reopened.list_events("old-active")["events"]) == 2
     with sqlite3.connect(db) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
         assert not connection.execute("PRAGMA foreign_key_check").fetchall()
         cols = {r[1] for r in connection.execute("PRAGMA table_info(runs)")}
         assert not {"workspace_state", "review_execution_status", "publication_ref"} & cols
@@ -378,4 +378,4 @@ def test_run_store_v4_adds_separate_deepquery_worker_registry(tmp_path):
 
     assert upgraded.deepquery_worker_available("deepquery-worker")
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 7

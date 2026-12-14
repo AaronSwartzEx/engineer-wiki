@@ -133,15 +133,15 @@ class RunStore:
             connection.close()
 
     def _initialize(self) -> None:
-        # Stop API and Workers before upgrading. v6 isolates browser owners.
+        # Stop API and Workers before upgrading. v7 adds the production Job control plane.
         with self._connection() as connection:
             connection.execute("PRAGMA foreign_keys=OFF")
             connection.execute("BEGIN IMMEDIATE")
             try:
                 version = int(connection.execute("PRAGMA user_version").fetchone()[0])
-                if version not in {0, 3, 4, 5, 6}:
+                if version not in {0, 3, 4, 5, 6, 7}:
                     raise RunStoreError(f"Run Store schema {version} 不支持直接升级；请先备份并使用 v3 版本升级")
-                if version not in {4, 5, 6}:
+                if version not in {4, 5, 6, 7}:
                     table = "runs_v4" if version == 3 else "runs"
                     connection.execute(f"""CREATE TABLE {table} (
                         run_id TEXT PRIMARY KEY, knowledge_base_id TEXT NOT NULL,
@@ -212,7 +212,15 @@ class RunStore:
                 if version < 6:
                     self._upgrade_browser_owners(connection)
                     connection.execute("PRAGMA user_version=6")
-                required = {"runs", "run_events", "query_workers", "deepquery_workers", "chat_sessions", "chat_turns", "browser_identities"}
+                if version < 7:
+                    self._upgrade_production_jobs(connection)
+                    connection.execute("PRAGMA user_version=7")
+                required = {
+                    "runs", "run_events", "query_workers", "deepquery_workers",
+                    "chat_sessions", "chat_turns", "browser_identities",
+                    "production_jobs", "job_attempts", "job_events",
+                    "freeze_intents", "candidates", "validation_reports",
+                }
                 tables = {row["name"] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 if not required.issubset(tables):
                     raise RunStoreError("Chat 数据库结构不完整")
@@ -277,6 +285,145 @@ class RunStore:
         connection.execute("DELETE FROM deepquery_workers")
         if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
             raise RunStoreError("匿名身份迁移外键校验失败")
+
+    @staticmethod
+    def _upgrade_production_jobs(connection: sqlite3.Connection) -> None:
+        """Add the durable production Job / Attempt / Candidate control-plane schema."""
+        connection.execute("""CREATE TABLE IF NOT EXISTS production_jobs (
+            job_id TEXT PRIMARY KEY,
+            owner_id TEXT NOT NULL REFERENCES browser_identities(owner_id),
+            knowledge_base_id TEXT NOT NULL,
+            operation TEXT NOT NULL CHECK (operation IN ('ingest','update','import')),
+            idempotency_key TEXT NOT NULL,
+            request_digest TEXT NOT NULL,
+            request_json TEXT NOT NULL,
+            base_snapshot_id TEXT,
+            base_release_sequence INTEGER,
+            raw_source_ids_json TEXT NOT NULL,
+            job_input_revision_set_id TEXT NOT NULL,
+            skill_fingerprint TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN (
+                'queued','claimed','running','validating','freezing','delivered',
+                'failed','interrupted','cancel_requested','cancelled'
+            )),
+            active_attempt_id TEXT,
+            attempt_generation INTEGER NOT NULL CHECK (attempt_generation >= 1),
+            lease_generation INTEGER NOT NULL DEFAULT 0 CHECK (lease_generation >= 0),
+            cancel_requested_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            delivered_at TEXT,
+            UNIQUE(owner_id,knowledge_base_id,operation,idempotency_key),
+            CHECK ((base_snapshot_id IS NULL) = (base_release_sequence IS NULL)),
+            CHECK (operation = 'import' OR (
+                base_snapshot_id IS NOT NULL AND base_release_sequence IS NOT NULL
+                AND base_release_sequence >= 1
+            ))
+        )""")
+        connection.execute("""CREATE TABLE IF NOT EXISTS job_attempts (
+            attempt_id TEXT PRIMARY KEY,
+            job_id TEXT NOT NULL REFERENCES production_jobs(job_id) ON DELETE CASCADE,
+            attempt_no INTEGER NOT NULL CHECK (attempt_no >= 1),
+            attempt_generation INTEGER NOT NULL CHECK (attempt_generation >= 1),
+            lease_generation INTEGER NOT NULL CHECK (lease_generation >= 0),
+            worker_id TEXT,
+            lease_expires_at TEXT,
+            workspace_relpath TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN (
+                'queued','claimed','running','validating','freezing','succeeded',
+                'failed','interrupted','cancel_requested','cancelled','superseded'
+            )),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            started_at TEXT,
+            completed_at TEXT,
+            error_message TEXT,
+            UNIQUE(job_id,attempt_no),
+            UNIQUE(job_id,attempt_generation)
+        )""")
+        connection.execute("""CREATE TABLE IF NOT EXISTS job_events (
+            event_id TEXT PRIMARY KEY,
+            job_id TEXT NOT NULL REFERENCES production_jobs(job_id) ON DELETE CASCADE,
+            cursor INTEGER NOT NULL CHECK (cursor >= 1),
+            event_type TEXT NOT NULL,
+            status TEXT NOT NULL,
+            level TEXT NOT NULL CHECK (level IN ('info','warning','error')),
+            message TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE(job_id,cursor)
+        )""")
+        connection.execute("""CREATE TABLE IF NOT EXISTS freeze_intents (
+            intent_id TEXT PRIMARY KEY,
+            job_id TEXT NOT NULL REFERENCES production_jobs(job_id) ON DELETE CASCADE,
+            attempt_id TEXT NOT NULL REFERENCES job_attempts(attempt_id),
+            attempt_generation INTEGER NOT NULL,
+            lease_generation INTEGER NOT NULL,
+            candidate_id TEXT NOT NULL UNIQUE,
+            snapshot_id TEXT,
+            candidate_evidence_revision_set_id TEXT,
+            dependency_manifest_id TEXT,
+            visibility_manifest_id TEXT,
+            state TEXT NOT NULL CHECK (state IN (
+                'PREPARING','FROZEN','COMMITTED','ABORTED','SUPERSEDED'
+            )),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )""")
+        connection.execute("""CREATE UNIQUE INDEX IF NOT EXISTS idx_freeze_intents_one_active_job
+            ON freeze_intents(job_id) WHERE state IN ('PREPARING','FROZEN')""")
+        connection.execute("""CREATE TABLE IF NOT EXISTS candidates (
+            candidate_id TEXT PRIMARY KEY,
+            job_id TEXT NOT NULL UNIQUE REFERENCES production_jobs(job_id),
+            base_snapshot_id TEXT NOT NULL,
+            base_release_sequence INTEGER NOT NULL CHECK (base_release_sequence >= 1),
+            candidate_snapshot_id TEXT NOT NULL,
+            job_input_revision_set_id TEXT NOT NULL,
+            candidate_evidence_revision_set_id TEXT NOT NULL,
+            dependency_manifest_id TEXT NOT NULL,
+            visibility_manifest_id TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN (
+                'pending_review','approved','rejected','changes_requested','published','stale'
+            )),
+            created_at TEXT NOT NULL
+        )""")
+        connection.execute("""CREATE TABLE IF NOT EXISTS validation_reports (
+            report_id TEXT PRIMARY KEY,
+            candidate_id TEXT NOT NULL REFERENCES candidates(candidate_id) ON DELETE CASCADE,
+            report_type TEXT NOT NULL CHECK (report_type IN (
+                'lint','source_verification','ai_review','agent_runtime'
+            )),
+            base_snapshot_id TEXT NOT NULL,
+            candidate_snapshot_id TEXT NOT NULL,
+            job_input_revision_set_id TEXT NOT NULL,
+            candidate_evidence_revision_set_id TEXT NOT NULL,
+            dependency_manifest_id TEXT NOT NULL,
+            visibility_manifest_id TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN (
+                'PASS','PARTIAL','BLOCKED','FAIL','UNKNOWN','NOT_RUN'
+            )),
+            agent_load_state TEXT CHECK (
+                agent_load_state IS NULL OR agent_load_state IN ('loaded','not_loaded','unknown')
+            ),
+            report_path TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE(candidate_id,report_type)
+        )""")
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_production_jobs_status_created ON production_jobs(status,created_at)")
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_production_jobs_owner_kb ON production_jobs(owner_id,knowledge_base_id,created_at)")
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_job_attempts_job_no ON job_attempts(job_id,attempt_no)")
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_job_events_job_cursor ON job_events(job_id,cursor)")
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_candidates_status_created ON candidates(status,created_at)")
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_validation_reports_candidate ON validation_reports(candidate_id,report_type)")
+        connection.execute("""CREATE TRIGGER IF NOT EXISTS validation_reports_immutable_update
+            BEFORE UPDATE ON validation_reports
+            BEGIN
+                SELECT RAISE(ABORT, 'validation reports are immutable');
+            END""")
+        connection.execute("""CREATE TRIGGER IF NOT EXISTS validation_reports_immutable_delete
+            BEFORE DELETE ON validation_reports
+            BEGIN
+                SELECT RAISE(ABORT, 'validation reports are immutable');
+            END""")
 
     @staticmethod
     def _browser_digest(token: str | None) -> str | None:
