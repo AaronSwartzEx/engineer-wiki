@@ -25,6 +25,7 @@ from .graph import GraphError, build_graph
 from .search import SearchError, search_snapshot
 from .run_models import ChatCreateRequest, DeepQueryRunCreateRequest, RunCreateRequest
 from .local_auth import (AuthenticationError, LocalAuthStore, LoginRateLimited, LoginRequest)
+from .authorization import (AuthorizationDenied, AuthorizationStore, Principal, RawGrantRequest, RoleAssignmentRequest, SpecialPermissionRequest)
 from .run_store import (
     IdempotencyConflict,
     RunNotFound,
@@ -44,7 +45,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
     allow_credentials=False,
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
     allow_headers=["Content-Type", "X-CSRF-Token"],
 )
 
@@ -426,6 +427,28 @@ def _auth_user(request: Request) -> dict | None:
     return _auth_store().get_session(request.cookies.get(cookie_name))
 
 
+def _authenticated_principal(request: Request) -> Principal:
+    cookie_name, _ = _auth_cookie_names(request)
+    try:
+        principal = _auth_store().resolve_principal(request.cookies.get(cookie_name))
+    except (RunStoreError, OSError, sqlite3.Error) as error:
+        raise _run_store_http_error(error) from error
+    if principal is None:
+        raise HTTPException(status_code=401, detail={"code": "AUTHENTICATION_REQUIRED", "message": "请先登录"})
+    return principal
+
+
+def _authorization_store() -> AuthorizationStore:
+    return AuthorizationStore(_load_run_store(Settings.from_project()))
+
+
+def _authorization_error(error: AuthorizationDenied) -> HTTPException:
+    return HTTPException(
+        status_code=403,
+        detail={"code": "PERMISSION_DENIED", "permission": error.permission},
+    )
+
+
 def _check_auth_origin(request: Request) -> None:
     if not request.headers.get("origin"):
         raise HTTPException(status_code=403, detail={"code": "ORIGIN_REQUIRED", "message": "账号操作必须提供 Origin"})
@@ -517,6 +540,134 @@ def auth_logout(request: Request) -> Response:
     response.delete_cookie(cookie_name, path="/", secure=cookie_name == _AUTH_COOKIE, httponly=True, samesite="lax")
     response.delete_cookie(csrf_cookie_name, path="/", secure=cookie_name == _AUTH_COOKIE, samesite="strict")
     return response
+
+
+@app.get("/api/v1/auth/principal")
+def get_authenticated_principal(
+    request: Request,
+    knowledge_base_id: str | None = Query(default=None, pattern=r"^[a-z0-9][a-z0-9-]{0,62}$"),
+) -> dict:
+    principal = _authenticated_principal(request)
+    roles = []
+    if knowledge_base_id:
+        _load_reader_knowledge_base(knowledge_base_id)
+        roles = _authorization_store().roles_for(principal, knowledge_base_id)
+    return {"principal": principal.public_dict(), "knowledge_base_id": knowledge_base_id,
+            "roles": roles}
+
+
+@app.put("/api/v1/admin/knowledge-bases/{knowledge_base_id}/principals/{user_id}/roles")
+def assign_knowledge_base_role(
+    knowledge_base_id: str, user_id: str, payload: RoleAssignmentRequest, request: Request,
+    actor: Principal = Depends(_authenticated_principal),
+) -> dict:
+    _, kb = _load_reader_knowledge_base(knowledge_base_id)
+    _, csrf_cookie_name = _auth_cookie_names(request)
+    _check_auth_csrf(request, csrf_cookie_name)
+    if not re.fullmatch(r"user_[0-9a-f]{32}", user_id):
+        raise HTTPException(status_code=404, detail={"code": "USER_NOT_FOUND"})
+    try:
+        _authorization_store().grant_role(actor, user_id, knowledge_base_id, payload.role, payload.reason)
+    except AuthorizationDenied as error:
+        raise _authorization_error(error) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail={"code": "INVALID_AUTHORIZATION", "message": str(error)}) from error
+    return {"assigned": True, "user_id": user_id, "knowledge_base_id": kb.knowledge_base_id, "role": payload.role}
+
+
+@app.delete("/api/v1/admin/knowledge-bases/{knowledge_base_id}/principals/{user_id}/roles/{role}")
+def revoke_knowledge_base_role(
+    knowledge_base_id: str, user_id: str, role: str, request: Request,
+    actor: Principal = Depends(_authenticated_principal),
+) -> dict:
+    _load_reader_knowledge_base(knowledge_base_id)
+    _, csrf_cookie_name = _auth_cookie_names(request)
+    _check_auth_csrf(request, csrf_cookie_name)
+    if not re.fullmatch(r"user_[0-9a-f]{32}", user_id):
+        raise HTTPException(status_code=404, detail={"code": "USER_NOT_FOUND"})
+    try:
+        revoked = _authorization_store().revoke_role(actor, user_id, knowledge_base_id, role)
+    except AuthorizationDenied as error:
+        raise _authorization_error(error) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail={"code": "INVALID_AUTHORIZATION", "message": str(error)}) from error
+    return {"revoked": revoked, "user_id": user_id, "knowledge_base_id": knowledge_base_id, "role": role}
+
+
+@app.put("/api/v1/admin/knowledge-bases/{knowledge_base_id}/principals/{user_id}/raw-sources/{raw_source_id}")
+def grant_raw_source_read(
+    knowledge_base_id: str, user_id: str, raw_source_id: str, payload: RawGrantRequest,
+    request: Request, actor: Principal = Depends(_authenticated_principal),
+) -> dict:
+    _, kb = _load_reader_knowledge_base(knowledge_base_id)
+    if raw_source_id not in {source.id for source in kb.raw_sources}:
+        raise HTTPException(status_code=404, detail={"code": "RAW_SOURCE_NOT_ALLOWLISTED"})
+    _, csrf_cookie_name = _auth_cookie_names(request)
+    _check_auth_csrf(request, csrf_cookie_name)
+    if not re.fullmatch(r"user_[0-9a-f]{32}", user_id):
+        raise HTTPException(status_code=404, detail={"code": "USER_NOT_FOUND"})
+    try:
+        _authorization_store().grant_raw_read(
+            actor, user_id, knowledge_base_id, raw_source_id, payload.reason
+        )
+    except AuthorizationDenied as error:
+        raise _authorization_error(error) from error
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail={"code": "USER_NOT_FOUND"}) from error
+    return {"granted": True, "user_id": user_id, "knowledge_base_id": knowledge_base_id,
+            "raw_source_id": raw_source_id, "permission": "raw.read"}
+
+
+@app.delete("/api/v1/admin/knowledge-bases/{knowledge_base_id}/principals/{user_id}/raw-sources/{raw_source_id}")
+def revoke_raw_source_read(
+    knowledge_base_id: str, user_id: str, raw_source_id: str, request: Request,
+    actor: Principal = Depends(_authenticated_principal),
+) -> dict:
+    _, kb = _load_reader_knowledge_base(knowledge_base_id)
+    if raw_source_id not in {source.id for source in kb.raw_sources}:
+        raise HTTPException(status_code=404, detail={"code": "RAW_SOURCE_NOT_ALLOWLISTED"})
+    _, csrf_cookie_name = _auth_cookie_names(request)
+    _check_auth_csrf(request, csrf_cookie_name)
+    if not re.fullmatch(r"user_[0-9a-f]{32}", user_id):
+        raise HTTPException(status_code=404, detail={"code": "USER_NOT_FOUND"})
+    try:
+        revoked = _authorization_store().revoke_raw_read(actor, user_id, knowledge_base_id, raw_source_id)
+    except AuthorizationDenied as error:
+        raise _authorization_error(error) from error
+    return {"revoked": revoked, "user_id": user_id, "knowledge_base_id": knowledge_base_id,
+            "raw_source_id": raw_source_id, "permission": "raw.read"}
+
+
+@app.put("/api/v1/admin/knowledge-bases/{knowledge_base_id}/principals/{user_id}/permissions")
+def grant_special_knowledge_base_permission(
+    knowledge_base_id: str, user_id: str, payload: SpecialPermissionRequest,
+    request: Request, actor: Principal = Depends(_authenticated_principal),
+) -> dict:
+    _load_reader_knowledge_base(knowledge_base_id)
+    _, csrf_cookie_name = _auth_cookie_names(request)
+    _check_auth_csrf(request, csrf_cookie_name)
+    if not re.fullmatch(r"user_[0-9a-f]{32}", user_id):
+        raise HTTPException(status_code=404, detail={"code": "USER_NOT_FOUND"})
+    try:
+        _authorization_store().grant_special_permission(
+            actor, user_id, knowledge_base_id, payload.permission, payload.reason
+        )
+    except AuthorizationDenied as error:
+        raise _authorization_error(error) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail={"code": "INVALID_AUTHORIZATION", "message": str(error)}) from error
+    return {"granted": True, "user_id": user_id, "knowledge_base_id": knowledge_base_id,
+            "permission": payload.permission}
+
+
+@app.get("/api/v1/admin/audit-events")
+def get_authorization_audit_events(
+    limit: int = Query(default=100, ge=1, le=500),
+    actor: Principal = Depends(_authenticated_principal),
+) -> dict:
+    if not actor.is_system_admin:
+        raise HTTPException(status_code=403, detail={"code": "PERMISSION_DENIED", "permission": "system.admin"})
+    return {"events": _authorization_store().list_audit_events(limit)}
 
 
 @app.middleware("http")
