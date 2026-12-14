@@ -139,7 +139,7 @@ class RunStore:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 version = int(connection.execute("PRAGMA user_version").fetchone()[0])
-                if version not in {0, 3, 4, 5, 6, 7}:
+                if version not in {0, 3, 4, 5, 6, 7, 8}:
                     raise RunStoreError(f"Run Store schema {version} 不支持直接升级；请先备份并使用 v3 版本升级")
                 if version not in {4, 5, 6, 7}:
                     table = "runs_v4" if version == 3 else "runs"
@@ -215,11 +215,15 @@ class RunStore:
                 if version < 7:
                     self._upgrade_production_jobs(connection)
                     connection.execute("PRAGMA user_version=7")
+                if version < 8:
+                    self._upgrade_local_authentication(connection)
+                    connection.execute("PRAGMA user_version=8")
                 required = {
                     "runs", "run_events", "query_workers", "deepquery_workers",
                     "chat_sessions", "chat_turns", "browser_identities",
                     "production_jobs", "job_attempts", "job_events",
                     "freeze_intents", "candidates", "validation_reports",
+                    "users", "auth_sessions", "auth_login_attempts",
                 }
                 tables = {row["name"] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 if not required.issubset(tables):
@@ -285,6 +289,43 @@ class RunStore:
         connection.execute("DELETE FROM deepquery_workers")
         if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
             raise RunStoreError("匿名身份迁移外键校验失败")
+
+    @staticmethod
+    def _upgrade_local_authentication(connection: sqlite3.Connection) -> None:
+        """Add local account credentials and revocable browser sessions."""
+        connection.execute("""CREATE TABLE users (
+            user_id TEXT PRIMARY KEY,
+            username TEXT NOT NULL,
+            username_key TEXT NOT NULL UNIQUE,
+            display_name TEXT NOT NULL,
+            password_hash TEXT NOT NULL,
+            is_admin INTEGER NOT NULL DEFAULT 0 CHECK (is_admin IN (0,1)),
+            enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0,1)),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            last_login_at TEXT
+        )""")
+        connection.execute("""CREATE TABLE auth_sessions (
+            session_id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+            token_hash TEXT NOT NULL UNIQUE,
+            created_at TEXT NOT NULL,
+            last_seen_at TEXT NOT NULL,
+            idle_expires_at TEXT NOT NULL,
+            absolute_expires_at TEXT NOT NULL,
+            revoked_at TEXT
+        )""")
+        connection.execute("""CREATE INDEX idx_auth_sessions_user
+            ON auth_sessions(user_id,revoked_at,absolute_expires_at)""")
+        connection.execute("""CREATE TABLE auth_login_attempts (
+            username_key TEXT NOT NULL,
+            client_key TEXT NOT NULL,
+            failure_count INTEGER NOT NULL CHECK (failure_count >= 0),
+            window_started_at TEXT NOT NULL,
+            blocked_until TEXT,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY(username_key,client_key)
+        )""")
 
     @staticmethod
     def _upgrade_production_jobs(connection: sqlite3.Connection) -> None:
