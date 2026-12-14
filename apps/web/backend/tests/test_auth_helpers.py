@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-import uuid
 from pathlib import Path
 
 import yaml
-from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
 
 from engineer_wiki_web.authorization import AuthorizationStore, Principal
@@ -45,21 +43,7 @@ def authenticated_client(
     elif username == admin_user["username"]:
         user = admin_user
     else:
-        user_id = "user_" + uuid.uuid4().hex
-        now = "2026-12-14T00:00:00.000Z"
-        with store._transaction() as connection:
-            connection.execute(
-                """INSERT INTO users
-                   (user_id,username,username_key,display_name,password_hash,is_admin,enabled,
-                    created_at,updated_at)
-                   VALUES (?,?,?,?,?,0,1,?,?)""",
-                (user_id, username, username.casefold(), username,
-                 PasswordHasher().hash(password), now, now),
-            )
-        user = {
-            "user_id": user_id, "username": username,
-            "display_name": username, "is_admin": False,
-        }
+        user = auth.create_user(username, password, display_name=username)
 
     config_path = workspace / "config.yaml"
     config = {}
