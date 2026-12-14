@@ -523,10 +523,21 @@ def _require_run_access(principal: Principal, store: RunStore, run: dict) -> Non
     if run["operation"] != "deepquery":
         return
     config = store.get_run_config_snapshot(run["run_id"], owner_id=principal.principal_id)
+    raw_sources = config.get("raw_sources")
+    if not isinstance(raw_sources, list):
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "RAW_ACCESS_DENIED", "permission": "raw.read"},
+        )
     source_ids = {
-        item.get("id") for item in config.get("raw_sources", [])
+        item.get("id") for item in raw_sources
         if isinstance(item, dict) and isinstance(item.get("id"), str)
     }
+    if len(source_ids) != len(raw_sources):
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "RAW_ACCESS_DENIED", "permission": "raw.read"},
+        )
     _require_raw_source_grants(principal, current_kb, source_ids)
 
 
