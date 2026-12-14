@@ -10,7 +10,7 @@
 
 - Browser access to the Knowledge Base catalog and all Reader, Search, Graph, page, asset, Chat, Query Run, and DeepQuery Run APIs requires a valid local account session.
 - A Knowledge Base is listed only when the authenticated Principal currently has `kb.read`. Direct requests are checked again at the API boundary; hiding a Knowledge Base in the UI is not an authorization control.
-- Query and Chat ownership is bound to the server-derived `principal_id`, not the legacy browser identity cookie. Knowing another user's Chat / Run / Evidence ID does not grant access.
+- Query and Chat ownership is bound to the server-derived `principal_id`, not the legacy browser identity cookie. The existing owner foreign-key registry stores Principal IDs with a null browser-token hash; cookie lookup can never resolve them. Knowing another user's Chat / Run / Evidence ID does not grant access.
 - Mutating authenticated API calls require the session CSRF token and same-origin validation.
 - `kb.read` does not imply `raw.read`. DeepQuery readiness and creation require grants for every Raw Source configured for that Knowledge Base. Evidence previews check the cited Source grant; DeepQuery Run and session results check the complete Source set bound to each Run.
 - Query and DeepQuery Workers resolve the persisted Run owner back to an enabled local Principal. They recheck current KB / Raw grants and the current configuration during execution checkpoints. A revoked grant or changed Raw allow-list stops the Worker. Legacy browser-owned queued Runs do not acquire a Principal implicitly and fail closed.
