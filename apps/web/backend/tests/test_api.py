@@ -650,6 +650,13 @@ def test_deepquery_evidence_preview_returns_only_verified_stored_excerpt(tmp_pat
             assert run_id == run["run_id"]
             return {**run, "knowledge_base_id": "demo"}
 
+        def get_run_config_snapshot(self, run_id, *, owner_id):
+            assert owner_id == client._test_principal.principal_id
+            _, kb = main_module._load_reader_knowledge_base("demo")
+            return {"raw_sources": [
+                source.model_dump(mode="json") for source in kb.raw_sources
+            ]}
+
     monkeypatch.setattr(main_module, "_load_run_store", lambda settings: Store())
     monkeypatch.setattr(main_module, "_auth_store", lambda: LocalAuthStore(client._test_store))
     monkeypatch.setattr(main_module, "_authorization_store", lambda: client._test_authorization)
@@ -756,6 +763,13 @@ def test_deepquery_evidence_preview_returns_document_locator_metadata(tmp_path, 
             assert owner_id == client._test_principal.principal_id
             assert run_id == run["run_id"]
             return {**run, "knowledge_base_id": "demo"}
+
+        def get_run_config_snapshot(self, run_id, *, owner_id):
+            assert owner_id == client._test_principal.principal_id
+            _, kb = main_module._load_reader_knowledge_base("demo")
+            return {"raw_sources": [
+                source.model_dump(mode="json") for source in kb.raw_sources
+            ]}
 
     monkeypatch.setattr(main_module, "_load_run_store", lambda settings: Store())
     monkeypatch.setattr(main_module, "_auth_store", lambda: LocalAuthStore(client._test_store))
