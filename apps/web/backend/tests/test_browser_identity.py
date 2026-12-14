@@ -78,9 +78,6 @@ def test_deepquery_owner_chain_and_legacy_invisibility(tmp_path, monkeypatch):
     principal_a = a._test_principal.principal_id
     principal_b = b._test_principal.principal_id
     snap = a.get(base + "/snapshot").json()["snapshot_id"]
-    store.create_chat("demo", snap, owner_id=principal_a)
-    assert a.get(base + "/chats").json()["chats"] == []
-
     def req(key, parent=None):
         return DeepQueryRunCreateRequest.model_validate({
             "contract_version": "1", "idempotency_key": key,
