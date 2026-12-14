@@ -715,3 +715,27 @@ Rollback 创建新的 Release Event，action=rollback，记录 from / to、操�
 - Agent Runtime 必须能限制生产 Worker 的写入范围；无法约束的 Runtime 不允许直接参与正式生产任务。
 - AI Review 模型、Prompt 和 Skill Fingerprint 作为报告 provenance 保存；不把模型判断当作结构校验或来源核验。
 - Snapshot Hash v1 复用现有 Wiki Lint 算法；若未来要改变清单范围或规范化规则，必须升级 snapshot_scheme，不能悄悄改变已有 ID 的含义。
+
+
+## 10. Authorization Runtime v1 implementation status
+
+The runtime implementation is introduced incrementally:
+
+- SQLite schema v9 persists `principal_kb_roles`, `raw_source_grants`, `principal_permissions`, and `audit_events`.
+- A Principal is derived only from a valid local account Session. Its stable ID is derived from the immutable local user ID; clients cannot submit a Principal or role claim.
+- KB roles are scoped by `(principal_id, knowledge_base_id, role)`. Role permissions are additive and default-deny.
+- `raw.read` is a separate grant scoped by Principal + Knowledge Base + configured Raw Source ID. Neither the system bootstrap administrator nor the KB `admin` role implies `raw.read`.
+- `kb.dependency.reduce` and `kb.declassify` require explicit special-permission grants and a non-empty audit reason.
+- Role / Raw Grant mutations are restricted to a system administrator or a Principal with KB `admin` management capability. Raw grants are accepted only for a Source present in that KB's instance allow-list.
+- Authorization mutations write an audit event in the same SQLite transaction. Revocation takes effect on the next permission check.
+
+Runtime endpoints in this slice:
+
+- `GET /api/v1/auth/principal?knowledge_base_id=...`
+- `PUT /api/v1/admin/knowledge-bases/{kb}/principals/{user}/roles`
+- `DELETE /api/v1/admin/knowledge-bases/{kb}/principals/{user}/roles/{role}`
+- `PUT|DELETE /api/v1/admin/knowledge-bases/{kb}/principals/{user}/raw-sources/{source}`
+- `PUT|DELETE /api/v1/admin/knowledge-bases/{kb}/principals/{user}/permissions[/{permission}]`
+- `GET /api/v1/admin/audit-events` (system administrator only)
+
+This slice establishes identity and grant storage/management. It does **not** claim that Reader, Search, Graph, Run, DeepQuery Worker materialization, Candidate, Diff, Review, Approval, Publish or Rollback are already guarded by these permissions. Those call sites must be wired and tested before Issue #6 can close.
