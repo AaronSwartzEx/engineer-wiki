@@ -176,6 +176,25 @@ def _worker(tmp_path, store, settings, host):
     )
 
 
+def test_deepquery_worker_stops_when_kb_read_is_revoked(tmp_path):
+    kb, store, settings = _setup(tmp_path)
+    run = _enqueue(store, kb, tmp_path)
+    acl = AuthorizationStore(store)
+    principal = acl.resolve_active_principal(store.test_principal_id)
+    assert principal is not None
+    assert acl.revoke_role(
+        principal, principal.user_id, kb.knowledge_base_id, "reader",
+        "KB read revoked before DeepQuery Worker starts",
+    )
+    host = Host()
+
+    result = _worker(tmp_path, store, settings, host).run_once()
+
+    assert result["run_id"] == run["run_id"]
+    assert result["execution_status"] == "failed"
+    assert host.calls == 0
+
+
 def test_deepquery_worker_stops_when_raw_grant_is_revoked(tmp_path):
     kb, store, settings = _setup(tmp_path)
     run = _enqueue(store, kb, tmp_path)
