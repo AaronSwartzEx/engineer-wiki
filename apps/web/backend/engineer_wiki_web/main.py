@@ -41,6 +41,11 @@ app = FastAPI(
     description="只读工程知识浏览与问答 API",
 )
 
+
+def _principal_dependency(request: Request) -> Principal:
+    """Late-bound dependency so routes declared before auth helpers can use it."""
+    return _authenticated_principal(request)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
@@ -80,8 +85,15 @@ def _load_catalog():
 
 
 @app.get("/api/v1/knowledge-bases")
-def list_knowledge_bases() -> dict:
+def list_knowledge_bases(principal: Principal = Depends(_principal_dependency)) -> dict:
     settings, result, entries = _load_catalog()
+    acl = _authorization_store()
+    visible_entries = [
+        entry for entry in entries
+        if acl.has_kb_permission(
+            principal, entry["knowledge_base"]["knowledge_base_id"], "kb.read"
+        )
+    ]
     return {
         "config_status": result.status,
         "config_file": settings.config_display_path,
@@ -91,13 +103,16 @@ def list_knowledge_bases() -> dict:
                 **entry["knowledge_base"],
                 "validation": entry["validation"],
             }
-            for entry in entries
+            for entry in visible_entries
         ],
     }
 
 
 @app.get("/api/v1/knowledge-bases/{knowledge_base_id}")
-def get_knowledge_base(knowledge_base_id: str) -> dict:
+def get_knowledge_base(
+    knowledge_base_id: str,
+    principal: Principal = Depends(_principal_dependency),
+) -> dict:
     settings, result, entries = _load_catalog()
     if result.config is None:
         raise HTTPException(
@@ -107,6 +122,7 @@ def get_knowledge_base(knowledge_base_id: str) -> dict:
 
     for entry in entries:
         if entry["knowledge_base"]["knowledge_base_id"] == knowledge_base_id:
+            _require_kb_permission(principal, knowledge_base_id)
             return {
                 "config_file": settings.config_display_path,
                 **entry,
@@ -115,9 +131,14 @@ def get_knowledge_base(knowledge_base_id: str) -> dict:
 
 
 @app.get("/api/v1/knowledge-bases/{knowledge_base_id}/deepquery-status")
-def get_deepquery_status(knowledge_base_id: str) -> dict:
-    """Report DeepQuery Skill and explicitly authorized Raw Source readiness."""
+def get_deepquery_status(
+    knowledge_base_id: str,
+    principal: Principal = Depends(_principal_dependency),
+) -> dict:
+    """Report readiness only to readers authorized for every configured Raw Source."""
     settings, knowledge_base = _load_reader_knowledge_base(knowledge_base_id)
+    _require_kb_permission(principal, knowledge_base_id)
+    _require_raw_source_grants(principal, knowledge_base)
     return deepquery_status(knowledge_base, settings.workspace_root)
 
 
@@ -152,8 +173,12 @@ def _reader_error(error: ReaderError) -> HTTPException:
 
 
 @app.get("/api/v1/knowledge-bases/{knowledge_base_id}/snapshot")
-def get_snapshot(knowledge_base_id: str) -> dict:
+def get_snapshot(
+    knowledge_base_id: str,
+    principal: Principal = Depends(_principal_dependency),
+) -> dict:
     settings, knowledge_base = _load_reader_knowledge_base(knowledge_base_id)
+    _require_kb_permission(principal, knowledge_base_id)
     try:
         return read_snapshot(knowledge_base, settings.workspace_root)
     except ReaderError as error:
@@ -178,8 +203,10 @@ def search_pages(
     limit: int = 20,
     offset: int = 0,
     snapshot_id: str | None = None,
+    principal: Principal = Depends(_principal_dependency),
 ) -> dict:
     settings, knowledge_base = _load_reader_knowledge_base(knowledge_base_id)
+    _require_kb_permission(principal, knowledge_base_id)
     try:
         if snapshot_id is not None and (
             not snapshot_id.strip()
@@ -227,8 +254,10 @@ def graph_pages(
     depth: int = Query(1, ge=1, le=2),
     limit: int = Query(100, ge=1, le=200),
     snapshot_id: str | None = Query(None, max_length=128),
+    principal: Principal = Depends(_principal_dependency),
 ) -> dict:
     settings, knowledge_base = _load_reader_knowledge_base(knowledge_base_id)
+    _require_kb_permission(principal, knowledge_base_id)
     try:
         if snapshot_id is not None and (
             not snapshot_id.strip()
@@ -257,8 +286,13 @@ def graph_pages(
 
 
 @app.get("/api/v1/knowledge-bases/{knowledge_base_id}/pages/{page_id}")
-def get_page(knowledge_base_id: str, page_id: str) -> dict:
+def get_page(
+    knowledge_base_id: str,
+    page_id: str,
+    principal: Principal = Depends(_principal_dependency),
+) -> dict:
     settings, knowledge_base = _load_reader_knowledge_base(knowledge_base_id)
+    _require_kb_permission(principal, knowledge_base_id)
     try:
         return read_page(knowledge_base, settings.workspace_root, page_id)
     except ReaderError as error:
@@ -272,8 +306,10 @@ def get_asset(
     path: str = Query(..., min_length=1, max_length=1024),
     snapshot_id: str = Query(..., max_length=128),
     root_relative: bool = False,
+    principal: Principal = Depends(_principal_dependency),
 ) -> Response:
     settings, knowledge_base = _load_reader_knowledge_base(knowledge_base_id)
+    _require_kb_permission(principal, knowledge_base_id)
     try:
         content, media_type = read_asset(
             knowledge_base,
@@ -428,7 +464,9 @@ def _auth_user(request: Request) -> dict | None:
 
 
 def _authenticated_principal(request: Request) -> Principal:
-    cookie_name, _ = _auth_cookie_names(request)
+    cookie_name, csrf_cookie_name = _auth_cookie_names(request)
+    if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        _check_auth_csrf(request, csrf_cookie_name)
     try:
         principal = _auth_store().resolve_principal(request.cookies.get(cookie_name))
     except (RunStoreError, OSError, sqlite3.Error) as error:
@@ -447,6 +485,49 @@ def _authorization_error(error: AuthorizationDenied) -> HTTPException:
         status_code=403,
         detail={"code": "PERMISSION_DENIED", "permission": error.permission},
     )
+
+
+def _require_kb_permission(
+    principal: Principal, knowledge_base_id: str, permission: str = "kb.read"
+) -> None:
+    try:
+        _authorization_store().require_kb_permission(principal, knowledge_base_id, permission)
+    except AuthorizationDenied as error:
+        raise _authorization_error(error) from error
+
+
+def _require_raw_source_grants(
+    principal: Principal,
+    knowledge_base,
+    source_ids: set[str] | list[str] | tuple[str, ...] | None = None,
+) -> None:
+    configured = {source.id for source in knowledge_base.raw_sources}
+    required = configured if source_ids is None else set(source_ids)
+    if not required.issubset(configured):
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "RAW_ACCESS_DENIED", "permission": "raw.read"},
+        )
+    acl = _authorization_store()
+    for source_id in sorted(required):
+        try:
+            acl.require_raw_read(principal, knowledge_base.knowledge_base_id, source_id)
+        except AuthorizationDenied as error:
+            raise _authorization_error(error) from error
+
+
+def _require_run_access(principal: Principal, store: RunStore, run: dict) -> None:
+    knowledge_base_id = run["knowledge_base_id"]
+    _require_kb_permission(principal, knowledge_base_id)
+    if run["operation"] != "deepquery":
+        return
+    config = store.get_run_config_snapshot(run["run_id"], owner_id=principal.principal_id)
+    source_ids = {
+        item.get("id") for item in config.get("raw_sources", [])
+        if isinstance(item, dict) and isinstance(item.get("id"), str)
+    }
+    _, current_kb = _load_reader_knowledge_base(knowledge_base_id)
+    _require_raw_source_grants(principal, current_kb, source_ids)
 
 
 def _check_auth_origin(request: Request) -> None:
@@ -711,8 +792,12 @@ async def prevent_private_response_caching(request: Request, call_next):
 
 
 @app.get("/api/v1/knowledge-bases/{knowledge_base_id}/chat-status")
-def chat_status(knowledge_base_id: str) -> dict[str, bool]:
+def chat_status(
+    knowledge_base_id: str,
+    principal: Principal = Depends(_principal_dependency),
+) -> dict[str, bool]:
     settings, _ = _load_reader_knowledge_base(knowledge_base_id)
+    _require_kb_permission(principal, knowledge_base_id)
     try:
         return {"runner_available": _load_run_store(settings).query_worker_available()}
     except (RunStoreError, OSError, sqlite3.Error) as error:
@@ -720,44 +805,72 @@ def chat_status(knowledge_base_id: str) -> dict[str, bool]:
 
 
 @app.get("/api/v1/knowledge-bases/{knowledge_base_id}/chats")
-def list_chats(knowledge_base_id: str, owner_id: str = Depends(_browser_owner)) -> dict:
+def list_chats(
+    knowledge_base_id: str,
+    principal: Principal = Depends(_principal_dependency),
+) -> dict:
     settings, _ = _load_reader_knowledge_base(knowledge_base_id)
+    _require_kb_permission(principal, knowledge_base_id)
     try:
-        return {"chats": _load_run_store(settings).list_chats(knowledge_base_id, owner_id=owner_id)}
+        return {"chats": _load_run_store(settings).list_chats(
+            knowledge_base_id, owner_id=principal.principal_id
+        )}
     except (RunStoreError, OSError, sqlite3.Error) as error:
         raise _run_store_http_error(error) from error
 
 
 @app.get("/api/v1/knowledge-bases/{knowledge_base_id}/deepquery-sessions")
-def list_deepquery_sessions(knowledge_base_id: str, owner_id: str = Depends(_browser_owner)) -> dict:
-    settings, _ = _load_reader_knowledge_base(knowledge_base_id)
+def list_deepquery_sessions(
+    knowledge_base_id: str,
+    principal: Principal = Depends(_principal_dependency),
+) -> dict:
+    settings, kb = _load_reader_knowledge_base(knowledge_base_id)
+    _require_kb_permission(principal, knowledge_base_id)
+    _require_raw_source_grants(principal, kb)
     try:
         store = _load_run_store(settings)
         store.interrupt_expired_leases()
-        return {"sessions": store.list_deepquery_sessions(knowledge_base_id, owner_id=owner_id)}
+        return {"sessions": store.list_deepquery_sessions(
+            knowledge_base_id, owner_id=principal.principal_id
+        )}
     except (RunStoreError, OSError, sqlite3.Error) as error:
         raise _run_store_http_error(error) from error
 
 
 @app.get("/api/v1/knowledge-bases/{knowledge_base_id}/deepquery-sessions/{session_id}")
-def get_deepquery_session(knowledge_base_id: str, session_id: str, owner_id: str = Depends(_browser_owner)) -> dict:
-    settings, _ = _load_reader_knowledge_base(knowledge_base_id)
+def get_deepquery_session(
+    knowledge_base_id: str,
+    session_id: str,
+    principal: Principal = Depends(_principal_dependency),
+) -> dict:
+    settings, kb = _load_reader_knowledge_base(knowledge_base_id)
+    _require_kb_permission(principal, knowledge_base_id)
+    _require_raw_source_grants(principal, kb)
     try:
         store = _load_run_store(settings)
         store.interrupt_expired_leases()
-        return store.get_deepquery_session(knowledge_base_id, session_id, owner_id=owner_id)
+        return store.get_deepquery_session(
+            knowledge_base_id, session_id, owner_id=principal.principal_id
+        )
     except (RunStoreError, OSError, sqlite3.Error) as error:
         raise _run_store_http_error(error) from error
 
 
 @app.post("/api/v1/knowledge-bases/{knowledge_base_id}/chats", status_code=201)
-def create_chat(knowledge_base_id: str, request: ChatCreateRequest, owner_id: str = Depends(_browser_owner)) -> dict:
+def create_chat(
+    knowledge_base_id: str,
+    request: ChatCreateRequest,
+    principal: Principal = Depends(_principal_dependency),
+) -> dict:
     settings, kb = _load_reader_knowledge_base(knowledge_base_id)
+    _require_kb_permission(principal, knowledge_base_id)
     try:
         snapshot = load_snapshot_data(kb, settings.workspace_root)
         if snapshot["snapshot_id"] != request.snapshot_id:
             raise RunStateConflict("Wiki 快照已变化，请刷新", "CHAT_SNAPSHOT_CHANGED")
-        return _load_run_store(settings).create_chat(knowledge_base_id, request.snapshot_id, owner_id=owner_id)
+        return _load_run_store(settings).create_chat(
+            knowledge_base_id, request.snapshot_id, owner_id=principal.principal_id
+        )
     except ReaderError as error:
         raise _reader_error(error) from error
     except (RunStoreError, OSError, sqlite3.Error) as error:
@@ -765,19 +878,32 @@ def create_chat(knowledge_base_id: str, request: ChatCreateRequest, owner_id: st
 
 
 @app.get("/api/v1/chats/{chat_id}")
-def get_chat(chat_id: str, after_turn: int = Query(default=0, ge=0, le=100), owner_id: str = Depends(_browser_owner)) -> dict:
+def get_chat(
+    chat_id: str,
+    after_turn: int = Query(default=0, ge=0, le=100),
+    principal: Principal = Depends(_principal_dependency),
+) -> dict:
     store = _load_run_store(Settings.from_project())
     try:
         store.interrupt_expired_leases()
-        return {**store.get_chat(chat_id, after_turn=after_turn, owner_id=owner_id), "runner_available": store.query_worker_available()}
+        chat = store.get_chat(chat_id, after_turn=after_turn, owner_id=principal.principal_id)
+        _require_kb_permission(principal, chat["knowledge_base_id"])
+        return {**chat, "runner_available": store.query_worker_available()}
     except (RunStoreError, OSError, sqlite3.Error) as error:
         raise _run_store_http_error(error) from error
 
 
 @app.post("/api/v1/runs", status_code=202)
-def create_run(request: RunCreateRequest | DeepQueryRunCreateRequest, owner_id: str = Depends(_browser_owner)) -> dict:
+def create_run(
+    request: RunCreateRequest | DeepQueryRunCreateRequest,
+    principal: Principal = Depends(_principal_dependency),
+) -> dict:
     settings, knowledge_base = _load_reader_knowledge_base(request.knowledge_base_id)
+    _require_kb_permission(principal, request.knowledge_base_id)
+    if request.operation == "deepquery":
+        _require_raw_source_grants(principal, knowledge_base)
     store = _load_run_store(settings)
+    owner_id = principal.principal_id
     try:
         store.interrupt_expired_leases()
         existing = store.find_idempotent_run(request, owner_id=owner_id)
@@ -832,12 +958,16 @@ def create_run(request: RunCreateRequest | DeepQueryRunCreateRequest, owner_id: 
 
 
 @app.get("/api/v1/runs/{run_id}")
-def get_run(run_id: str, owner_id: str = Depends(_browser_owner)) -> dict:
+def get_run(
+    run_id: str,
+    principal: Principal = Depends(_principal_dependency),
+) -> dict:
     settings = Settings.from_project()
     store = _load_run_store(settings)
     try:
         store.interrupt_expired_leases()
-        run = store.get_run(run_id, owner_id=owner_id)
+        run = store.get_run(run_id, owner_id=principal.principal_id)
+        _require_run_access(principal, store, run)
         return {
             **run,
             "runner_available": (
@@ -853,16 +983,21 @@ def get_run(run_id: str, owner_id: str = Depends(_browser_owner)) -> dict:
 
 
 @app.get("/api/v1/runs/{run_id}/evidence/{evidence_id}")
-def get_deepquery_evidence_preview(run_id: str, evidence_id: str, owner_id: str = Depends(_browser_owner)) -> dict:
+def get_deepquery_evidence_preview(
+    run_id: str,
+    evidence_id: str,
+    principal: Principal = Depends(_principal_dependency),
+) -> dict:
     """Return only the bounded excerpt retained from this completed Run's verified snapshot."""
     if not re.fullmatch(r"[0-9a-f]{64}", evidence_id):
         raise HTTPException(status_code=404, detail={"code": "EVIDENCE_NOT_FOUND"})
     settings = Settings.from_project()
     store = _load_run_store(settings)
     try:
-        run = store.get_run(run_id, owner_id=owner_id)
+        run = store.get_run(run_id, owner_id=principal.principal_id)
     except (RunStoreError, OSError, sqlite3.Error) as error:
         raise _run_store_http_error(error) from error
+    _require_kb_permission(principal, run["knowledge_base_id"])
     if run["operation"] != "deepquery":
         raise HTTPException(status_code=404, detail={"code": "EVIDENCE_NOT_FOUND"})
     if run["execution_status"] != "completed" or not isinstance(run.get("query_result"), dict):
@@ -876,6 +1011,8 @@ def get_deepquery_evidence_preview(run_id: str, evidence_id: str, owner_id: str 
     )
     if citation is None:
         raise HTTPException(status_code=404, detail={"code": "EVIDENCE_NOT_FOUND"})
+    _, current_kb = _load_reader_knowledge_base(run["knowledge_base_id"])
+    _require_raw_source_grants(principal, current_kb, {citation.get("source_id")})
     preview_lines = citation.get("preview_lines")
     preview_start = citation.get("preview_start")
     if (not isinstance(preview_lines, list) or not preview_lines
@@ -908,17 +1045,19 @@ def get_run_events(
     run_id: str,
     cursor: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=500),
-    owner_id: str = Depends(_browser_owner),
+    principal: Principal = Depends(_principal_dependency),
 ) -> dict:
     settings = Settings.from_project()
     store = _load_run_store(settings)
     try:
         store.interrupt_expired_leases()
+        run = store.get_run(run_id, owner_id=principal.principal_id)
+        _require_run_access(principal, store, run)
         return {
-            **store.list_events(run_id, cursor=cursor, limit=limit, owner_id=owner_id),
+            **store.list_events(run_id, cursor=cursor, limit=limit, owner_id=principal.principal_id),
             "runner_available": (
-                store.query_worker_available() if store.get_run(run_id, owner_id=owner_id)["operation"] == "query"
-                else store.deepquery_worker_available() if store.get_run(run_id, owner_id=owner_id)["operation"] == "deepquery"
+                store.query_worker_available() if run["operation"] == "query"
+                else store.deepquery_worker_available() if run["operation"] == "deepquery"
                 else False
             ),
         }
@@ -927,12 +1066,17 @@ def get_run_events(
 
 
 @app.post("/api/v1/runs/{run_id}/cancel")
-def cancel_run(run_id: str, owner_id: str = Depends(_browser_owner)) -> dict:
+def cancel_run(
+    run_id: str,
+    principal: Principal = Depends(_principal_dependency),
+) -> dict:
     settings = Settings.from_project()
     store = _load_run_store(settings)
     try:
         store.interrupt_expired_leases()
-        run = store.request_cancel(run_id, owner_id=owner_id)
+        current = store.get_run(run_id, owner_id=principal.principal_id)
+        _require_run_access(principal, store, current)
+        run = store.request_cancel(run_id, owner_id=principal.principal_id)
         available = (
             store.query_worker_available() if run["operation"] == "query"
             else store.deepquery_worker_available() if run["operation"] == "deepquery"
