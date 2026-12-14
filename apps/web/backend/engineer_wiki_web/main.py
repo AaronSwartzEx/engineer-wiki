@@ -45,7 +45,7 @@ app.add_middleware(
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
     allow_credentials=False,
     allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type"],
+    allow_headers=["Content-Type", "X-CSRF-Token"],
 )
 
 
@@ -426,8 +426,14 @@ def _auth_user(request: Request) -> dict | None:
     return _auth_store().get_session(request.cookies.get(cookie_name))
 
 
-def _check_auth_csrf(request: Request, csrf_cookie_name: str) -> None:
+def _check_auth_origin(request: Request) -> None:
+    if not request.headers.get("origin"):
+        raise HTTPException(status_code=403, detail={"code": "ORIGIN_REQUIRED", "message": "账号操作必须提供 Origin"})
     _check_origin(request)
+
+
+def _check_auth_csrf(request: Request, csrf_cookie_name: str) -> None:
+    _check_auth_origin(request)
     cookie_token = request.cookies.get(csrf_cookie_name)
     header_token = request.headers.get("x-csrf-token")
     if not cookie_token or not header_token or not secrets.compare_digest(cookie_token, header_token):
@@ -436,7 +442,7 @@ def _check_auth_csrf(request: Request, csrf_cookie_name: str) -> None:
 
 @app.post("/api/v1/auth/login")
 def login(payload: LoginRequest, request: Request) -> Response:
-    _check_origin(request)
+    _check_auth_origin(request)
     cookie_name, csrf_cookie_name = _auth_cookie_names(request)
     try:
         session = _auth_store().authenticate(
