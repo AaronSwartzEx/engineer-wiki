@@ -95,10 +95,9 @@ Authentication answers **who is signed in**. Authorization answers **what that P
 
 ## 6. Data model
 
-Logical tables (exact SQL and migration are implementation work):
+Logical tables (SQLite schema v9 is implemented for the authorization tables):
 
 - `users`: immutable user ID, normalized username, display name, encoded password hash, enabled state, timestamps.
-- `principal_kb_roles`: Principal + Knowledge Base + one of reader / producer / reviewer / publisher / admin.
 - `raw_source_grants`: Principal + Knowledge Base + allow-listed Raw Source + `raw.read`.
 - `principal_permissions`: explicit `kb.dependency.reduce` / `kb.declassify` grants.
 - `audit_events`: actor Principal, action, target, outcome, reason, metadata and timestamp.
