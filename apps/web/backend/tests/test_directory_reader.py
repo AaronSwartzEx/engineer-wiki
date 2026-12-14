@@ -24,6 +24,7 @@ def _write(root: Path, relative: str, text: str):
 
 def _client(tmp_path, monkeypatch):
     import engineer_wiki_web.settings as settings_module
+    from test_auth_helpers import authenticated_client
 
     monkeypatch.setattr(settings_module, "PROJECT_ROOT", tmp_path)
     _write(tmp_path, "config.yaml", yaml.safe_dump({
@@ -31,9 +32,7 @@ def _client(tmp_path, monkeypatch):
         "workspace_root": ".",
         "knowledge_bases": [_kb().model_dump()],
     }))
-    client = TestClient(app, base_url='https://testserver')
-    assert client.get('/api/v1/session').status_code == 200
-    return client
+    return authenticated_client(tmp_path)
 
 
 def test_directory_reader_search_and_page_graph_share_markdown_snapshot(tmp_path, monkeypatch):
