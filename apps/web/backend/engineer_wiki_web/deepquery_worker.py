@@ -578,14 +578,16 @@ class DeepQueryWorker:
         if self.settings.workspace_root.resolve() != self.root:
             raise ValueError("Worker 与配置的授权工作区不一致")
 
-    def verify_authorization(self, kb: KnowledgeBase, principal_id: str | None):
-        config = load_config(self.settings).config
-        if config is None:
-            raise QueryFailure("知识库配置不可用，请检查 YAML 后重试")
-        current = next((item for item in config.knowledge_bases
-                        if item.knowledge_base_id == kb.knowledge_base_id), None)
-        if current is None or current.path != kb.path or current.raw_sources != kb.raw_sources:
-            raise QueryFailure("知识库或 Raw Source 授权配置已变化，请重新提交 DeepQuery")
+    def verify_authorization(self, kb: KnowledgeBase, principal_id: str | None, *, check_config=True):
+        current = kb
+        if check_config:
+            config = load_config(self.settings).config
+            if config is None:
+                raise QueryFailure("知识库配置不可用，请检查 YAML 后重试")
+            current = next((item for item in config.knowledge_bases
+                            if item.knowledge_base_id == kb.knowledge_base_id), None)
+            if current is None or current.path != kb.path or current.raw_sources != kb.raw_sources:
+                raise QueryFailure("知识库或 Raw Source 授权配置已变化，请重新提交 DeepQuery")
         principal = self.authorization.resolve_active_principal(principal_id)
         if principal is None:
             raise QueryFailure("任务发起账号已失效，拒绝执行历史匿名 DeepQuery")
@@ -596,9 +598,10 @@ class DeepQueryWorker:
                 )
             except AuthorizationDenied as error:
                 raise QueryFailure("任务发起账号已失去 Raw Source 读取权限，DeepQuery 已停止") from error
-        readiness = deepquery_status(current, self.root)
-        if not readiness["ready"]:
-            raise QueryFailure(readiness["message"])
+        if check_config:
+            readiness = deepquery_status(current, self.root)
+            if not readiness["ready"]:
+                raise QueryFailure(readiness["message"])
         return current
 
     def close(self):
@@ -624,7 +627,7 @@ class DeepQueryWorker:
 
             def authorized_checkpoint(*, force=False):
                 control.checkpoint(force=force)
-                self.verify_authorization(kb, principal_id)
+                self.verify_authorization(kb, principal_id, check_config=False)
 
             authorized_checkpoint(force=True)
             control.progress("snapshotting", "正在固定本轮 Wiki 与授权 Raw Source 版本。")
