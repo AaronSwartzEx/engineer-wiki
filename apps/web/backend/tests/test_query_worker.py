@@ -101,6 +101,26 @@ class Host:
         return self.answer, "acp-test-session"
 
 
+def test_query_worker_stops_when_kb_read_is_revoked(tmp_path):
+    kb, store = _setup(tmp_path)
+    run = _enqueue(store, kb)
+    acl = AuthorizationStore(store)
+    principal = acl.resolve_active_principal(store.test_principal_id)
+    assert principal is not None
+    assert acl.revoke_role(
+        principal, principal.user_id, kb.knowledge_base_id, "reader",
+        "Revoked before Query Worker starts",
+    )
+    host = Host()
+
+    result = _worker(tmp_path, store, host, "worker").run_once()
+
+    assert result["run_id"] == run["run_id"]
+    assert result["execution_status"] == "failed"
+    assert host.views == []
+    assert "知识库读取权限" in result["failure_message"]
+
+
 def test_directory_query_uses_only_reader_visible_view_and_binds_answer(tmp_path):
     kb, store = _setup(tmp_path)
     snap = load_snapshot_data(kb, tmp_path)
