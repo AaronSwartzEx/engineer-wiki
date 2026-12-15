@@ -379,6 +379,7 @@ def graph_pages(
     depth: int = Query(1, ge=1, le=2),
     limit: int = Query(100, ge=1, le=200),
     snapshot_id: str | None = Query(None, max_length=128),
+    visibility_manifest_id: str | None = Query(None, max_length=128),
     principal: Principal = Depends(_principal_dependency),
 ) -> dict:
     settings, knowledge_base, head = _load_reader_knowledge_base(
@@ -430,8 +431,14 @@ def get_page(
     _require_kb_permission(principal, knowledge_base_id)
     try:
         page = read_page(knowledge_base, settings.workspace_root, page_id)
-        if snapshot_id is not None and snapshot_id != head["current_snapshot_id"]:
-            raise ReaderError("Wiki 快照已变化，请刷新后重新打开页面", "snapshot_changed")
+        if (
+            (snapshot_id is not None and snapshot_id != head["current_snapshot_id"])
+            or (
+                visibility_manifest_id is not None
+                and visibility_manifest_id != head["current_visibility_manifest_id"]
+            )
+        ):
+            raise ReaderError("Wiki 发布版本已变化，请刷新后重新打开页面", "snapshot_changed")
         return {
             **page,
             "visibility_manifest_id": head["current_visibility_manifest_id"],
@@ -447,6 +454,7 @@ def get_asset(
     page_id: str = Query(..., max_length=128),
     path: str = Query(..., min_length=1, max_length=1024),
     snapshot_id: str = Query(..., max_length=128),
+    visibility_manifest_id: str | None = Query(None, max_length=128),
     root_relative: bool = False,
     principal: Principal = Depends(_principal_dependency),
 ) -> Response:
@@ -455,8 +463,14 @@ def get_asset(
     )
     _require_kb_permission(principal, knowledge_base_id)
     try:
-        if snapshot_id != head["current_snapshot_id"]:
-            raise ReaderError("Wiki 快照已变化，请刷新后重新加载图片", "snapshot_changed")
+        if (
+            snapshot_id != head["current_snapshot_id"]
+            or (
+                visibility_manifest_id is not None
+                and visibility_manifest_id != head["current_visibility_manifest_id"]
+            )
+        ):
+            raise ReaderError("Wiki 发布版本已变化，请刷新后重新加载图片", "snapshot_changed")
         content, media_type = read_asset(
             knowledge_base,
             settings.workspace_root,
