@@ -321,7 +321,7 @@ def search_pages(
     limit: int = 20,
     offset: int = 0,
     snapshot_id: str | None = None,
-    visibility_manifest_id: str | None = None,
+    visibility_manifest_id: str | None = Query(None, max_length=128),
     principal: Principal = Depends(_principal_dependency),
 ) -> dict:
     settings, knowledge_base, head = _load_reader_knowledge_base(
