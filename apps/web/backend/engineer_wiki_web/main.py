@@ -943,13 +943,14 @@ def create_production_job(
             expected_base_snapshot_id=head["current_snapshot_id"],
             expected_base_release_sequence=head["release_sequence"],
         )
+        runner_available = jobs.worker_available()
         return {
             **job,
             "created": created,
-            "runner_available": jobs.worker_available(),
+            "runner_available": runner_available,
             "message": (
                 "任务已持久化并固定正式基线、Raw Revision Set 与 Skill 指纹。"
-                if jobs.worker_available()
+                if runner_available
                 else "任务已排队并固定正式基线、Raw Revision Set 与 Skill 指纹；当前没有在线 Production Worker。"
             ),
         }
@@ -1002,7 +1003,7 @@ def get_production_job(
     try:
         job = jobs.get_job(job_id, owner_id=principal.principal_id)
         _require_kb_permission(principal, job["knowledge_base_id"], "kb.produce")
-        return {**job, "runner_available": False}
+        return {**job, "runner_available": jobs.worker_available()}
     except (RunStoreError, OSError, sqlite3.Error) as error:
         raise _run_store_http_error(error) from error
 
