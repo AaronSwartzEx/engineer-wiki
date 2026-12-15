@@ -73,7 +73,7 @@ def test_schema_v7_upgrade_adds_auth_and_authz_tables_and_preserves_jobs(tmp_pat
 
     upgraded = RunStore(database)
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 12
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 13
         tables = {row[0] for row in connection.execute(
             "SELECT name FROM sqlite_master WHERE type='table'"
         )}
