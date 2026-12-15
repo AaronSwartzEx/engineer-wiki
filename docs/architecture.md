@@ -288,7 +288,7 @@ Candidate 的状态与 Job 状态独立：Job delivered 后 Candidate 进入 pen
 
 - Snapshot 对应不可变 Dependency Manifest（逐路径记录 Raw / 非 Raw / unknown）和 Visibility Manifest（目标读者范围、分类完整性、策略版本）；Head、Candidate、Release 都引用确定的 Manifest ID。declassification Approval 独立引用 Visibility Manifest，Release Event 同时绑定 Approval 与 Manifest，避免双向引用形成循环依赖。
 - 默认可见范围是具有 KB 读取权限且拥有整个 Snapshot 依赖的全部 Raw Source 读取权限的用户（source_intersection）。
-- 增量更新按内容血缘继承依赖：同路径文件即使修改也保留 Base 依赖；移动、复制、拆分、合并必须有 lineage 映射并继承来源依赖；最终 Evidence 只能增加依赖。整文件删除且无保留输出引用该血缘时才移除依赖。修改后内容要缩减依赖，必须由具备当前 Raw Grant 和 kb.dependency.reduce 的审核人读取精确历史 Revision 与最终文件后批准；历史 Revision 不可用时不得缩减。
+- 增量更新按内容血缘继承依赖：同路径文件即使修改也保留 Base 依赖；移动、复制、拆分、合并必须有 lineage 映射并继承来源依赖；最终 Evidence 只能增加依赖。设计目标中，整文件删除且无保留输出引用该血缘时才可移除依赖；修改后内容要缩减依赖，必须由具备当前 Raw Grant 和 kb.dependency.reduce 的审核人读取精确历史 Revision 与最终文件后批准。当前 Dependency Reduction Approval 工作流尚未落地，运行时对所有 Base Raw 依赖缩减（包括整文件删除）均 fail closed；历史 Revision 不可用时不得缩减。
 - 首次 Import 必须显式分类无 Evidence 文件；来源不明的文件标记 unknown，整个 Snapshot 进入 quarantined，正常 Reader / Search / Graph / Query 接口均拒绝内容读取；仅原 Import 操作者可在仍具备 kb.import 和源目录读取权限时通过专用分类预览访问。
 - 若要将 Raw 派生内容发布给更广的 KB 读者，审核人必须同时具备全部相关 Raw Source 的当前读取权限和 kb.declassify 权限，并明确批准目标读者范围、逐项说明理由；相关 Evidence 必须全部可核验，不能用 non-critical Waiver 扩大可见范围。
 - 若要从保留文件中移除 Raw 来源依赖，必须走独立 Dependency Reduction Review：审核人同时具备该 Source 的当前 raw.read Grant 和 kb.dependency.reduce 权限，并能读取精确历史 Revision 与最终 Candidate 文件；无法读取历史内容时只能保留依赖。
