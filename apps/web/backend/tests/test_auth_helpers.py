@@ -86,8 +86,13 @@ def authenticated_client(
         try:
             knowledge_base = KnowledgeBase.model_validate(kb_config)
             source_root = workspace / knowledge_base.path
-            if not source_root.is_dir():
-                continue
+            source_root.mkdir(parents=True, exist_ok=True)
+            if not any(
+                item.is_file() and item.suffix.lower() == ".md"
+                for item in source_root.rglob("*")
+                if ".git" not in item.relative_to(source_root).parts
+            ):
+                (source_root / "index.md").write_text("# Test Wiki\\n", encoding="utf-8")
             classifications = {
                 item.relative_to(source_root).as_posix(): []
                 for item in source_root.rglob("*")
