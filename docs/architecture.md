@@ -165,7 +165,7 @@ flowchart TD
 - 当前已有正式版本时，外部目录的显式导入生成 Candidate，不能直接覆盖正式指针。
 - 导入失败不改变旧正式指针；若尚无正式版本，仍保持未初始化状态。
 
-当前代码实现（Phase 2A / #25）使用 `POST /api/v1/admin/knowledge-bases/{knowledge_base_id}/initial-import` 显式导入配置中的 Wiki 路径，不接受客户端任意源路径。服务端在同一 Artifact Store 文件系统内 staging，复用内置 `wiki-inventory-v1` Validator，验证源目录稳定后冻结 Snapshot。Evidence footnote 中的 `source` 自动形成 Raw 依赖；没有 Evidence 的文件必须由管理员显式分类。任何未分类文件或未配置的 Evidence Source 都会使 Head 进入 `quarantined`，普通 Reader / Search / Graph / Query / DeepQuery 均拒绝读取。确定性 Lint PASS 仍不代表 Evidence 内容已核验，Manifest 保留 `evidence_content_status=NOT_CHECKED`。
+当前代码实现（Phase 2A / #25）使用 `POST /api/v1/admin/knowledge-bases/{knowledge_base_id}/initial-import` 显式导入配置中的 Wiki 路径，不接受客户端任意源路径。服务端在同一 Artifact Store 文件系统内 staging，复用内置 `wiki-inventory-v1` Validator，验证源目录稳定后冻结 Snapshot。Evidence footnote 中的 `source` / `revision` 自动形成 Raw 依赖与 Revision Set，并将 adapter / location / ref 的配置摘要固定进 Dependency Manifest；没有 Evidence 的文件必须由管理员显式分类。后续请求若 Raw Source ID 被移除或同 ID 的配置定位发生变化，Reader 会 fail closed。任何未分类文件或未配置的 Evidence Source 都会使 Head 进入 `quarantined`，普通 Reader / Search / Graph / Query / DeepQuery 均拒绝读取。确定性 Lint PASS 仍不代表 Evidence 内容已核验，Manifest 保留 `evidence_content_status=NOT_CHECKED`。
 
 ### 4.3 后续外部编辑
 
