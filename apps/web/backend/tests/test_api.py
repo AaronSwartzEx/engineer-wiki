@@ -105,7 +105,7 @@ def _write_search_config(tmp_path, monkeypatch):
     )
     wiki_root = tmp_path / "knowledge" / "wiki"
     wiki_root.mkdir(parents=True, exist_ok=True)
-    (wiki_root / "index.md").write_text("# Demo Wiki\\n", encoding="utf-8")
+    (wiki_root / "index.md").write_text("# Demo Wiki\n", encoding="utf-8")
 
 
 
@@ -113,7 +113,7 @@ def _write_search_config(tmp_path, monkeypatch):
 def test_reader_uses_the_immutable_published_snapshot_after_source_edits(tmp_path, monkeypatch):
     _write_search_config(tmp_path, monkeypatch)
     source = tmp_path / "knowledge" / "wiki" / "index.md"
-    source.write_text("# Published Version\\n", encoding="utf-8")
+    source.write_text("# Published Version\n", encoding="utf-8")
 
     from test_auth_helpers import authenticated_client
     client = authenticated_client(tmp_path)
@@ -124,7 +124,7 @@ def test_reader_uses_the_immutable_published_snapshot_after_source_edits(tmp_pat
     assert first_body["snapshot_id"].startswith("sha256:")
     assert first_body["pages"][0]["title"] == "Published Version"
 
-    source.write_text("# Unpublished External Edit\\n", encoding="utf-8")
+    source.write_text("# Unpublished External Edit\n", encoding="utf-8")
     second = client.get("/api/v1/knowledge-bases/demo/snapshot")
     assert second.status_code == 200
     assert second.json()["snapshot_id"] == first_body["snapshot_id"]
