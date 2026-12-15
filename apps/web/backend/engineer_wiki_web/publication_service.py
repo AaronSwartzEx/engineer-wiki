@@ -149,6 +149,25 @@ class PublicationService:
             raise AuthorizationDenied(permission)
 
     @staticmethod
+    def _principal_for_id(
+        connection: sqlite3.Connection,
+        principal_id: str,
+    ) -> tuple[Principal, sqlite3.Row]:
+        if not isinstance(principal_id, str) or not principal_id.startswith("principal_"):
+            raise RunStateConflict("Approval 的 Principal ID 无效。", "APPROVAL_STALE")
+        user_id = "user_" + principal_id.removeprefix("principal_")
+        row = connection.execute(
+            "SELECT * FROM users WHERE user_id=?",
+            (user_id,),
+        ).fetchone()
+        if row is None or not row["enabled"]:
+            raise RunStateConflict("Approval 审核人账号已禁用或不存在。", "APPROVAL_STALE")
+        reviewer = Principal.from_user(dict(row))
+        if reviewer.principal_id != principal_id:
+            raise RunStateConflict("Approval Principal 与本地账号绑定不一致。", "APPROVAL_STALE")
+        return reviewer, row
+
+    @staticmethod
     def _has_raw_grant(
         connection: sqlite3.Connection,
         actor: Principal,
@@ -1222,6 +1241,25 @@ class PublicationService:
                         raise RunStateConflict("Candidate 已不处于 approved 状态。", "CANDIDATE_NOT_APPROVED")
                     if approval is None:
                         raise RunStateConflict("Approval 不存在或不属于该 Candidate。", "APPROVAL_STALE")
+                    reviewer, reviewer_user = self._principal_for_id(
+                        connection, approval["principal_id"],
+                    )
+                    self._require_permission(
+                        connection, reviewer, self.knowledge_base_id, "kb.review",
+                        is_system_admin=bool(reviewer_user["is_admin"]),
+                    )
+                    if mode == "source_intersection":
+                        self._require_source_grants(
+                            connection, reviewer, bundle["base_dependency"].get("raw_source_ids", []),
+                        )
+                        self._require_source_grants(
+                            connection, reviewer, bundle["dependency"].get("raw_source_ids", []),
+                        )
+                    else:
+                        self._require_permission(
+                            connection, reviewer, self.knowledge_base_id, "kb.declassify",
+                            is_system_admin=bool(reviewer_user["is_admin"]),
+                        )
                     round_row = connection.execute(
                         """SELECT * FROM review_rounds
                            WHERE candidate_id=? AND round_number=1""",
