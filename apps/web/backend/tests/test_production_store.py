@@ -154,6 +154,8 @@ def test_schema_v6_upgrade_adds_job_tables_without_rewriting_chat_data(tmp_path)
             "auth_sessions", "auth_login_attempts", "users",
             "validation_reports", "candidates", "freeze_intents",
             "job_events", "job_attempts", "production_jobs",
+            "initial_import_requests", "release_events", "knowledge_base_heads",
+            "snapshot_visibility_manifests", "snapshot_dependency_manifests", "snapshots",
         ):
             connection.execute(f"DROP TABLE {table}")
         connection.execute("PRAGMA user_version=6")
