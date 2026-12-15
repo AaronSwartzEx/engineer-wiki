@@ -951,7 +951,7 @@ def create_production_job(
             "message": (
                 "任务已持久化并固定正式基线、Raw Revision Set 与 Skill 指纹。"
                 if runner_available
-                else "任务已排队并固定正式基线、Raw Revision Set 与 Skill 指纹；当前没有在线 Production Worker。"
+                else "任务已排队并固定正式基线、Raw Revision Set 与 Skill 指纹；当前没有在线 Production Worker，不会自动执行。"
             ),
         }
     except HTTPException:

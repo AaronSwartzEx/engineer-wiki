@@ -3,6 +3,7 @@ import sqlite3
 
 import pytest
 
+from engineer_wiki_web.local_auth import LocalAuthStore
 from engineer_wiki_web.production_models import ProductionJobCreateRequest
 from engineer_wiki_web.production_store import ProductionJobStore
 from engineer_wiki_web.run_store import (
@@ -164,7 +165,7 @@ def test_schema_v6_upgrade_adds_job_tables_without_rewriting_chat_data(tmp_path)
 
     assert upgraded.get_chat(chat["chat_id"])["snapshot_id"] == "a" * 64
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 11
         tables = {
             row[0] for row in connection.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'"
@@ -514,12 +515,16 @@ def test_production_worker_heartbeat_registration_and_withdrawal(tmp_path):
 
 
 def test_claimed_job_includes_trusted_owner_context_for_worker(tmp_path):
-    _, jobs = _store(tmp_path)
-    _create(jobs, owner="principal-worker")
+    run_store, jobs = _store(tmp_path)
+    user = LocalAuthStore(run_store).create_initial_admin(
+        "wiki.worker", "correct horse battery staple"
+    )
+    owner_id = "principal_" + user["user_id"].removeprefix("user_")
+    _create(jobs, owner=owner_id)
     claimed = jobs.claim_next_job("production-test")
 
     assert claimed is not None
-    assert claimed["owner_id"] == "principal-worker"
+    assert claimed["owner_id"] == owner_id
     assert claimed["active_attempt"]["worker_id"] == "production-test"
 
 
