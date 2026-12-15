@@ -824,10 +824,14 @@ class ProductionWorker:
             },
             "agent-runtime": {
                 "report_type": "agent_runtime",
-                "status": "UNKNOWN",
-                "agent_load_state": "unknown",
+                "status": "NOT_RUN" if intent["operation"] == "import" else "UNKNOWN",
+                "agent_load_state": "not_loaded" if intent["operation"] == "import" else "unknown",
                 **bindings,
-                "summary": "ACP Agent 已执行任务，但 TRAE 未提供可验证的 Skill 加载事件；不将提示词或 Skill 安装状态等同于已加载。",
+                "summary": (
+                    "本次由平台 Snapshot Service 执行显式 Re-import，未启动 Ingest / Update ACP Agent。"
+                    if intent["operation"] == "import"
+                    else "ACP Agent 已执行任务，但 TRAE 未提供可验证的 Skill 加载事件；不将提示词或 Skill 安装状态等同于已加载。"
+                ),
             },
         }
         reports = []
@@ -875,6 +879,7 @@ class ProductionWorker:
     def run_once(self) -> dict | None:
         self.jobs.announce_worker(self.worker_id)
         self.jobs.interrupt_expired_leases()
+        self.jobs.abort_interrupted_import_preparing()
         self.reconcile_frozen_intents()
         job = self.jobs.claim_next_job(self.worker_id, lease_seconds=300)
         if job is None:

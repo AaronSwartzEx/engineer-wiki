@@ -294,6 +294,22 @@ Dependency Manifest 至少包含：
 
 operation 为 ingest、update 或 import。Import 由平台 Snapshot Service 执行，不启动 Ingest / Update 生产 ACP；导入 Candidate 后仍进入同一必需报告与人工审核链路，AI Review 可由独立 Review Worker 执行。Ingest / Update 由 Production Worker 执行。首次 Import 的 base 可为空；后续 Import 必须同时绑定当前 Snapshot ID 和 Release Sequence。
 
+
+#### 显式 Re-import 已有 Wiki
+
+已完成 Initial Import 的知识库可通过 \`POST /api/v1/knowledge-bases/{knowledge_base_id}/reimport\` 显式导入当前 Wiki 目录中的人工编辑。请求包含：
+
+- \`contract_version\`、\`idempotency_key\`、\`reason\`。
+- \`file_classifications\`：可选的路径到 Raw Source ID 列表映射。空列表表示尝试将文件声明为非 Raw；若该文件继承了 Base Raw 依赖或 Evidence，继承的 Raw 限制优先，空列表不能清除它们。只有最终分类确实为 \`declared_non_raw\` 且 KB 配置了 Raw Source 时，调用者才必须持有 \`kb.declassify\`。未声明的新文件或被修改后无法继承分类的文件保持 unknown，并阻断 Re-import。
+- 声明只能增加 Raw 依赖，不能删除 Base 的 Raw 依赖或 Evidence。Raw 依赖缩减仍必须走独立的 Dependency Reduction Approval。
+
+Re-import 要求 \`kb.import\`，并要求调用者对所有配置的 Raw Source 持有 \`raw.read\`。平台固定当前 Published Head、Wiki 内容摘要和 Raw Revision Set；校验路径、文件清单、依赖、可见性与内容稳定性后，将目录复制到内容寻址 Artifact Store。原 Wiki 目录只读，不会被覆盖；Published Head 不会因 Re-import 改变。
+
+Re-import 创建 \`operation=import\` Job 和 FROZEN Freeze Intent，不进入 Ingest / Update Production Worker 的 Job Claim 队列，也不启动用于改写 Wiki 的 ACP Agent。Worker Reconciler 对冻结快照生成 Lint、Source Verification、AI Review 和 Agent Runtime 报告，再交付为 \`pending_review\` Candidate。只有现有 Review / Approval / Publish 流程可以改变读者可见的 Published Head。相同幂等请求返回原 Job / Candidate；内容相同的 Snapshot 由 Artifact Store 复用。只有 Snapshot ID、Dependency Manifest ID 和 Visibility Manifest ID 均与 Published Head 相同时才返回 no-op；若内容相同但来源归属或可见性 Manifest 发生变化，仍创建 Candidate，审核发布后推进 Release Sequence。
+
+若 Re-import API 在 Candidate Freeze 前异常退出，Worker 会在 Import Freeze Lease 过期后将 Job / Attempt 标记为 interrupted，再把 PREPARING Intent 标记 ABORTED；仍在运行的旧 API 请求因 fencing 校验失败，不能继续交付。原 Head 和原始 Wiki 文件保持不变。FROZEN 之后由 Reconciler 完成同一交付事务，不能重新生成或覆盖 Candidate。
+
+
 ### 5.2 Job 与 Attempt 分离
 
 Job 代表用户的一次逻辑请求；Attempt 代表某个 Worker 的一次实际执行。Job 的输入、Base Snapshot、Base Release Sequence 和 Job Input Revision Set 在创建后不可变；重试只增加 Attempt，不改变输入。

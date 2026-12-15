@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import sqlite3
 import secrets
 import tempfile
+import time
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
@@ -26,10 +29,16 @@ from .reader import (
 from .graph import GraphError, build_graph
 from .search import SearchError, search_snapshot
 from .run_models import ChatCreateRequest, DeepQueryRunCreateRequest, RunCreateRequest
-from .production_models import ProductionJobCreateRequest
+from .production_models import ProductionJobCreateRequest, ReimportRequest
 from .publication_models import PublishRequest, ReviewDecisionRequest, RollbackRequest
 from .publication_service import PublicationService
 from .production_store import ProductionJobStore
+from .production_artifacts import (
+    _read_snapshot_manifest,
+    build_candidate_manifests,
+    find_dependency_reductions,
+    freeze_candidate_snapshot,
+)
 from .production_inputs import job_input_revision_set_id
 from .deepquery_snapshot import RawSnapshotError, build_raw_catalog, cleanup_raw_snapshot
 from .local_auth import (
@@ -593,6 +602,20 @@ def _require_kb_permission(
         raise _authorization_error(error) from error
 
 
+def _require_production_jobs_permission(principal: Principal, knowledge_base_id: str) -> None:
+    acl = _authorization_store()
+    if not (
+        acl.has_kb_permission(principal, knowledge_base_id, "kb.produce")
+        or acl.has_kb_permission(principal, knowledge_base_id, "kb.import")
+    ):
+        raise _authorization_error(AuthorizationDenied("kb.produce"))
+
+
+def _require_production_job_permission(principal: Principal, job: dict) -> None:
+    permission = "kb.import" if job.get("operation") == "import" else "kb.produce"
+    _require_kb_permission(principal, job["knowledge_base_id"], permission)
+
+
 def _require_raw_source_grants(
     principal: Principal,
     knowledge_base,
@@ -847,11 +870,398 @@ def initial_import_knowledge_base(
         raise _run_store_http_error(error) from error
 
 
+@app.post("/api/v1/knowledge-bases/{knowledge_base_id}/reimport", status_code=202)
+def reimport_knowledge_base(
+    knowledge_base_id: str,
+    payload: ReimportRequest,
+    request: Request,
+    principal: Principal = Depends(_principal_dependency),
+) -> dict:
+    """Freeze the current manually edited Wiki as an immutable Candidate; never publish it."""
+    _, csrf_cookie_name = _auth_cookie_names(request)
+    _check_auth_csrf(request, csrf_cookie_name)
+    settings, knowledge_base = _load_configured_knowledge_base(knowledge_base_id)
+    _require_kb_permission(principal, knowledge_base_id, "kb.import")
+    _require_raw_source_grants(principal, knowledge_base)
+    run_store = _load_run_store(settings)
+    snapshot_service = SnapshotService(run_store, settings.workspace_root)
+    jobs = ProductionJobStore(run_store)
+
+    try:
+        head = snapshot_service.get_head(knowledge_base_id)
+        if head is None:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "KB_NOT_IMPORTED", "message": "知识库尚未完成 Initial Import。"},
+            )
+        if head["status"] != "published":
+            raise HTTPException(
+                status_code=423,
+                detail={"code": "KB_QUARANTINED", "message": "知识库处于隔离状态，不能执行 Re-import。"},
+            )
+        drifted = snapshot_service.raw_source_config_drift(head, knowledge_base.raw_sources)
+        if drifted:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "RAW_SOURCE_CONFIG_CHANGED",
+                    "message": "Raw Source 配置与当前正式版本不一致；请先处理来源配置变化。",
+                },
+            )
+
+        source_root = snapshot_service.resolve_import_source(knowledge_base)
+        _, source_inventory, source_snapshot_id, _, _ = snapshot_service._inventory(source_root)
+        if not any(path.lower().endswith(".md") for path in source_inventory):
+            raise SnapshotError("Re-import Source 至少需要一个 Markdown 页面。", "IMPORT_EMPTY_WIKI", 422)
+        configured_source_ids = {item.id for item in knowledge_base.raw_sources}
+        for relative_path, declared_sources in payload.file_classifications.items():
+            if relative_path not in source_inventory:
+                raise SnapshotError(
+                    f"文件分类引用了不存在的 Wiki 路径：{relative_path}",
+                    "CANDIDATE_CLASSIFICATION_INVALID",
+                    422,
+                )
+            invalid_sources = set(declared_sources) - configured_source_ids
+            if invalid_sources:
+                raise SnapshotError(
+                    f"文件分类引用了未配置的 Raw Source：{relative_path}",
+                    "CANDIDATE_CLASSIFICATION_INVALID",
+                    422,
+                )
+        _require_raw_source_grants(principal, knowledge_base)
+
+        catalog = None
+        with tempfile.TemporaryDirectory(prefix="engineer-wiki-reimport-raw-pin-") as temporary:
+            try:
+                catalog = build_raw_catalog(
+                    knowledge_base,
+                    settings.workspace_root,
+                    Path(temporary) / "catalog",
+                )
+                raw_source_ids = sorted(catalog.sources)
+                if raw_source_ids != sorted(configured_source_ids):
+                    raise RawSnapshotError("Raw Catalog 与当前配置的来源集合不一致")
+                revision_set_id = job_input_revision_set_id(
+                    knowledge_base,
+                    catalog.manifest,
+                    settings.workspace_root,
+                )
+
+                base_manifest = _read_snapshot_manifest(
+                    snapshot_service, knowledge_base_id, head["current_snapshot_id"]
+                )
+                candidate_dependency, candidate_visibility, _ = build_candidate_manifests(
+                    snapshot_service,
+                    knowledge_base,
+                    head["dependency_manifest"],
+                    base_manifest,
+                    source_inventory,
+                    source_snapshot_id,
+                    catalog,
+                    file_classifications=payload.file_classifications,
+                )
+                if (
+                    source_snapshot_id == head["current_snapshot_id"]
+                    and candidate_dependency["dependency_manifest_id"]
+                    == head["dependency_manifest"]["dependency_manifest_id"]
+                    and candidate_visibility["visibility_manifest_id"]
+                    == head["visibility_manifest"]["visibility_manifest_id"]
+                ):
+                    return {
+                        "knowledge_base_id": knowledge_base_id,
+                        "status": "no_op",
+                        "no_op": True,
+                        "snapshot_id": source_snapshot_id,
+                        "dependency_manifest_id": candidate_dependency["dependency_manifest_id"],
+                        "visibility_manifest_id": candidate_visibility["visibility_manifest_id"],
+                        "release_sequence": head["release_sequence"],
+                        "message": "Snapshot、Dependency 和 Visibility 均与 Published Head 相同，无需创建新 Release。",
+                    }
+                if candidate_visibility["visibility_mode"] == "quarantined":
+                    unknown_paths = candidate_dependency.get("unknown_paths", [])
+                    raise SnapshotError(
+                        "Re-import Candidate 存在未分类文件，必须先提供安全的文件分类："
+                        + ", ".join(unknown_paths[:10]),
+                        "CANDIDATE_CLASSIFICATION_REQUIRED",
+                        422,
+                    )
+                candidate_classifications = {
+                    item["path"]: item.get("classification")
+                    for item in candidate_dependency.get("path_dependencies", [])
+                }
+                requires_declassification = bool(knowledge_base.raw_sources) and any(
+                    not source_ids and candidate_classifications.get(path) == "declared_non_raw"
+                    for path, source_ids in payload.file_classifications.items()
+                )
+                if requires_declassification:
+                    _require_kb_permission(principal, knowledge_base_id, "kb.declassify")
+                base_raw_ids = set(head["dependency_manifest"].get("raw_source_ids", []))
+                candidate_raw_ids = set(candidate_dependency.get("raw_source_ids", []))
+                path_reductions = find_dependency_reductions(
+                    head["dependency_manifest"], candidate_dependency,
+                )
+                if base_raw_ids - candidate_raw_ids or path_reductions:
+                    raise SnapshotError(
+                        "Re-import 不允许删除或缩小 Base Raw 依赖；请保留原 Evidence，或走独立的 Dependency Reduction Approval。",
+                        "DEPENDENCY_REDUCTION_DENIED",
+                        409,
+                    )
+
+                latest_settings, latest_knowledge_base = _load_configured_knowledge_base(
+                    knowledge_base_id
+                )
+                if (
+                    latest_settings.workspace_root != settings.workspace_root
+                    or latest_knowledge_base.model_dump(mode="json")
+                    != knowledge_base.model_dump(mode="json")
+                ):
+                    raise HTTPException(
+                        status_code=409,
+                        detail={
+                            "code": "RAW_SOURCE_CONFIG_CHANGED",
+                            "message": "Re-import 准备期间 Knowledge Base 或 Raw Source 配置发生变化，请重新提交。",
+                        },
+                    )
+                latest_head = snapshot_service.get_head(knowledge_base_id)
+                if (
+                    latest_head is None
+                    or latest_head["current_snapshot_id"] != head["current_snapshot_id"]
+                    or int(latest_head["release_sequence"]) != int(head["release_sequence"])
+                ):
+                    raise HTTPException(
+                        status_code=409,
+                        detail={"code": "HEAD_CHANGED", "message": "Published Head 已变化，请基于最新版本重新导入。"},
+                    )
+                _require_kb_permission(principal, knowledge_base_id, "kb.import")
+                if requires_declassification:
+                    _require_kb_permission(principal, knowledge_base_id, "kb.declassify")
+                _require_raw_source_grants(principal, knowledge_base)
+
+                classification_digest = hashlib.sha256(
+                    json.dumps(
+                        payload.file_classifications,
+                        ensure_ascii=False,
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    ).encode("utf-8")
+                ).hexdigest()
+                job_request = ProductionJobCreateRequest.model_validate({
+                    "contract_version": "1",
+                    "idempotency_key": payload.idempotency_key,
+                    "knowledge_base_id": knowledge_base_id,
+                    "operation": "import",
+                    "request": {
+                        "goal": (
+                            f"Explicit Re-import snapshot={source_snapshot_id}; "
+                            f"classifications={classification_digest}; reason={payload.reason}"
+                        ),
+                        "selected_paths": [],
+                    },
+                })
+                import_fingerprint = hashlib.sha256(
+                    b"engineer-wiki-platform-snapshot-import-v1"
+                ).hexdigest()
+                job, _ = jobs.create_job(
+                    job_request,
+                    owner_id=principal.principal_id,
+                    raw_source_ids=raw_source_ids,
+                    job_input_revision_set_id=revision_set_id,
+                    skill_fingerprint=import_fingerprint,
+                    expected_base_snapshot_id=head["current_snapshot_id"],
+                    expected_base_release_sequence=head["release_sequence"],
+                )
+                state = jobs.get_import_state(
+                    job["job_id"], owner_id=principal.principal_id
+                )
+                if state["candidate"] is not None:
+                    return {
+                        "knowledge_base_id": knowledge_base_id,
+                        "job": state["job"],
+                        "candidate": state["candidate"],
+                        "created": False,
+                        "runner_available": jobs.worker_available(),
+                        "message": "该幂等请求已交付 Candidate；没有重复创建候选。",
+                    }
+                if state["intent"] is not None:
+                    if state["intent"]["state"] not in {"PREPARING", "FROZEN"}:
+                        raise RunStateConflict(
+                            "上一次 Re-import 已终止；请使用新的幂等键重新提交。",
+                            "IMPORT_JOB_NOT_RETRYABLE",
+                        )
+                    return {
+                        "knowledge_base_id": knowledge_base_id,
+                        "job": state["job"],
+                        "candidate_id": state["intent"]["candidate_id"],
+                        "candidate_snapshot_id": state["intent"]["snapshot_id"],
+                        "intent_state": state["intent"]["state"],
+                        "created": False,
+                        "runner_available": jobs.worker_available(),
+                        "message": "该幂等请求已进入冻结流程；没有重复复制或创建 Candidate。",
+                    }
+                if state["job"]["status"] != "queued":
+                    raise RunStateConflict(
+                        "该 Import Job 已失败、取消或进入不可重试状态；请使用新的幂等键。",
+                        "IMPORT_JOB_NOT_RETRYABLE",
+                    )
+
+                candidate_id = "candidate_" + hashlib.sha256(
+                    f"{job['job_id']}:{source_snapshot_id}".encode("utf-8")
+                ).hexdigest()[:32]
+                begun = jobs.begin_import_freeze(
+                    job["job_id"],
+                    principal,
+                    raw_source_ids=raw_source_ids,
+                    candidate_id=candidate_id,
+                    snapshot_id=source_snapshot_id,
+                    requires_declassification=requires_declassification,
+                )
+                if begun.get("candidate") is not None:
+                    return {
+                        "knowledge_base_id": knowledge_base_id,
+                        "job": jobs.get_import_state(job["job_id"], owner_id=principal.principal_id)["job"],
+                        "candidate": begun["candidate"],
+                        "created": False,
+                        "runner_available": jobs.worker_available(),
+                    }
+                intent = begun["intent"]
+                if not begun["created"]:
+                    return {
+                        "knowledge_base_id": knowledge_base_id,
+                        "job": jobs.get_import_state(job["job_id"], owner_id=principal.principal_id)["job"],
+                        "candidate_id": intent["candidate_id"],
+                        "candidate_snapshot_id": intent["snapshot_id"],
+                        "intent_state": intent["state"],
+                        "created": False,
+                        "runner_available": jobs.worker_available(),
+                        "message": "相同 Re-import 已在处理中；不会并发覆盖或重复冻结。",
+                    }
+
+                last_heartbeat = 0.0
+
+                def import_checkpoint():
+                    nonlocal last_heartbeat
+                    now = time.monotonic()
+                    if now - last_heartbeat >= 5:
+                        jobs.heartbeat_import_freeze(
+                            intent["intent_id"],
+                            principal,
+                            begun["worker_id"],
+                            raw_source_ids=raw_source_ids,
+                            lease_seconds=3600,
+                            requires_declassification=requires_declassification,
+                        )
+                        last_heartbeat = time.monotonic()
+
+                try:
+                    frozen = freeze_candidate_snapshot(
+                        snapshot_service,
+                        run_store,
+                        knowledge_base,
+                        principal.principal_id,
+                        int(head["release_sequence"]),
+                        source_root,
+                        candidate_id,
+                        head["dependency_manifest"],
+                        base_manifest,
+                        catalog,
+                        file_classifications=payload.file_classifications,
+                        base_visibility_manifest=head["visibility_manifest"],
+                        checkpoint=import_checkpoint,
+                    )
+                    if frozen["snapshot_id"] != source_snapshot_id:
+                        raise SnapshotError(
+                            "Wiki Source 在 Re-import 扫描与冻结之间发生变化，拒绝交付 Candidate。",
+                            "CANDIDATE_SOURCE_CHANGED",
+                            409,
+                        )
+                    if (
+                        frozen["dependency_manifest"]["dependency_manifest_id"]
+                        != candidate_dependency["dependency_manifest_id"]
+                        or frozen["visibility_manifest"]["visibility_manifest_id"]
+                        != candidate_visibility["visibility_manifest_id"]
+                    ):
+                        raise SnapshotError(
+                            "Re-import 在冻结期间的依赖或可见性清单发生变化，拒绝交付 Candidate。",
+                            "CANDIDATE_SOURCE_CHANGED",
+                            409,
+                        )
+                    frozen_intent = jobs.mark_import_frozen(
+                        intent["intent_id"],
+                        principal,
+                        raw_source_ids=raw_source_ids,
+                        worker_id=begun["worker_id"],
+                        snapshot_id=frozen["snapshot_id"],
+                        candidate_evidence_revision_set_id=frozen["candidate_evidence_revision_set_id"],
+                        dependency_manifest_id=frozen["dependency_manifest"]["dependency_manifest_id"],
+                        requires_declassification=requires_declassification,
+                        visibility_manifest_id=frozen["visibility_manifest"]["visibility_manifest_id"],
+                    )
+                except Exception as error:
+                    jobs.abort_import_freeze(intent["intent_id"], str(error))
+                    raise
+
+                return {
+                    "knowledge_base_id": knowledge_base_id,
+                    "job": jobs.get_import_state(
+                        job["job_id"], owner_id=principal.principal_id
+                    )["job"],
+                    "candidate_id": frozen_intent["candidate_id"],
+                    "candidate_snapshot_id": frozen["snapshot_id"],
+                    "base_snapshot_id": head["current_snapshot_id"],
+                    "base_release_sequence": head["release_sequence"],
+                    "visibility_mode": frozen["visibility_manifest"]["visibility_mode"],
+                    "classification": frozen["dependency_manifest"]["counts"],
+                    "intent_state": "FROZEN",
+                    "created": bool(begun["created"]),
+                    "runner_available": jobs.worker_available(),
+                    "message": (
+                        "人工 Wiki 已冻结为不可变 Candidate Snapshot，等待 Worker Reconciler 完成 Lint、Evidence 和 AI Review 报告；不会启动 Ingest / Update 生产 Agent，也不会直接发布。"
+                    ),
+                }
+            finally:
+                if catalog is not None:
+                    cleanup_raw_snapshot(catalog.root)
+    except HTTPException:
+        raise
+    except AuthorizationDenied as error:
+        raise _authorization_error(error) from error
+    except SnapshotError as error:
+        raise HTTPException(
+            status_code=error.status_code,
+            detail={"code": error.code, "message": str(error)},
+        ) from error
+    except IdempotencyConflict as error:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "IDEMPOTENCY_CONFLICT", "message": str(error)},
+        ) from error
+    except (RawSnapshotError, ValueError) as error:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "REIMPORT_PREPARATION_FAILED",
+                "message": "无法安全固定 Wiki 或 Raw Source Revision，请检查来源和文件分类后重试。",
+            },
+        ) from error
+    except (RunStateConflict, RunNotFound) as error:
+        raise _run_store_http_error(error) from error
+    except (RunStoreError, OSError, sqlite3.Error) as error:
+        raise _run_store_http_error(error) from error
+
+
 @app.post("/api/v1/production-jobs", status_code=202)
 def create_production_job(
     payload: ProductionJobCreateRequest,
     principal: Principal = Depends(_principal_dependency),
 ) -> dict:
+    if payload.operation == "import":
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "IMPORT_REQUIRES_EXPLICIT_REIMPORT",
+                "message": "Import Job 必须通过知识库 Re-import API 创建，不能走 Agent 生产任务入口。",
+            },
+        )
     settings, knowledge_base = _load_configured_knowledge_base(payload.knowledge_base_id)
     _require_kb_permission(principal, payload.knowledge_base_id, "kb.produce")
     if not knowledge_base.raw_sources:
@@ -984,7 +1394,7 @@ def list_production_jobs(
     principal: Principal = Depends(_principal_dependency),
 ) -> dict:
     settings, _ = _load_configured_knowledge_base(knowledge_base_id)
-    _require_kb_permission(principal, knowledge_base_id, "kb.produce")
+    _require_production_jobs_permission(principal, knowledge_base_id)
     jobs = ProductionJobStore(_load_run_store(settings))
     try:
         return {
@@ -1004,7 +1414,7 @@ def get_production_job(
     jobs = ProductionJobStore(_load_run_store(settings))
     try:
         job = jobs.get_job(job_id, owner_id=principal.principal_id)
-        _require_kb_permission(principal, job["knowledge_base_id"], "kb.produce")
+        _require_production_job_permission(principal, job)
         return {**job, "runner_available": jobs.worker_available()}
     except (RunStoreError, OSError, sqlite3.Error) as error:
         raise _run_store_http_error(error) from error
@@ -1021,7 +1431,7 @@ def get_production_job_events(
     jobs = ProductionJobStore(_load_run_store(settings))
     try:
         job = jobs.get_job(job_id, owner_id=principal.principal_id)
-        _require_kb_permission(principal, job["knowledge_base_id"], "kb.produce")
+        _require_production_job_permission(principal, job)
         return jobs.list_events(job_id, owner_id=principal.principal_id, cursor=cursor, limit=limit)
     except (RunStoreError, OSError, sqlite3.Error) as error:
         raise _run_store_http_error(error) from error
@@ -1036,7 +1446,12 @@ def cancel_production_job(
     jobs = ProductionJobStore(_load_run_store(settings))
     try:
         job = jobs.get_job(job_id, owner_id=principal.principal_id)
-        _require_kb_permission(principal, job["knowledge_base_id"], "kb.produce")
+        _require_production_job_permission(principal, job)
+        if job["operation"] == "import" and job["status"] == "freezing":
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "IMPORT_FREEZE_IN_PROGRESS", "message": "Re-import 冻结期间不能取消；请等待冻结结果。"},
+            )
         return jobs.request_cancel(job_id, owner_id=principal.principal_id)
     except (RunStoreError, OSError, sqlite3.Error) as error:
         raise _run_store_http_error(error) from error

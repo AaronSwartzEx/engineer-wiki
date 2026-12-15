@@ -215,6 +215,44 @@ def _catalog_digest_for_revision(
         shutil.rmtree(temporary_root, ignore_errors=True)
 
 
+def _merge_base_dependency_items(items: list[dict]) -> dict:
+    """Conservatively merge dependency bindings from multiple Base ancestors."""
+    raw_source_ids = sorted({
+        source_id
+        for item in items
+        for source_id in item.get("raw_source_ids", [])
+    })
+    evidence_refs = [
+        ref
+        for item in items
+        for ref in item.get("evidence_refs", [])
+        if isinstance(ref, dict)
+    ]
+    revision_refs = [
+        ref
+        for item in items
+        for ref in item.get("revision_refs", [])
+        if isinstance(ref, dict)
+    ]
+    classifications = [item.get("classification") for item in items]
+    if "unknown" in classifications or any(
+        value not in {"raw_derived", "declared_non_raw"} for value in classifications
+    ):
+        classification = "unknown"
+    elif "raw_derived" in classifications or raw_source_ids:
+        classification = "raw_derived"
+    elif classifications and all(value == "declared_non_raw" for value in classifications):
+        classification = "declared_non_raw"
+    else:
+        classification = "unknown"
+    return {
+        "classification": classification,
+        "raw_source_ids": raw_source_ids,
+        "evidence_refs": evidence_refs,
+        "revision_refs": revision_refs,
+    }
+
+
 def build_candidate_manifests(
     service: SnapshotService,
     knowledge_base: KnowledgeBase,
@@ -224,6 +262,7 @@ def build_candidate_manifests(
     candidate_snapshot_id: str,
     raw_catalog,
     *,
+    file_classifications: dict[str, list[str]] | None = None,
     checkpoint: Callable[[], None] | None = None,
 ) -> tuple[dict, dict, str]:
     """Build conservative dependency / visibility manifests.
@@ -233,6 +272,14 @@ def build_candidate_manifests(
     unreferenced files are quarantined rather than implicitly declassified.
     """
     configured = {item.id: item for item in knowledge_base.raw_sources}
+    file_classifications = file_classifications or {}
+    unknown_classification_paths = set(file_classifications) - set(candidate_inventory)
+    if unknown_classification_paths:
+        raise SnapshotError(
+            "文件分类引用了不在当前 Wiki 清单中的路径：" + ", ".join(sorted(unknown_classification_paths)[:5]),
+            "CANDIDATE_CLASSIFICATION_INVALID",
+            422,
+        )
     base_dependencies = {
         item["path"]: item for item in base_dependency.get("path_dependencies", [])
         if isinstance(item, dict) and isinstance(item.get("path"), str)
@@ -309,25 +356,51 @@ def build_candidate_manifests(
                 lineage_paths = list(matches)
                 inherited_items = [base_dependencies.get(item) for item in matches]
                 inherited_items = [item for item in inherited_items if item]
-                relation = "copied"
+                relation = "merged"
                 if inherited_items:
-                    inherited = {
-                        "classification": "unknown",
-                        "raw_source_ids": sorted({
-                            source_id for item in inherited_items
-                            for source_id in item.get("raw_source_ids", [])
-                        }),
-                        "evidence_refs": [
-                            ref for item in inherited_items
-                            for ref in item.get("evidence_refs", [])
-                        ],
-                        "revision_refs": [
-                            ref for item in inherited_items
-                            for ref in item.get("revision_refs", [])
-                        ],
-                    }
+                    inherited = _merge_base_dependency_items(inherited_items)
 
         evidence_refs = _evidence_for_file(candidate_inventory[relative][0]) if relative.lower().endswith(".md") else []
+        if same_path is None and lineage_path is None and evidence_refs:
+            candidate_evidence_keys = {
+                (item.get("source_id"), item.get("revision_id"), item.get("locator"))
+                for item in evidence_refs
+            }
+            evidence_matches = []
+            for base_path, base_item in base_dependencies.items():
+                base_evidence_keys = {
+                    (item.get("source_id"), item.get("revision_id"), item.get("locator"))
+                    for item in base_item.get("evidence_refs", [])
+                }
+                if candidate_evidence_keys.intersection(base_evidence_keys):
+                    evidence_matches.append(base_path)
+            if len(evidence_matches) == 1:
+                lineage_path = evidence_matches[0]
+                lineage_paths = [lineage_path]
+                inherited = base_dependencies.get(lineage_path)
+                relation = "copied" if lineage_path in candidate_inventory else "moved"
+            elif len(evidence_matches) > 1:
+                # A merged page must inherit the union of every Base lineage it cites.
+                lineage_paths = sorted(evidence_matches)
+                inherited = _merge_base_dependency_items([
+                    base_dependencies[path] for path in lineage_paths
+                ])
+                relation = "merged"
+        declared_sources = file_classifications.get(relative)
+        if declared_sources is not None:
+            if len(declared_sources) != len(set(declared_sources)):
+                raise SnapshotError(
+                    f"文件分类包含重复 Raw Source：{relative}",
+                    "CANDIDATE_CLASSIFICATION_INVALID",
+                    422,
+                )
+            invalid_declared_sources = set(declared_sources) - set(configured)
+            if invalid_declared_sources:
+                raise SnapshotError(
+                    f"文件分类引用了未配置的 Raw Source：{relative}",
+                    "CANDIDATE_CLASSIFICATION_INVALID",
+                    422,
+                )
         inherited_evidence = list((inherited or {}).get("evidence_refs", []))
         base_evidence_by_key = {}
         for base_path in lineage_paths:
@@ -371,20 +444,32 @@ def build_candidate_manifests(
                 elif not old_value and new_value:
                     previous[field] = new_value
         evidence_list = [merged_evidence[key] for key in sorted(merged_evidence)]
+        if declared_sources is not None:
+            evidence_sources = {item["source_id"] for item in evidence_list}
+            if set(declared_sources) - evidence_sources:
+                raise SnapshotError(
+                    f"Raw Source 声明必须由该页面的 Evidence 支持：{relative}",
+                    "CANDIDATE_CLASSIFICATION_INVALID",
+                    422,
+                )
         dependencies = set((inherited or {}).get("raw_source_ids", []))
         dependencies.update(item["source_id"] for item in evidence_list)
+        if declared_sources is not None:
+            dependencies.update(declared_sources)
         invalid_sources = dependencies - set(configured)
 
         previous_classification = (inherited or {}).get("classification")
-        if invalid_sources:
+        if invalid_sources or previous_classification == "unknown":
             classification = "unknown"
-        elif previous_classification == "unknown":
-            classification = "unknown"
-        elif previous_classification == "raw_derived":
+        elif previous_classification == "raw_derived" or evidence_list or dependencies:
             classification = "raw_derived"
-        elif evidence_list:
-            classification = "raw_derived"
-        elif previous_classification == "declared_non_raw" and relation == "same_path_unchanged":
+        elif relative in file_classifications:
+            # An explicit empty declaration is a declassification assertion. The API
+            # requires kb.declassify before accepting it when Raw Sources exist.
+            classification = "declared_non_raw"
+        elif previous_classification == "declared_non_raw" and relation in {
+            "same_path_unchanged", "copied", "moved", "merged",
+        }:
             classification = "declared_non_raw"
         else:
             classification = "unknown"
@@ -431,13 +516,17 @@ def build_candidate_manifests(
             ],
             "evidence_metadata_conflicts": metadata_conflicts,
         })
-        if relation and lineage_path:
-            file_lineage.append({
-                "path": relative,
-                "base_snapshot_id": base_dependency.get("snapshot_id"),
-                "base_path": lineage_path,
-                "relation": relation,
-            })
+        if relation:
+            lineage_ancestors = sorted(set(
+                lineage_paths or ([lineage_path] if lineage_path else [])
+            ))
+            for base_path in lineage_ancestors:
+                file_lineage.append({
+                    "path": relative,
+                    "base_snapshot_id": base_dependency.get("snapshot_id"),
+                    "base_path": base_path,
+                    "relation": relation,
+                })
 
     evidence_payload = [
         all_evidence[key]
@@ -504,6 +593,48 @@ def build_candidate_manifests(
     return dependency_manifest, visibility_manifest, evidence_set_id
 
 
+
+
+def find_dependency_reductions(
+    base_dependency: dict,
+    candidate_dependency: dict,
+) -> list[str]:
+    """Return Base paths whose Raw dependencies are not retained by their descendants.
+
+    A content-identical rename or copy is represented by Candidate file_lineage.
+    Checking only equal path names would incorrectly treat a moved Raw-derived page
+    as a dependency reduction, even though its restrictions follow the content.
+    """
+    base_paths = {
+        item["path"]: set(item.get("raw_source_ids", []))
+        for item in base_dependency.get("path_dependencies", [])
+        if item.get("raw_source_ids")
+    }
+    candidate_paths = {
+        item["path"]: set(item.get("raw_source_ids", []))
+        for item in candidate_dependency.get("path_dependencies", [])
+    }
+    lineage_by_base: dict[str, set[str]] = {}
+    for item in candidate_dependency.get("file_lineage", []):
+        base_path = item.get("base_path")
+        candidate_path = item.get("path")
+        if isinstance(base_path, str) and isinstance(candidate_path, str):
+            lineage_by_base.setdefault(base_path, set()).add(candidate_path)
+
+    reductions = []
+    for base_path, required_sources in base_paths.items():
+        descendants = lineage_by_base.get(base_path)
+        if not descendants:
+            # Older Candidate manifests may not carry file_lineage. Keep the
+            # conservative same-path behavior for those records.
+            descendants = {base_path} if base_path in candidate_paths else set()
+        if not descendants or not all(
+            required_sources.issubset(candidate_paths.get(path, set()))
+            for path in descendants
+        ):
+            reductions.append(base_path)
+    return sorted(reductions)
+
 def freeze_candidate_snapshot(
     service: SnapshotService,
     run_store: RunStore,
@@ -516,6 +647,8 @@ def freeze_candidate_snapshot(
     base_snapshot_manifest: dict,
     raw_catalog,
     *,
+    file_classifications: dict[str, list[str]] | None = None,
+    base_visibility_manifest: dict | None = None,
     checkpoint: Callable[[], None] | None = None,
 ) -> dict:
     if checkpoint is not None:
@@ -523,15 +656,26 @@ def freeze_candidate_snapshot(
     _, inventory, snapshot_id, _, total_bytes = service._inventory(candidate_wiki)
     if not any(path.lower().endswith(".md") for path in inventory):
         raise SnapshotError("候选 Wiki 至少需要一个 Markdown 页面。", "CANDIDATE_EMPTY_WIKI", 422)
-    if snapshot_id == base_dependency.get("snapshot_id"):
-        raise SnapshotError("Candidate 与固定 Published 基线完全相同，无需交付。", "CANDIDATE_NO_CHANGES", 422)
-
     dependency_manifest, visibility_manifest, evidence_set_id = build_candidate_manifests(
         service, knowledge_base, base_dependency, base_snapshot_manifest,
-        inventory, snapshot_id, raw_catalog, checkpoint=checkpoint,
+        inventory, snapshot_id, raw_catalog,
+        file_classifications=file_classifications,
+        checkpoint=checkpoint,
     )
     dependency_id = dependency_manifest["dependency_manifest_id"]
     visibility_id = visibility_manifest["visibility_manifest_id"]
+    if snapshot_id == base_dependency.get("snapshot_id") and (
+        base_visibility_manifest is None
+        or (
+            dependency_id == base_dependency.get("dependency_manifest_id")
+            and visibility_id == base_visibility_manifest.get("visibility_manifest_id")
+        )
+    ):
+        raise SnapshotError(
+            "Candidate 的 Snapshot、Dependency 和 Visibility 均与当前 Published Head 相同，无需创建新 Release。",
+            "CANDIDATE_NO_CHANGES",
+            422,
+        )
     paths = service._artifact_paths(knowledge_base.knowledge_base_id, snapshot_id)
     for directory in (
         paths["snapshot"].parent,

@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Callable, Iterable
 
+from .authorization import AuthorizationDenied, AuthorizationStore, Principal
 from .production_models import ProductionJobCreateRequest
 from .run_store import (
     IdempotencyConflict,
@@ -349,6 +350,425 @@ class ProductionJobStore:
             )
             row = self._get_job_row(connection, job_id, owner_id)
             return self._job_with_attempt(connection, row), True
+
+
+    @staticmethod
+    def _require_import_access(
+        connection: sqlite3.Connection,
+        actor: Principal,
+        knowledge_base_id: str,
+        raw_source_ids: list[str],
+        *,
+        requires_declassification: bool = False,
+    ) -> None:
+        user = connection.execute(
+            "SELECT enabled FROM users WHERE user_id=?",
+            (actor.user_id,),
+        ).fetchone()
+        if user is None or not user["enabled"]:
+            raise AuthorizationDenied("authenticated")
+        roles = connection.execute(
+            """SELECT role FROM principal_kb_roles
+               WHERE principal_id=? AND knowledge_base_id=?""",
+            (actor.principal_id, knowledge_base_id),
+        ).fetchall()
+        if not any(
+            "kb.import" in AuthorizationStore.ROLE_PERMISSIONS.get(row["role"], frozenset())
+            for row in roles
+        ):
+            raise AuthorizationDenied("kb.import")
+        if requires_declassification:
+            grant = connection.execute(
+                """SELECT 1 FROM principal_permissions
+                   WHERE principal_id=? AND knowledge_base_id=?
+                     AND permission='kb.declassify' AND revoked_at IS NULL""",
+                (actor.principal_id, knowledge_base_id),
+            ).fetchone()
+            if grant is None:
+                raise AuthorizationDenied("kb.declassify")
+        for source_id in raw_source_ids:
+            grant = connection.execute(
+                """SELECT 1 FROM raw_source_grants
+                   WHERE principal_id=? AND knowledge_base_id=? AND raw_source_id=?
+                     AND permission='raw.read' AND revoked_at IS NULL""",
+                (actor.principal_id, knowledge_base_id, source_id),
+            ).fetchone()
+            if grant is None:
+                raise AuthorizationDenied("raw.read")
+
+    def get_import_state(self, job_id: str, *, owner_id: str) -> dict:
+        """Return the durable state of a platform-managed Import job."""
+        with self.run_store._connection() as connection:
+            job = self._get_job_row(connection, job_id, owner_id)
+            if job["operation"] != "import":
+                raise RunStateConflict("Job 不是平台 Import Job。", "IMPORT_JOB_INVALID")
+            candidate = connection.execute(
+                "SELECT * FROM candidates WHERE job_id=?",
+                (job_id,),
+            ).fetchone()
+            intent = connection.execute(
+                """SELECT * FROM freeze_intents WHERE job_id=?
+                   ORDER BY created_at DESC,intent_id DESC LIMIT 1""",
+                (job_id,),
+            ).fetchone()
+            return {
+                "job": self._job_with_attempt(connection, job),
+                "candidate": dict(candidate) if candidate is not None else None,
+                "intent": dict(intent) if intent is not None else None,
+            }
+
+    def begin_import_freeze(
+        self,
+        job_id: str,
+        actor: Principal,
+        *,
+        raw_source_ids: Iterable[str],
+        candidate_id: str,
+        snapshot_id: str,
+        requires_declassification: bool = False,
+    ) -> dict:
+        """Persist a PREPARING intent before copying a manually edited Wiki."""
+        snapshot = _valid_hash(snapshot_id, "snapshot_id")
+        if not re.fullmatch(r"candidate_[0-9a-f]{32}", candidate_id):
+            raise ValueError("candidate_id 格式无效")
+        source_ids = list(raw_source_ids)
+        if len(source_ids) != len(set(source_ids)):
+            raise ValueError("raw_source_ids 不能包含重复 ID")
+        if not all(isinstance(item, str) and _SOURCE_ID_RE.fullmatch(item) for item in source_ids):
+            raise ValueError("raw_source_ids 包含无效 Source ID")
+        source_ids.sort()
+        now_dt = _now()
+        now = _timestamp(now_dt)
+        lease_expires_at = _timestamp(now_dt + timedelta(seconds=3600))
+        worker_id = f"import-{uuid.uuid4().hex[:16]}"
+        intent_id = f"freeze_{uuid.uuid4().hex}"
+        with self.run_store._transaction() as connection:
+            job = self._get_job_row(connection, job_id)
+            if job["operation"] != "import" or job["owner_id"] != actor.principal_id:
+                raise RunNotFound("Import Job 不存在")
+            if json.loads(job["raw_source_ids_json"]) != source_ids:
+                raise RunStateConflict("Import Job Raw Source 绑定不一致。", "IMPORT_BINDING_MISMATCH")
+            self._require_import_access(
+                connection, actor, job["knowledge_base_id"], source_ids,
+                requires_declassification=requires_declassification,
+            )
+            candidate = connection.execute(
+                "SELECT * FROM candidates WHERE job_id=?",
+                (job_id,),
+            ).fetchone()
+            if candidate is not None:
+                return {"candidate": dict(candidate), "created": False}
+            existing = connection.execute(
+                """SELECT * FROM freeze_intents WHERE job_id=?
+                   ORDER BY created_at DESC,intent_id DESC LIMIT 1""",
+                (job_id,),
+            ).fetchone()
+            if existing is not None:
+                if (
+                    existing["state"] in {"PREPARING", "FROZEN"}
+                    and existing["candidate_id"] == candidate_id
+                    and existing["snapshot_id"] == snapshot
+                ):
+                    existing_attempt = self._get_attempt_row(connection, existing["attempt_id"])
+                    return {
+                        "intent": dict(existing),
+                        "worker_id": existing_attempt["worker_id"],
+                        "created": False,
+                    }
+                raise RunStateConflict(
+                    "该 Import Job 已有终态或不同绑定的 Freeze Intent；请使用新的幂等键重新导入。",
+                    "IMPORT_INTENT_EXISTS",
+                )
+            if job["status"] != "queued" or job["cancel_requested_at"] is not None:
+                raise RunStateConflict("Import Job 当前状态不允许冻结。", "IMPORT_JOB_NOT_QUEUED")
+            head = connection.execute(
+                """SELECT current_snapshot_id,release_sequence FROM knowledge_base_heads
+                   WHERE knowledge_base_id=?""",
+                (job["knowledge_base_id"],),
+            ).fetchone()
+            if (
+                head is None
+                or head["current_snapshot_id"] != job["base_snapshot_id"]
+                or int(head["release_sequence"]) != int(job["base_release_sequence"])
+            ):
+                raise RunStateConflict(
+                    "Published Head 已变化；请基于当前版本重新发起 Re-import。",
+                    "HEAD_CHANGED",
+                )
+            attempt = self._get_attempt_row(connection, job["active_attempt_id"])
+            if (
+                attempt["status"] != "queued"
+                or attempt["attempt_generation"] != job["attempt_generation"]
+                or attempt["lease_generation"] != job["lease_generation"]
+            ):
+                raise RunStateConflict("Import Attempt 已失效。", "IMPORT_ATTEMPT_STALE")
+            lease_generation = int(job["lease_generation"]) + 1
+            connection.execute(
+                """INSERT INTO freeze_intents (
+                    intent_id,job_id,attempt_id,attempt_generation,lease_generation,
+                    candidate_id,snapshot_id,state,created_at,updated_at
+                ) VALUES (?,?,?,?,?,?,?,'PREPARING',?,?)""",
+                (
+                    intent_id, job_id, attempt["attempt_id"],
+                    job["attempt_generation"], lease_generation,
+                    candidate_id, snapshot, now, now,
+                ),
+            )
+            connection.execute(
+                "UPDATE production_jobs SET status='freezing',lease_generation=?,updated_at=? WHERE job_id=?",
+                (lease_generation, now, job_id),
+            )
+            connection.execute(
+                """UPDATE job_attempts SET status='freezing',worker_id=?,
+                   lease_expires_at=?,lease_generation=?,updated_at=? WHERE attempt_id=?""",
+                (worker_id, lease_expires_at, lease_generation, now, attempt["attempt_id"]),
+            )
+            self._append_event(
+                connection,
+                job_id=job_id,
+                event_type="import.freeze_started",
+                status="freezing",
+                message="平台已固定人工 Wiki Re-import 基线，正在创建不可变 Candidate Snapshot。",
+                created_at=now,
+            )
+            row = connection.execute(
+                "SELECT * FROM freeze_intents WHERE intent_id=?",
+                (intent_id,),
+            ).fetchone()
+            return {"intent": dict(row), "worker_id": worker_id, "created": True}
+
+    def heartbeat_import_freeze(
+        self,
+        intent_id: str,
+        actor: Principal,
+        worker_id: str,
+        *,
+        raw_source_ids: Iterable[str],
+        lease_seconds: int = 3600,
+        requires_declassification: bool = False,
+    ) -> bool:
+        if not _WORKER_ID_RE.fullmatch(worker_id):
+            raise ValueError("worker_id 格式无效")
+        if not 5 <= lease_seconds <= 3600:
+            raise ValueError("lease_seconds 必须在 5 到 3600 秒之间")
+        source_ids = list(raw_source_ids)
+        if len(source_ids) != len(set(source_ids)):
+            raise ValueError("raw_source_ids 不能包含重复 ID")
+        source_ids.sort()
+        now_dt = _now()
+        now = _timestamp(now_dt)
+        expires = _timestamp(now_dt + timedelta(seconds=lease_seconds))
+        with self.run_store._transaction() as connection:
+            intent = connection.execute(
+                "SELECT * FROM freeze_intents WHERE intent_id=?",
+                (intent_id,),
+            ).fetchone()
+            if intent is None or intent["state"] != "PREPARING":
+                raise RunStateConflict("Import Freeze Intent 已不处于 PREPARING。", "FREEZE_INTENT_STALE")
+            job = self._get_job_row(connection, intent["job_id"])
+            if job["owner_id"] != actor.principal_id or job["operation"] != "import":
+                raise RunNotFound("Import Job 不存在")
+            self._require_import_access(
+                connection, actor, job["knowledge_base_id"], source_ids,
+                requires_declassification=requires_declassification,
+            )
+            attempt = self._get_attempt_row(connection, intent["attempt_id"])
+            if (
+                job["status"] != "freezing"
+                or job["active_attempt_id"] != intent["attempt_id"]
+                or job["attempt_generation"] != intent["attempt_generation"]
+                or job["lease_generation"] != intent["lease_generation"]
+                or attempt["status"] != "freezing"
+                or attempt["worker_id"] != worker_id
+                or attempt["lease_generation"] != intent["lease_generation"]
+                or attempt["lease_expires_at"] is None
+                or attempt["lease_expires_at"] <= now
+            ):
+                raise RunStateConflict("Import Freeze Lease 已过期或失效。", "IMPORT_LEASE_EXPIRED")
+            connection.execute(
+                "UPDATE job_attempts SET lease_expires_at=?,updated_at=? WHERE attempt_id=?",
+                (expires, now, attempt["attempt_id"]),
+            )
+            connection.execute(
+                "UPDATE production_jobs SET updated_at=? WHERE job_id=?",
+                (now, job["job_id"]),
+            )
+            return True
+
+    def mark_import_frozen(
+        self,
+        intent_id: str,
+        actor: Principal,
+        *,
+        raw_source_ids: Iterable[str],
+        worker_id: str,
+        snapshot_id: str,
+        candidate_evidence_revision_set_id: str,
+        dependency_manifest_id: str,
+        visibility_manifest_id: str,
+        requires_declassification: bool = False,
+    ) -> dict:
+        snapshot = _valid_hash(snapshot_id, "snapshot_id")
+        evidence_set = _valid_hash(
+            candidate_evidence_revision_set_id, "candidate_evidence_revision_set_id"
+        )
+        dependency = _valid_hash(dependency_manifest_id, "dependency_manifest_id")
+        visibility = _valid_hash(visibility_manifest_id, "visibility_manifest_id")
+        source_ids = list(raw_source_ids)
+        if len(source_ids) != len(set(source_ids)):
+            raise ValueError("raw_source_ids 不能包含重复 ID")
+        source_ids.sort()
+        now = _timestamp()
+        with self.run_store._transaction() as connection:
+            intent = connection.execute(
+                "SELECT * FROM freeze_intents WHERE intent_id=?",
+                (intent_id,),
+            ).fetchone()
+            if intent is None:
+                raise RunNotFound("Import Freeze Intent 不存在")
+            job = self._get_job_row(connection, intent["job_id"])
+            if job["operation"] != "import" or job["owner_id"] != actor.principal_id:
+                raise RunNotFound("Import Job 不存在")
+            if json.loads(job["raw_source_ids_json"]) != source_ids:
+                raise RunStateConflict("Import Job Raw Source 绑定不一致。", "IMPORT_BINDING_MISMATCH")
+            self._require_import_access(
+                connection, actor, job["knowledge_base_id"], source_ids,
+                requires_declassification=requires_declassification,
+            )
+            expected = {
+                "snapshot_id": snapshot,
+                "candidate_evidence_revision_set_id": evidence_set,
+                "dependency_manifest_id": dependency,
+                "visibility_manifest_id": visibility,
+            }
+            if intent["state"] == "FROZEN":
+                if any(intent[key] != value for key, value in expected.items()):
+                    raise RunStateConflict("FROZEN Import Intent 绑定不一致。", "IMPORT_BINDING_MISMATCH")
+                return dict(intent)
+            if intent["state"] != "PREPARING":
+                raise RunStateConflict("Import Freeze Intent 不再处于 PREPARING。", "FREEZE_INTENT_STALE")
+            attempt = self._get_attempt_row(connection, intent["attempt_id"])
+            if (
+                job["status"] != "freezing"
+                or job["cancel_requested_at"] is not None
+                or job["active_attempt_id"] != intent["attempt_id"]
+                or job["attempt_generation"] != intent["attempt_generation"]
+                or job["lease_generation"] != intent["lease_generation"]
+                or attempt["status"] != "freezing"
+                or attempt["worker_id"] != worker_id
+                or attempt["lease_expires_at"] is None
+                or attempt["lease_expires_at"] <= now
+                or attempt["attempt_generation"] != intent["attempt_generation"]
+                or attempt["lease_generation"] != intent["lease_generation"]
+                or intent["snapshot_id"] != snapshot
+            ):
+                raise RunStateConflict("Import Job / Attempt 已变化，拒绝冻结旧 Candidate。", "FREEZE_INTENT_STALE")
+            head = connection.execute(
+                """SELECT current_snapshot_id,release_sequence FROM knowledge_base_heads
+                   WHERE knowledge_base_id=?""",
+                (job["knowledge_base_id"],),
+            ).fetchone()
+            if (
+                head is None
+                or head["current_snapshot_id"] != job["base_snapshot_id"]
+                or int(head["release_sequence"]) != int(job["base_release_sequence"])
+            ):
+                raise RunStateConflict("Published Head 在 Re-import 冻结期间发生变化。", "HEAD_CHANGED")
+            connection.execute(
+                """UPDATE freeze_intents SET candidate_evidence_revision_set_id=?,
+                   dependency_manifest_id=?,visibility_manifest_id=?,state='FROZEN',
+                   updated_at=? WHERE intent_id=? AND state='PREPARING'""",
+                (evidence_set, dependency, visibility, now, intent_id),
+            )
+            self._append_event(
+                connection,
+                job_id=job["job_id"],
+                event_type="import.snapshot_frozen",
+                status="freezing",
+                message="人工 Wiki 已冻结为不可变 Candidate Snapshot，等待报告核验与审核。",
+                created_at=now,
+            )
+            row = connection.execute(
+                "SELECT * FROM freeze_intents WHERE intent_id=?",
+                (intent_id,),
+            ).fetchone()
+            return dict(row)
+
+
+    def abort_interrupted_import_preparing(self) -> int:
+        """Fence and abort Import snapshots whose API-side freeze lease expired."""
+        now = _timestamp()
+        with self.run_store._transaction() as connection:
+            rows = connection.execute(
+                """SELECT i.intent_id,i.job_id,i.attempt_id
+                   FROM freeze_intents i
+                   JOIN production_jobs j ON j.job_id=i.job_id
+                   JOIN job_attempts a ON a.attempt_id=i.attempt_id
+                   WHERE i.state='PREPARING' AND j.operation='import'
+                     AND j.status='interrupted' AND a.status='interrupted'"""
+            ).fetchall()
+            for row in rows:
+                connection.execute(
+                    "UPDATE freeze_intents SET state='ABORTED',updated_at=? WHERE intent_id=?",
+                    (now, row["intent_id"]),
+                )
+                connection.execute(
+                    "UPDATE production_jobs SET status='failed',updated_at=? WHERE job_id=?",
+                    (now, row["job_id"]),
+                )
+                connection.execute(
+                    """UPDATE job_attempts SET status='failed',completed_at=?,updated_at=?,
+                       lease_expires_at=NULL,error_message=? WHERE attempt_id=?""",
+                    (now, now, "Re-import API Freeze Lease expired before Snapshot became FROZEN.",
+                     row["attempt_id"]),
+                )
+                self._append_event(
+                    connection,
+                    job_id=row["job_id"],
+                    event_type="import.freeze_aborted",
+                    status="failed",
+                    level="error",
+                    message="Re-import Freeze Lease 已过期；PREPARING Intent 已安全终止，原 Published Head 未改变。",
+                    created_at=now,
+                )
+            return len(rows)
+
+    def abort_import_freeze(self, intent_id: str, reason: str) -> bool:
+        now = _timestamp()
+        with self.run_store._transaction() as connection:
+            intent = connection.execute(
+                "SELECT * FROM freeze_intents WHERE intent_id=?",
+                (intent_id,),
+            ).fetchone()
+            if intent is None or intent["state"] != "PREPARING":
+                return False
+            job = self._get_job_row(connection, intent["job_id"])
+            attempt = self._get_attempt_row(connection, intent["attempt_id"])
+            connection.execute(
+                "UPDATE freeze_intents SET state='ABORTED',updated_at=? WHERE intent_id=?",
+                (now, intent_id),
+            )
+            if job["status"] in {"freezing", "interrupted"} and job["active_attempt_id"] == intent["attempt_id"]:
+                connection.execute(
+                    "UPDATE production_jobs SET status='failed',updated_at=? WHERE job_id=?",
+                    (now, job["job_id"]),
+                )
+            if attempt["status"] in {"freezing", "interrupted"}:
+                connection.execute(
+                    """UPDATE job_attempts SET status='failed',completed_at=?,updated_at=?,
+                       lease_expires_at=NULL,error_message=? WHERE attempt_id=?""",
+                    (now, now, reason[:500], attempt["attempt_id"]),
+                )
+            self._append_event(
+                connection,
+                job_id=job["job_id"],
+                event_type="import.freeze_aborted",
+                status="failed",
+                level="error",
+                message=reason or "Import Snapshot 冻结失败。",
+                created_at=now,
+            )
+            return True
 
     def get_job(self, job_id: str, *, owner_id: str) -> dict:
         with self.run_store._connection() as connection:

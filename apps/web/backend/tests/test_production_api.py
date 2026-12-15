@@ -262,3 +262,210 @@ def test_production_job_is_not_visible_to_another_owner(tmp_path, monkeypatch):
 
     response = other.get(f"/api/v1/production-jobs/{created.json()['job_id']}")
     assert response.status_code == 404
+
+
+def test_explicit_reimport_freezes_manual_edits_without_publishing_or_overwriting(tmp_path, monkeypatch):
+    _configure_production_workspace(tmp_path, monkeypatch)
+
+    from test_auth_helpers import authenticated_client
+    from engineer_wiki_web.authorization import Principal
+    from engineer_wiki_web.production_store import ProductionJobStore
+    from engineer_wiki_web.run_store import RunStore
+    from engineer_wiki_web.snapshot_service import SnapshotService
+
+    client = authenticated_client(
+        tmp_path,
+        username="wiki.importer",
+        role="admin",
+        raw_access=True,
+    )
+    store = RunStore.for_workspace(tmp_path)
+    snapshots = SnapshotService(store, tmp_path)
+    before = snapshots.get_head("demo")
+    wiki_file = tmp_path / "knowledge" / "wiki" / "index.md"
+    manual_content = "# Human edited Wiki\n\nKeep this manual note.\n"
+    wiki_file.write_text(manual_content, encoding="utf-8")
+
+    with store._connection() as connection:
+        admin_row = connection.execute(
+            "SELECT user_id,display_name,is_admin FROM users WHERE is_admin=1 AND enabled=1 "
+            "ORDER BY created_at LIMIT 1"
+        ).fetchone()
+    admin = Principal.from_user(dict(admin_row))
+    client._test_authorization.grant_special_permission(
+        admin,
+        client._test_user["user_id"],
+        "demo",
+        "kb.declassify",
+        "Authorize explicit non-Raw classification for a manual Wiki edit",
+    )
+
+    payload = {
+        "contract_version": "1",
+        "idempotency_key": "manual-reimport-0001",
+        "reason": "Import the operator's manual Markdown edits",
+        "file_classifications": {"index.md": []},
+    }
+    response = client.post("/api/v1/knowledge-bases/demo/reimport", json=payload)
+
+    assert response.status_code == 202, response.text
+    result = response.json()
+    assert result["intent_state"] == "FROZEN"
+    assert result["candidate_id"].startswith("candidate_")
+    assert result["candidate_snapshot_id"] != before["current_snapshot_id"]
+    assert result["base_snapshot_id"] == before["current_snapshot_id"]
+    assert result["base_release_sequence"] == before["release_sequence"]
+    assert wiki_file.read_text(encoding="utf-8") == manual_content
+
+    after = snapshots.get_head("demo")
+    assert after["current_snapshot_id"] == before["current_snapshot_id"]
+    assert after["release_sequence"] == before["release_sequence"]
+
+    jobs = ProductionJobStore(store)
+    state = jobs.get_import_state(
+        result["job"]["job_id"],
+        owner_id=client._test_principal.principal_id,
+    )
+    assert state["job"]["operation"] == "import"
+    assert state["job"]["status"] == "freezing"
+    assert state["intent"]["state"] == "FROZEN"
+    assert jobs.claim_next_job("reimport-test-worker") is None
+
+    repeated = client.post("/api/v1/knowledge-bases/demo/reimport", json=payload)
+    assert repeated.status_code == 202, repeated.text
+    assert repeated.json()["candidate_id"] == result["candidate_id"]
+    with store._connection() as connection:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM freeze_intents WHERE job_id=?",
+            (result["job"]["job_id"],),
+        ).fetchone()[0] == 1
+
+
+def test_explicit_reimport_requires_declassify_for_empty_file_classification(tmp_path, monkeypatch):
+    _configure_production_workspace(tmp_path, monkeypatch)
+
+    from test_auth_helpers import authenticated_client
+
+    client = authenticated_client(
+        tmp_path,
+        username="wiki.importer-no-declassify",
+        role="admin",
+        raw_access=True,
+    )
+    wiki_file = tmp_path / "knowledge" / "wiki" / "index.md"
+    wiki_file.write_text("# Manual edit\n", encoding="utf-8")
+    response = client.post(
+        "/api/v1/knowledge-bases/demo/reimport",
+        json={
+            "contract_version": "1",
+            "idempotency_key": "manual-reimport-no-declassify",
+            "reason": "Try to classify a changed page as non-Raw",
+            "file_classifications": {"index.md": []},
+        },
+    )
+
+    assert response.status_code == 403
+    assert response.json()["detail"]["permission"] == "kb.declassify"
+
+
+def test_explicit_reimport_rejects_unknown_modified_files_before_creating_job(tmp_path, monkeypatch):
+    _configure_production_workspace(tmp_path, monkeypatch)
+
+    from test_auth_helpers import authenticated_client
+    from engineer_wiki_web.production_store import ProductionJobStore
+    from engineer_wiki_web.run_store import RunStore
+
+    client = authenticated_client(
+        tmp_path,
+        username="wiki.importer-unknown",
+        role="admin",
+        raw_access=True,
+    )
+    wiki_file = tmp_path / "knowledge" / "wiki" / "index.md"
+    wiki_file.write_text("# Manual edit with no classification\n", encoding="utf-8")
+    response = client.post(
+        "/api/v1/knowledge-bases/demo/reimport",
+        json={
+            "contract_version": "1",
+            "idempotency_key": "manual-reimport-unknown",
+            "reason": "Import a changed Markdown file without classifying it",
+        },
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "CANDIDATE_CLASSIFICATION_REQUIRED"
+    jobs = ProductionJobStore(RunStore.for_workspace(tmp_path))
+    assert jobs.list_jobs("demo", owner_id=client._test_principal.principal_id) == []
+
+
+def test_explicit_reimport_freeze_failure_aborts_intent_and_preserves_head(tmp_path, monkeypatch):
+    _configure_production_workspace(tmp_path, monkeypatch)
+
+    from test_auth_helpers import authenticated_client
+    from engineer_wiki_web.authorization import Principal
+    from engineer_wiki_web.run_store import RunStore
+    from engineer_wiki_web.snapshot_service import SnapshotError, SnapshotService
+
+    client = authenticated_client(
+        tmp_path,
+        username="wiki.importer-freeze-failure",
+        role="admin",
+        raw_access=True,
+    )
+    store = RunStore.for_workspace(tmp_path)
+    snapshots = SnapshotService(store, tmp_path)
+    before = snapshots.get_head("demo")
+    wiki_file = tmp_path / "knowledge" / "wiki" / "index.md"
+    manual_content = "# Manual edit that must survive a failed freeze\n"
+    wiki_file.write_text(manual_content, encoding="utf-8")
+
+    with store._connection() as connection:
+        admin_row = connection.execute(
+            "SELECT user_id,display_name,is_admin FROM users WHERE is_admin=1 AND enabled=1 "
+            "ORDER BY created_at LIMIT 1"
+        ).fetchone()
+    admin = Principal.from_user(dict(admin_row))
+    client._test_authorization.grant_special_permission(
+        admin,
+        client._test_user["user_id"],
+        "demo",
+        "kb.declassify",
+        "Authorize non-Raw classification for freeze failure test",
+    )
+
+    import engineer_wiki_web.main as main_module
+
+    def fail_freeze(*args, **kwargs):
+        raise SnapshotError("Injected freeze failure", "TEST_FREEZE_FAILURE", 422)
+
+    monkeypatch.setattr(main_module, "freeze_candidate_snapshot", fail_freeze)
+    response = client.post(
+        "/api/v1/knowledge-bases/demo/reimport",
+        json={
+            "contract_version": "1",
+            "idempotency_key": "manual-reimport-freeze-failure",
+            "reason": "Verify PREPARING Intent abort behavior",
+            "file_classifications": {"index.md": []},
+        },
+    )
+
+    assert response.status_code == 422
+    state = main_module.ProductionJobStore(store).get_import_state(
+        response.json().get("job_id", "") or _find_import_job_id(store),
+        owner_id=client._test_principal.principal_id,
+    )
+    assert state["job"]["status"] == "failed"
+    assert state["intent"]["state"] == "ABORTED"
+    assert wiki_file.read_text(encoding="utf-8") == manual_content
+    after = snapshots.get_head("demo")
+    assert after["current_snapshot_id"] == before["current_snapshot_id"]
+    assert after["release_sequence"] == before["release_sequence"]
+
+
+def _find_import_job_id(store):
+    with store._connection() as connection:
+        row = connection.execute(
+            "SELECT job_id FROM production_jobs WHERE operation='import' ORDER BY created_at DESC LIMIT 1"
+        ).fetchone()
+    assert row is not None
+    return row["job_id"]

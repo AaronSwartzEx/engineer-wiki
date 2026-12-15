@@ -46,7 +46,7 @@ class ProductionJobCreateRequest(ProductionJobModel):
     contract_version: Literal["1"]
     idempotency_key: str = Field(min_length=1, max_length=128)
     knowledge_base_id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")
-    operation: Literal["ingest", "update"]
+    operation: Literal["ingest", "update", "import"]
     request: ProductionJobInput
 
     @field_validator("idempotency_key")
@@ -55,3 +55,47 @@ class ProductionJobCreateRequest(ProductionJobModel):
         if not _KEY_RE.fullmatch(value):
             raise ValueError("idempotency_key 仅允许字母、数字、点、下划线、冒号和连字符")
         return value
+
+
+class ReimportRequest(ProductionJobModel):
+    """Explicitly freeze the current Markdown workspace as a reviewable Candidate."""
+
+    contract_version: Literal["1"]
+    idempotency_key: str = Field(min_length=8, max_length=128)
+    reason: str = Field(min_length=1, max_length=1000)
+    file_classifications: dict[str, list[str]] = Field(default_factory=dict, max_length=50_000)
+
+    @field_validator("idempotency_key")
+    @classmethod
+    def validate_idempotency_key(cls, value: str) -> str:
+        if not _KEY_RE.fullmatch(value):
+            raise ValueError("idempotency_key 仅允许字母、数字、点、下划线、冒号和连字符")
+        return value
+
+    @field_validator("file_classifications")
+    @classmethod
+    def validate_file_classifications(cls, values: dict[str, list[str]]) -> dict[str, list[str]]:
+        for path_value, source_ids in values.items():
+            path = PurePosixPath(path_value)
+            windows_path = PureWindowsPath(path_value)
+            if (
+                not path_value
+                or path_value in {".", ".."}
+                or "\x00" in path_value
+                or "\\" in path_value
+                or path.is_absolute()
+                or windows_path.is_absolute()
+                or bool(windows_path.drive)
+                or path.as_posix() != path_value
+                or any(part in {"", ".", ".."} for part in path.parts)
+            ):
+                raise ValueError("file_classifications 必须使用规范、安全的相对路径")
+            if len(source_ids) != len(set(source_ids)):
+                raise ValueError(f"文件分类包含重复 Raw Source：{path_value}")
+            if any(
+                not isinstance(source_id, str)
+                or not re.fullmatch(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$", source_id)
+                for source_id in source_ids
+            ):
+                raise ValueError(f"文件分类包含无效 Raw Source ID：{path_value}")
+        return values
