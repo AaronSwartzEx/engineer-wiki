@@ -413,3 +413,33 @@ def test_every_copy_of_a_raw_derived_page_must_keep_its_dependencies():
     }
 
     assert find_dependency_reductions(base, candidate) == ["overview.md"]
+
+
+def test_declared_non_raw_classification_follows_an_identical_move(tmp_path):
+    page = tmp_path / "new" / "overview.md"
+    page.parent.mkdir(parents=True)
+    page.write_text("# Public engineering overview\n", encoding="utf-8")
+    digest = "c" * 64
+    base_dependency = {
+        "snapshot_id": "sha256:" + "a" * 64,
+        "path_dependencies": [{
+            "path": "old/overview.md",
+            "classification": "declared_non_raw",
+            "raw_source_ids": [],
+            "evidence_source_ids": [],
+            "evidence_refs": [],
+            "revision_refs": [],
+        }],
+    }
+    base_manifest = {"files": [{"path": "old/overview.md", "sha256": digest}]}
+
+    dependency, visibility, _ = build_candidate_manifests(
+        _Service(), _kb(), base_dependency, base_manifest,
+        {"new/overview.md": (page, digest)},
+        "sha256:" + "d" * 64, _raw_catalog(),
+    )
+
+    assert dependency["path_dependencies"][0]["classification"] == "declared_non_raw"
+    assert dependency["unknown_paths"] == []
+    assert dependency["file_lineage"][0]["relation"] == "moved"
+    assert visibility["visibility_mode"] == "kb_readers"

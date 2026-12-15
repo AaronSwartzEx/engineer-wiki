@@ -441,7 +441,9 @@ def build_candidate_manifests(
             # An explicit empty declaration is a declassification assertion. The API
             # requires kb.declassify before accepting it when Raw Sources exist.
             classification = "declared_non_raw"
-        elif previous_classification == "declared_non_raw" and relation == "same_path_unchanged":
+        elif previous_classification == "declared_non_raw" and relation in {
+            "same_path_unchanged", "copied", "moved",
+        }:
             classification = "declared_non_raw"
         else:
             classification = "unknown"
