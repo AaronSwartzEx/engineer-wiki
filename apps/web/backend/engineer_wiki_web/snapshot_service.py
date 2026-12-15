@@ -418,7 +418,6 @@ class SnapshotService:
             raise SnapshotError("缺少知识库导入权限。", "PERMISSION_DENIED", 403)
 
         try:
-            configured_path = self.workspace_root / Path(knowledge_base.path)
             current = self.workspace_root
             for component in PurePosixPath(knowledge_base.path).parts:
                 current = current / component
