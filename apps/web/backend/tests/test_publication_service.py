@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -430,6 +431,12 @@ def test_review_publish_and_rollback_are_idempotent_and_release_sequence_is_mono
     assert summary["lint"]["status"] == "PASS"
     assert decision["base_dependency_manifest_id"] == detail["candidate"]["base_dependency_manifest_id"]
     assert decision["base_visibility_manifest_id"] == detail["candidate"]["base_visibility_manifest_id"]
+    with pytest.raises(sqlite3.IntegrityError):
+        with store._transaction() as connection:
+            connection.execute(
+                "UPDATE review_decisions SET reason='tampered' WHERE approval_id=?",
+                (approval["approval_id"],),
+            )
 
     published = service.publish(
         created["candidate"]["candidate_id"],
@@ -447,6 +454,12 @@ def test_review_publish_and_rollback_are_idempotent_and_release_sequence_is_mono
     assert published["head"]["current_snapshot_id"] == created["snapshot_id"]
     assert published["head"]["release_sequence"] == 2
     assert created["candidate"]["status"] == "pending_review"
+    with pytest.raises(sqlite3.IntegrityError):
+        with store._transaction() as connection:
+            connection.execute(
+                "UPDATE release_events SET reason='tampered' WHERE release_id=?",
+                (published["release"]["release_id"],),
+            )
 
     repeated_publish = service.publish(
         created["candidate"]["candidate_id"],
