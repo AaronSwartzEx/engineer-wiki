@@ -57,6 +57,12 @@ def test_schema_v7_upgrade_adds_auth_and_authz_tables_and_preserves_jobs(tmp_pat
         connection.execute("DROP TABLE principal_kb_roles")
         connection.execute("DROP TABLE audit_events")
         connection.execute("DROP TABLE users")
+        connection.execute("DROP TABLE initial_import_requests")
+        connection.execute("DROP TABLE release_events")
+        connection.execute("DROP TABLE knowledge_base_heads")
+        connection.execute("DROP TABLE snapshot_visibility_manifests")
+        connection.execute("DROP TABLE snapshot_dependency_manifests")
+        connection.execute("DROP TABLE snapshots")
         connection.execute("PRAGMA user_version=7")
 
     upgraded = RunStore(database)
