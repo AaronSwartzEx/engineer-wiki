@@ -412,6 +412,39 @@ def _approve(service, candidate_id: str, actor: Principal, *, key: str = "approv
     )
 
 
+def test_publish_keeps_old_head_when_snapshot_index_preparation_fails(tmp_path, monkeypatch):
+    store, kb, actor, _, _, snapshot_service, initial = _setup(tmp_path)
+    created = _make_candidate(
+        tmp_path, store, kb, actor, snapshot_service,
+        key="index-failure", content_text="Candidate index failure.",
+    )
+    service = PublicationService(store, tmp_path, kb)
+    approval = _approve(service, created["candidate"]["candidate_id"], actor)
+
+    def fail_index(_snapshot_id):
+        raise SnapshotError("search index preparation failed", "SEARCH_INDEX_UNAVAILABLE", 503)
+
+    monkeypatch.setattr(service, "_prepare_snapshot_search_index", fail_index)
+    with pytest.raises(SnapshotError, match="search index preparation failed"):
+        service.publish(
+            created["candidate"]["candidate_id"],
+            actor,
+            PublishRequest(
+                contract_version="1",
+                idempotency_key="publish-index-failure",
+                approval_id=approval["approval_id"],
+                expected_current_snapshot_id=initial["snapshot_id"],
+                expected_current_release_sequence=1,
+                reason="Do not publish before the Search index is ready",
+            ),
+        )
+
+    head = snapshot_service.get_head("demo")
+    assert head["current_snapshot_id"] == initial["snapshot_id"]
+    assert head["current_visibility_manifest_id"] == initial["visibility_manifest_id"]
+    assert head["release_sequence"] == 1
+
+
 def test_review_publish_and_rollback_are_idempotent_and_release_sequence_is_monotonic(tmp_path):
     store, kb, actor, _, _, snapshot_service, initial = _setup(tmp_path)
     created = _make_candidate(
