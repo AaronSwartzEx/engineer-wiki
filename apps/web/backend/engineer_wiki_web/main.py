@@ -2120,6 +2120,17 @@ def create_run(
                     else "TRAE ACP DeepQuery Worker 由管理员独立启动。",
             }
 
+        if request.operation == "query":
+            chat = store.get_chat(
+                request.input.chat_id, owner_id=owner_id
+            )
+            if chat["knowledge_base_id"] != request.knowledge_base_id or chat["snapshot_id"] != request.input.snapshot_id:
+                raise RunStateConflict("Query 必须沿用所属 Chat 的固定 Wiki Snapshot", "CHAT_SNAPSHOT_CHANGED")
+            _require_snapshot_access(
+                principal, settings, knowledge_base, store,
+                chat.get("snapshot_id"), chat.get("visibility_manifest_id"),
+            )
+
         if request.operation == "deepquery":
             readiness = deepquery_status(knowledge_base, settings.workspace_root)
             if not readiness["ready"]:
