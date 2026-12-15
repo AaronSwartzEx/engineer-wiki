@@ -1356,6 +1356,26 @@ class PublicationService:
             "actor_principal_id","reason","created_at",
         )}
 
+    def _prepare_snapshot_search_index(self, snapshot_id: str) -> dict:
+        """Build the required immutable Search index before changing the Head."""
+        from .reader import load_snapshot_data
+        from .search import prepare_search_index
+
+        wiki_path = self.snapshot.wiki_relative_path(self.knowledge_base_id, snapshot_id)
+        indexed_kb = self.knowledge_base.model_copy(update={"path": wiki_path})
+        indexed_snapshot = load_snapshot_data(
+            indexed_kb, self.snapshot.workspace_root, use_cache=False
+        )
+        if indexed_snapshot["snapshot_id"] != snapshot_id:
+            raise SnapshotError(
+                "待发布 Snapshot 与 Reader 内容摘要不一致。",
+                "SNAPSHOT_INDEX_MISMATCH",
+                503,
+            )
+        return prepare_search_index(
+            indexed_kb, self.snapshot.workspace_root, indexed_snapshot
+        )
+
     def publish(
         self,
         candidate_id: str,
@@ -1371,6 +1391,18 @@ class PublicationService:
             self._validate_source_bindings(bundle["dependency"])
         elif bundle["dependency"].get("raw_source_ids"):
             raise SnapshotError("kb_readers Manifest 不能包含 Raw 依赖。", "VISIBILITY_MANIFEST_INVALID", 503)
+
+        # Check reviewer / publisher authority before allowing index creation
+        # for a not-yet-published Candidate. The final transaction repeats all
+        # state and permission checks before moving the Head.
+        self._preflight_candidate_access(candidate_id, actor, require_reviewer=True)
+        with self.run_store._connection() as connection:
+            user = self._active_user(connection, actor)
+            self._require_permission(
+                connection, actor, self.knowledge_base_id, "kb.publish",
+                is_system_admin=bool(user["is_admin"]),
+            )
+        self._prepare_snapshot_search_index(candidate["candidate_snapshot_id"])
 
         stale = False
         result = None
@@ -1611,6 +1643,17 @@ class PublicationService:
         )
         if target_bundle["visibility_manifest"]["visibility_mode"] not in {"source_intersection", "kb_readers"}:
             raise RunStateConflict("不能回滚到 quarantined Release。", "VISIBILITY_MANIFEST_INVALID")
+        with self.run_store._connection() as connection:
+            user = self._active_user(connection, actor)
+            self._require_permission(
+                connection, actor, self.knowledge_base_id, "kb.publish",
+                is_system_admin=bool(user["is_admin"]),
+            )
+            if target_bundle["visibility_manifest"]["visibility_mode"] == "source_intersection":
+                self._require_source_grants(
+                    connection, actor, target_bundle["dependency_manifest"].get("raw_source_ids", [])
+                )
+        self._prepare_snapshot_search_index(target["to_snapshot_id"])
 
         with self.run_store._transaction() as connection:
             user = self._active_user(connection, actor)
