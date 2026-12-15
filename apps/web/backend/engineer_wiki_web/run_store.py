@@ -1214,7 +1214,6 @@ class RunStore:
                 parent = self._get_row(connection, request.input.parent_run_id, owner_id)
                 if (
                     parent["wiki_snapshot_id"] != request.input.snapshot_id
-                    or not visibility_manifest_id
                     or parent["visibility_manifest_id"] != visibility_manifest_id
                 ):
                     raise RunStateConflict(
