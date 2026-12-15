@@ -516,6 +516,47 @@ def _require_raw_source_grants(
             raise _authorization_error(error) from error
 
 
+def _pinned_run_raw_source_ids(config: dict, principal: Principal) -> set[str]:
+    """Validate the immutable Raw allowlist stored with a DeepQuery Run."""
+    raw_sources = config.get("raw_sources")
+    if not isinstance(raw_sources, list) or not raw_sources:
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "RAW_ACCESS_DENIED", "permission": "raw.read"},
+        )
+    source_ids_list = []
+    for item in raw_sources:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
+            raise HTTPException(
+                status_code=403,
+                detail={"code": "RAW_ACCESS_DENIED", "permission": "raw.read"},
+            )
+        source_ids_list.append(item["id"])
+    source_ids = set(source_ids_list)
+    if len(source_ids) != len(source_ids_list):
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "RAW_ACCESS_DENIED", "permission": "raw.read"},
+        )
+
+    authorization = config.get("_authorization")
+    pinned_ids = authorization.get("raw_source_ids") if isinstance(authorization, dict) else None
+    if (
+        not isinstance(authorization, dict)
+        or authorization.get("principal_id") != principal.principal_id
+        or not isinstance(pinned_ids, list)
+        or not pinned_ids
+        or not all(isinstance(item, str) and item for item in pinned_ids)
+        or len(set(pinned_ids)) != len(pinned_ids)
+        or set(pinned_ids) != source_ids
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "RAW_ACCESS_DENIED", "permission": "raw.read"},
+        )
+    return source_ids
+
+
 def _require_run_access(principal: Principal, store: RunStore, run: dict) -> None:
     knowledge_base_id = run["knowledge_base_id"]
     _require_kb_permission(principal, knowledge_base_id)
@@ -523,21 +564,8 @@ def _require_run_access(principal: Principal, store: RunStore, run: dict) -> Non
     if run["operation"] != "deepquery":
         return
     config = store.get_run_config_snapshot(run["run_id"], owner_id=principal.principal_id)
-    raw_sources = config.get("raw_sources")
-    if not isinstance(raw_sources, list):
-        raise HTTPException(
-            status_code=403,
-            detail={"code": "RAW_ACCESS_DENIED", "permission": "raw.read"},
-        )
-    source_ids = {
-        item.get("id") for item in raw_sources
-        if isinstance(item, dict) and isinstance(item.get("id"), str)
-    }
-    if len(source_ids) != len(raw_sources):
-        raise HTTPException(
-            status_code=403,
-            detail={"code": "RAW_ACCESS_DENIED", "permission": "raw.read"},
-        )
+    source_ids = _pinned_run_raw_source_ids(config, principal)
+    raw_sources = config["raw_sources"]
     current_sources = {
         source.id: source.model_dump(mode="json") for source in current_kb.raw_sources
     }
@@ -969,9 +997,14 @@ def create_run(
                 config_snapshot=knowledge_base.model_dump(mode="json"), owner_id=owner_id,
             )
         else:
+            config_snapshot = knowledge_base.model_dump(mode="json")
+            config_snapshot["_authorization"] = {
+                "principal_id": principal.principal_id,
+                "raw_source_ids": sorted(source.id for source in knowledge_base.raw_sources),
+            }
             run, created = store.create_deepquery_run(
                 request,
-                config_snapshot=knowledge_base.model_dump(mode="json"), owner_id=owner_id,
+                config_snapshot=config_snapshot, owner_id=owner_id,
             )
     except ReaderError as error:
         raise _reader_error(error) from error
@@ -1050,6 +1083,12 @@ def get_deepquery_evidence_preview(
     raw_sources = config.get("raw_sources")
     source_id = citation.get("source_id")
     if not isinstance(raw_sources, list) or not isinstance(source_id, str):
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "RAW_ACCESS_DENIED", "permission": "raw.read"},
+        )
+    pinned_source_ids = _pinned_run_raw_source_ids(config, principal)
+    if source_id not in pinned_source_ids:
         raise HTTPException(
             status_code=403,
             detail={"code": "RAW_ACCESS_DENIED", "permission": "raw.read"},
