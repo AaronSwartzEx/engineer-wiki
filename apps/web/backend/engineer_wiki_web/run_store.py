@@ -139,9 +139,9 @@ class RunStore:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 version = int(connection.execute("PRAGMA user_version").fetchone()[0])
-                if version not in {0, 3, 4, 5, 6, 7, 8, 9, 10, 11}:
+                if version not in {0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}:
                     raise RunStoreError(f"Run Store schema {version} 不支持直接升级；请先备份并使用 v3 版本升级")
-                if version not in {4, 5, 6, 7, 8, 9, 10, 11}:
+                if version not in {4, 5, 6, 7, 8, 9, 10, 11, 12}:
                     table = "runs_v4" if version == 3 else "runs"
                     connection.execute(f"""CREATE TABLE {table} (
                         run_id TEXT PRIMARY KEY, knowledge_base_id TEXT NOT NULL,
@@ -227,6 +227,9 @@ class RunStore:
                 if version < 11:
                     self._upgrade_production_workers(connection)
                     connection.execute("PRAGMA user_version=11")
+                if version < 12:
+                    self._upgrade_review_publication(connection)
+                    connection.execute("PRAGMA user_version=12")
                 required = {
                     "runs", "run_events", "query_workers", "deepquery_workers",
                     "chat_sessions", "chat_turns", "browser_identities",
@@ -238,6 +241,7 @@ class RunStore:
                     "snapshots", "snapshot_dependency_manifests",
                     "snapshot_visibility_manifests", "knowledge_base_heads",
                     "release_events", "initial_import_requests",
+                    "review_rounds", "review_decisions",
                 }
                 tables = {row["name"] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 if not required.issubset(tables):
@@ -402,6 +406,114 @@ class RunStore:
             worker_id TEXT PRIMARY KEY,
             expires_at TEXT NOT NULL
         )""")
+
+
+    @staticmethod
+    def _upgrade_review_publication(connection: sqlite3.Connection) -> None:
+        """Persist immutable Review Rounds / Decisions and protect Release history."""
+        connection.execute("""CREATE TABLE IF NOT EXISTS review_rounds (
+            review_round_id TEXT PRIMARY KEY,
+            candidate_id TEXT NOT NULL REFERENCES candidates(candidate_id),
+            knowledge_base_id TEXT NOT NULL,
+            round_number INTEGER NOT NULL CHECK (round_number >= 1),
+            base_snapshot_id TEXT NOT NULL,
+            base_release_sequence INTEGER NOT NULL CHECK (base_release_sequence >= 1),
+            base_dependency_manifest_id TEXT NOT NULL,
+            base_visibility_manifest_id TEXT NOT NULL,
+            candidate_snapshot_id TEXT NOT NULL,
+            job_input_revision_set_id TEXT NOT NULL,
+            candidate_evidence_revision_set_id TEXT NOT NULL,
+            dependency_manifest_id TEXT NOT NULL,
+            visibility_manifest_id TEXT NOT NULL,
+            report_set_json TEXT NOT NULL,
+            policy_version TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN (
+                'open','approved','rejected','changes_requested','published','stale'
+            )),
+            created_at TEXT NOT NULL,
+            UNIQUE(candidate_id,round_number)
+        )""")
+        connection.execute("""CREATE TABLE IF NOT EXISTS review_decisions (
+            decision_id TEXT PRIMARY KEY,
+            approval_id TEXT UNIQUE,
+            review_round_id TEXT NOT NULL REFERENCES review_rounds(review_round_id),
+            candidate_id TEXT NOT NULL REFERENCES candidates(candidate_id),
+            decision TEXT NOT NULL CHECK (decision IN ('approve','reject','request_changes')),
+            principal_id TEXT NOT NULL,
+            base_snapshot_id TEXT NOT NULL,
+            base_release_sequence INTEGER NOT NULL CHECK (base_release_sequence >= 1),
+            base_dependency_manifest_id TEXT NOT NULL,
+            base_visibility_manifest_id TEXT NOT NULL,
+            candidate_snapshot_id TEXT NOT NULL,
+            job_input_revision_set_id TEXT NOT NULL,
+            candidate_evidence_revision_set_id TEXT NOT NULL,
+            dependency_manifest_id TEXT NOT NULL,
+            visibility_manifest_id TEXT NOT NULL,
+            report_set_json TEXT NOT NULL,
+            report_summary_json TEXT NOT NULL,
+            target_visibility_scope TEXT NOT NULL CHECK (
+                target_visibility_scope IN ('source_intersection','kb_readers')
+            ),
+            reason TEXT NOT NULL,
+            evidence_classifications_json TEXT NOT NULL,
+            waivers_json TEXT NOT NULL,
+            ai_review_acknowledgements_json TEXT NOT NULL,
+            dependency_reduction_approvals_json TEXT NOT NULL DEFAULT '[]',
+            idempotency_key TEXT NOT NULL,
+            request_digest TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE(candidate_id,idempotency_key),
+            CHECK ((decision='approve') = (approval_id IS NOT NULL))
+        )""")
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_review_rounds_kb_status ON review_rounds(knowledge_base_id,status,created_at)")
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_review_decisions_candidate_created ON review_decisions(candidate_id,created_at,decision_id)")
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_review_decisions_approval ON review_decisions(approval_id)")
+        connection.execute("""CREATE TRIGGER IF NOT EXISTS review_decisions_immutable_update
+            BEFORE UPDATE ON review_decisions
+            BEGIN
+                SELECT RAISE(ABORT, 'review decisions are immutable');
+            END""")
+        connection.execute("""CREATE TRIGGER IF NOT EXISTS review_decisions_immutable_delete
+            BEFORE DELETE ON review_decisions
+            BEGIN
+                SELECT RAISE(ABORT, 'review decisions are immutable');
+            END""")
+        connection.execute("""CREATE TRIGGER IF NOT EXISTS review_rounds_bindings_immutable
+            BEFORE UPDATE ON review_rounds
+            WHEN OLD.review_round_id IS NOT NEW.review_round_id
+              OR OLD.candidate_id IS NOT NEW.candidate_id
+              OR OLD.knowledge_base_id IS NOT NEW.knowledge_base_id
+              OR OLD.round_number IS NOT NEW.round_number
+              OR OLD.base_snapshot_id IS NOT NEW.base_snapshot_id
+              OR OLD.base_release_sequence IS NOT NEW.base_release_sequence
+              OR OLD.base_dependency_manifest_id IS NOT NEW.base_dependency_manifest_id
+              OR OLD.base_visibility_manifest_id IS NOT NEW.base_visibility_manifest_id
+              OR OLD.candidate_snapshot_id IS NOT NEW.candidate_snapshot_id
+              OR OLD.job_input_revision_set_id IS NOT NEW.job_input_revision_set_id
+              OR OLD.candidate_evidence_revision_set_id IS NOT NEW.candidate_evidence_revision_set_id
+              OR OLD.dependency_manifest_id IS NOT NEW.dependency_manifest_id
+              OR OLD.visibility_manifest_id IS NOT NEW.visibility_manifest_id
+              OR OLD.report_set_json IS NOT NEW.report_set_json
+              OR OLD.policy_version IS NOT NEW.policy_version
+              OR OLD.created_at IS NOT NEW.created_at
+            BEGIN
+                SELECT RAISE(ABORT, 'review round bindings are immutable');
+            END""")
+        connection.execute("""CREATE TRIGGER IF NOT EXISTS review_rounds_immutable_delete
+            BEFORE DELETE ON review_rounds
+            BEGIN
+                SELECT RAISE(ABORT, 'review rounds are immutable');
+            END""")
+        connection.execute("""CREATE TRIGGER IF NOT EXISTS release_events_immutable_update
+            BEFORE UPDATE ON release_events
+            BEGIN
+                SELECT RAISE(ABORT, 'release events are immutable');
+            END""")
+        connection.execute("""CREATE TRIGGER IF NOT EXISTS release_events_immutable_delete
+            BEFORE DELETE ON release_events
+            BEGIN
+                SELECT RAISE(ABORT, 'release events are immutable');
+            END""")
 
     @staticmethod
     def _upgrade_snapshot_publication(connection: sqlite3.Connection) -> None:
