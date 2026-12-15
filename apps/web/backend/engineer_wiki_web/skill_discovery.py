@@ -158,7 +158,7 @@ def _skill_tree_fingerprint(skill_dir: Path) -> str:
             raise ValueError("Skill 目录包含符号链接或重解析点")
         encoded_path = relative.encode("utf-8")
         if stat.S_ISDIR(info.st_mode):
-            digest.update(b"D\\0" + len(encoded_path).to_bytes(4, "big") + encoded_path)
+            digest.update(b"D\0" + len(encoded_path).to_bytes(4, "big") + encoded_path)
             continue
         if not stat.S_ISREG(info.st_mode):
             raise ValueError("Skill 目录包含非普通文件")
@@ -176,7 +176,7 @@ def _skill_tree_fingerprint(skill_dir: Path) -> str:
         if total_bytes > 2 * 1024 * 1024:
             raise ValueError("Skill 总大小超过 2 MiB")
         digest.update(
-            b"F\\0"
+            b"F\0"
             + len(encoded_path).to_bytes(4, "big")
             + encoded_path
             + len(content).to_bytes(8, "big")
