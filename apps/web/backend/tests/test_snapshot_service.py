@@ -65,6 +65,7 @@ def test_initial_import_creates_immutable_snapshot_and_published_head(tmp_path):
 
     repeated = service.import_initial(kb, admin, request)
     assert repeated["created"] is False
+    assert repeated["no_op"] is True
     assert repeated["release_sequence"] == 1
 
     # Changes to the configured source directory do not mutate the published artifact.
