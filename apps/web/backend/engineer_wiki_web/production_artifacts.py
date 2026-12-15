@@ -8,7 +8,7 @@ import sqlite3
 import stat
 import uuid
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Callable
 
 from .models import KnowledgeBase
 from .snapshot_service import SnapshotError, SnapshotService, _json_digest
@@ -314,7 +314,11 @@ def freeze_candidate_snapshot(
     base_dependency: dict,
     base_snapshot_manifest: dict,
     raw_catalog,
+    *,
+    checkpoint: Callable[[], None] | None = None,
 ) -> dict:
+    if checkpoint is not None:
+        checkpoint()
     _, inventory, snapshot_id, _, total_bytes = service._inventory(candidate_wiki)
     if not any(path.lower().endswith(".md") for path in inventory):
         raise SnapshotError("候选 Wiki 至少需要一个 Markdown 页面。", "CANDIDATE_EMPTY_WIKI", 422)
@@ -343,13 +347,18 @@ def freeze_candidate_snapshot(
         staged_wiki.mkdir(parents=True)
         files = []
         for relative, (source, expected_digest) in sorted(inventory.items()):
+            if checkpoint is not None:
+                checkpoint()
             digest, size = service._copy_verified(
                 source,
                 staged_wiki.joinpath(*PurePosixPath(relative).parts),
                 expected_digest,
+                checkpoint=checkpoint,
             )
             files.append({"path": relative, "size": size, "sha256": digest})
 
+        if checkpoint is not None:
+            checkpoint()
         _, _, source_after, _, _ = service._inventory(candidate_wiki)
         _, _, copied_snapshot, _, copied_bytes = service._inventory(staged_wiki)
         if source_after != snapshot_id or copied_snapshot != snapshot_id or copied_bytes != total_bytes:
