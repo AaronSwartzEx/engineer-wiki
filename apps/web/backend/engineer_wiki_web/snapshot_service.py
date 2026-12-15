@@ -697,6 +697,7 @@ class SnapshotService:
             # immutable copy before publishing the initial Head; a failed build
             # must leave the configured source and published pointer untouched.
             if head_status == "published":
+                from .graph import build_graph
                 from .reader import load_snapshot_data
                 from .search import prepare_search_index
 
@@ -711,6 +712,13 @@ class SnapshotService:
                         503,
                     )
                 prepare_search_index(indexed_kb, self.workspace_root, indexed_snapshot)
+                graph_index = build_graph(indexed_kb, indexed_snapshot)
+                if graph_index.get("snapshot_id") != snapshot_id:
+                    raise SnapshotError(
+                        "Initial Import Graph Index 与 Artifact Store 不一致。",
+                        "SNAPSHOT_INDEX_MISMATCH",
+                        503,
+                    )
 
             request_payload = {
                 "knowledge_base_id": knowledge_base.knowledge_base_id,
