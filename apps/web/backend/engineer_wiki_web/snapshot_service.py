@@ -288,11 +288,11 @@ class SnapshotService:
                 pass
 
     @staticmethod
-    def _evidence_sources(markdown_path: Path) -> set[str]:
+    def _evidence_sources(markdown_path: Path) -> dict[str, set[str]]:
         try:
             lines = markdown_path.read_text(encoding="utf-8-sig").splitlines()
         except (OSError, UnicodeError):
-            return set()
+            return {}
         definitions: dict[str, str] = {}
         current_id: str | None = None
         for line in lines:
@@ -304,7 +304,7 @@ class SnapshotService:
                 definitions[current_id] += " " + line.strip()
             else:
                 current_id = None
-        sources: set[str] = set()
+        sources: dict[str, set[str]] = {}
         for body in definitions.values():
             if not re.search(r"\b(?:source|revision|locator)\s*=", body):
                 continue
@@ -314,14 +314,32 @@ class SnapshotService:
                 if match:
                     fields[match.group(1)] = match.group(2)
             if {"source", "revision", "locator"} <= fields.keys():
-                sources.add(fields["source"])
+                sources.setdefault(fields["source"], set()).add(fields["revision"])
         return sources
+
+    @staticmethod
+    def _raw_source_config_digest(source) -> str:
+        return _json_digest({
+            "id": source.id,
+            "adapter": source.adapter,
+            "location": source.location,
+            "ref": source.ref,
+        })
+
+    def raw_source_config_drift(self, head: dict, configured_sources: list) -> set[str]:
+        dependencies = head["dependency_manifest"]
+        expected = dependencies.get("source_config_digests", {})
+        current = {source.id: self._raw_source_config_digest(source) for source in configured_sources}
+        return {
+            source_id for source_id in dependencies.get("source_ids", [])
+            if expected.get(source_id) != current.get(source_id)
+        }
 
     def _classify_files(
         self,
         wiki_root: Path,
         inventory: dict[str, tuple[Path, str]],
-        configured_source_ids: set[str],
+        configured_sources: dict,
         declarations: dict[str, list[str]],
     ) -> tuple[dict, dict]:
         unknown_paths = set(declarations) - set(inventory)
@@ -331,8 +349,10 @@ class SnapshotService:
                 "IMPORT_CLASSIFICATION_INVALID",
                 422,
             )
+        configured_source_ids = set(configured_sources)
         path_dependencies = []
         all_dependencies: set[str] = set()
+        all_revision_refs: set[tuple[str, str]] = set()
         counts = {"raw": 0, "non_raw": 0, "unknown": 0}
         for relative in sorted(inventory):
             declared = declarations.get(relative, [])
@@ -345,27 +365,37 @@ class SnapshotService:
                     "IMPORT_CLASSIFICATION_INVALID",
                     422,
                 )
-            evidence_sources = (
+            evidence_revisions = (
                 self._evidence_sources(wiki_root.joinpath(*PurePosixPath(relative).parts))
-                if relative.lower().endswith(".md") else set()
+                if relative.lower().endswith(".md") else {}
             )
-            unavailable_evidence = evidence_sources - configured_source_ids
-            dependencies = set(declared) | (evidence_sources & configured_source_ids)
+            evidence_source_ids = set(evidence_revisions)
+            unavailable_evidence = evidence_source_ids - configured_source_ids
+            dependencies = set(declared) | (evidence_source_ids & configured_source_ids)
             if unavailable_evidence:
                 classification = "unknown"
-            elif evidence_sources:
+            elif evidence_source_ids:
                 classification = "raw"
             elif relative in declarations:
                 classification = "raw" if dependencies else "non_raw"
             else:
                 classification = "unknown"
+            revision_refs = [
+                {"source_id": source_id, "revision_id": revision_id}
+                for source_id in sorted(evidence_revisions)
+                for revision_id in sorted(evidence_revisions[source_id])
+            ]
+            all_revision_refs.update(
+                (item["source_id"], item["revision_id"]) for item in revision_refs
+            )
             counts[classification] += 1
             all_dependencies.update(dependencies)
             path_dependencies.append({
                 "path": relative,
                 "classification": classification,
                 "source_ids": sorted(dependencies),
-                "evidence_source_ids": sorted(evidence_sources),
+                "evidence_source_ids": sorted(evidence_source_ids),
+                "revision_refs": revision_refs,
             })
 
         classification_status = "unknown" if counts["unknown"] else "complete"
@@ -378,6 +408,14 @@ class SnapshotService:
             "manifest_version": 1,
             "snapshot_id": None,
             "path_dependencies": path_dependencies,
+            "revision_set": [
+                {"source_id": source_id, "revision_id": revision_id}
+                for source_id, revision_id in sorted(all_revision_refs)
+            ],
+            "source_config_digests": {
+                source_id: self._raw_source_config_digest(configured_sources[source_id])
+                for source_id in sorted(all_dependencies)
+            },
             "file_lineage": [],
             "dependency_reduction_approval_ids": [],
         }
@@ -505,7 +543,7 @@ class SnapshotService:
         if not any(path.lower().endswith(".md") for path in inventory):
             raise SnapshotError("Import Source 至少需要一个 Markdown 页面。", "IMPORT_EMPTY_WIKI", 422)
 
-        configured_source_ids = {source.id for source in knowledge_base.raw_sources}
+        configured_sources = {source.id: source for source in knowledge_base.raw_sources}
         import_id = "import_" + uuid.uuid4().hex
         staging_parent = self._ensure_directory(self.artifact_root / ".staging")
         staging_root = staging_parent / import_id
@@ -522,7 +560,7 @@ class SnapshotService:
             dependency_payload, visibility_payload = self._classify_files(
                 staged_snapshot / "wiki",
                 inventory,
-                configured_source_ids,
+                configured_sources,
                 request.file_classifications,
             )
             dependency_payload["snapshot_id"] = snapshot_id
@@ -604,6 +642,7 @@ class SnapshotService:
                 "dependency_manifest_id": dependency_id,
                 "visibility_manifest_id": visibility_id,
                 "reason": request.reason,
+                "contract_version": request.contract_version,
             }
             request_digest = _json_digest(request_payload)
             visibility_mode = visibility_manifest["visibility_mode"]
