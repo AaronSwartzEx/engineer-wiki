@@ -239,6 +239,8 @@ class ProductionJobStore:
         raw_source_ids: Iterable[str],
         job_input_revision_set_id: str,
         skill_fingerprint: str,
+        expected_base_snapshot_id: str | None = None,
+        expected_base_release_sequence: int | None = None,
     ) -> tuple[dict, bool]:
         """Create a Job and its first Attempt, pinning the current published Head.
 
@@ -247,6 +249,16 @@ class ProductionJobStore:
         """
         revision_set_id = _valid_hash(job_input_revision_set_id, "job_input_revision_set_id")
         skill_id = _valid_hash(skill_fingerprint, "skill_fingerprint")
+        if (expected_base_snapshot_id is None) != (expected_base_release_sequence is None):
+            raise ValueError("expected_base_snapshot_id 和 expected_base_release_sequence 必须同时提供")
+        expected_snapshot = (
+            _valid_hash(expected_base_snapshot_id, "expected_base_snapshot_id")
+            if expected_base_snapshot_id is not None else None
+        )
+        if expected_base_release_sequence is not None and (
+            type(expected_base_release_sequence) is not int or expected_base_release_sequence < 1
+        ):
+            raise ValueError("expected_base_release_sequence 必须是正整数")
         source_ids = list(raw_source_ids)
         if len(source_ids) != len(set(source_ids)):
             raise ValueError("raw_source_ids 不能包含重复 ID")
@@ -288,6 +300,14 @@ class ProductionJobStore:
                 raise RunStateConflict(
                     "Knowledge Base 尚未建立正式 Head；必须先完成受控 Import。",
                     code="KB_NOT_IMPORTED",
+                )
+            if expected_snapshot is not None and (
+                head["current_snapshot_id"] != expected_snapshot
+                or int(head["release_sequence"]) != expected_base_release_sequence
+            ):
+                raise RunStateConflict(
+                    "正式 Head 在 Raw Revision 固定期间已变化，请重新提交任务。",
+                    code="HEAD_CHANGED",
                 )
             base_snapshot_id = _valid_hash(head["current_snapshot_id"], "current_snapshot_id")
             base_release_sequence = int(head["release_sequence"])

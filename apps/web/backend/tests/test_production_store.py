@@ -468,3 +468,34 @@ def test_selected_paths_reject_traversal_and_duplicates():
             "operation": "update",
             "request": {"goal": "bad", "selected_paths": ["a.md", "a.md"]},
         })
+
+
+def test_job_creation_rejects_head_changed_after_input_preflight(tmp_path):
+    _, jobs = _store(tmp_path)
+
+    with pytest.raises(RunStateConflict) as error:
+        jobs.create_job(
+            _request(),
+            owner_id="legacy",
+            raw_source_ids=["source-a"],
+            job_input_revision_set_id="c" * 64,
+            skill_fingerprint="d" * 64,
+            expected_base_snapshot_id="a" * 64,
+            expected_base_release_sequence=9,
+        )
+
+    assert error.value.code == "HEAD_CHANGED"
+
+
+def test_job_creation_requires_expected_head_fields_as_a_pair(tmp_path):
+    _, jobs = _store(tmp_path)
+
+    with pytest.raises(ValueError, match="必须同时提供"):
+        jobs.create_job(
+            _request(),
+            owner_id="legacy",
+            raw_source_ids=["source-a"],
+            job_input_revision_set_id="c" * 64,
+            skill_fingerprint="d" * 64,
+            expected_base_snapshot_id="a" * 64,
+        )

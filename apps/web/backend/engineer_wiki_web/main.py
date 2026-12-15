@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 import sqlite3
 import secrets
+import tempfile
+from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -11,7 +13,7 @@ from urllib.parse import urlsplit
 
 from .config import load_config
 from .settings import Settings
-from .skill_discovery import discover_skills
+from .skill_discovery import discover_skill, discover_skills
 from .deepquery import deepquery_status
 from .validation import validate_knowledge_base
 from .reader import (
@@ -24,6 +26,10 @@ from .reader import (
 from .graph import GraphError, build_graph
 from .search import SearchError, search_snapshot
 from .run_models import ChatCreateRequest, DeepQueryRunCreateRequest, RunCreateRequest
+from .production_models import ProductionJobCreateRequest
+from .production_store import ProductionJobStore
+from .production_inputs import job_input_revision_set_id
+from .deepquery_snapshot import RawSnapshotError, build_raw_catalog, cleanup_raw_snapshot
 from .local_auth import (
     AuthenticationError,
     LocalAuthStore,
@@ -47,7 +53,7 @@ from .snapshot_service import InitialImportRequest, SnapshotError, SnapshotServi
 app = FastAPI(
     title="Engineer Wiki Web API",
     version="0.1.0",
-    description="只读工程知识浏览与问答 API",
+    description="工程知识浏览、问答与生产任务 API",
 )
 
 
@@ -839,6 +845,196 @@ def initial_import_knowledge_base(
         raise _run_store_http_error(error) from error
 
 
+@app.post("/api/v1/production-jobs", status_code=202)
+def create_production_job(
+    payload: ProductionJobCreateRequest,
+    principal: Principal = Depends(_principal_dependency),
+) -> dict:
+    settings, knowledge_base = _load_configured_knowledge_base(payload.knowledge_base_id)
+    _require_kb_permission(principal, payload.knowledge_base_id, "kb.produce")
+    if not knowledge_base.raw_sources:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "RAW_SOURCES_NOT_CONFIGURED", "message": "请先在 config.yaml 中配置至少一个 Raw Source。"},
+        )
+    _require_raw_source_grants(principal, knowledge_base)
+
+    run_store = _load_run_store(settings)
+    snapshot_service = SnapshotService(run_store, settings.workspace_root)
+    try:
+        head = snapshot_service.get_head(payload.knowledge_base_id)
+        if head is None:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "KB_NOT_IMPORTED", "message": "知识库尚未完成 Initial Import。"},
+            )
+        if head["status"] != "published":
+            raise HTTPException(
+                status_code=423,
+                detail={"code": "KB_QUARANTINED", "message": "知识库处于隔离状态，不能创建生产任务。"},
+            )
+        drifted = snapshot_service.raw_source_config_drift(head, knowledge_base.raw_sources)
+        if drifted:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "RAW_SOURCE_CONFIG_CHANGED",
+                    "message": "Raw Source 配置与当前正式版本不一致，请先完成受控的知识库更新。",
+                },
+            )
+
+        skill_name = "wiki-ingest" if payload.operation == "ingest" else "wiki-update"
+        skill = discover_skill(skill_name)
+        if skill["status"] != "available" or not skill.get("fingerprint"):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "PRODUCTION_SKILL_UNAVAILABLE",
+                    "message": f"{skill_name} Skill 不可用：{skill['message']}",
+                },
+            )
+
+        catalog = None
+        with tempfile.TemporaryDirectory(prefix="engineer-wiki-raw-pin-") as temporary:
+            try:
+                catalog = build_raw_catalog(
+                    knowledge_base,
+                    settings.workspace_root,
+                    Path(temporary) / "catalog",
+                )
+                raw_source_ids = sorted(catalog.sources)
+                configured_source_ids = sorted(source.id for source in knowledge_base.raw_sources)
+                if raw_source_ids != configured_source_ids:
+                    raise RawSnapshotError("Raw Catalog 与当前配置的来源集合不一致")
+                revision_set_id = job_input_revision_set_id(
+                    knowledge_base,
+                    catalog.manifest,
+                    settings.workspace_root,
+                )
+            finally:
+                if catalog is not None:
+                    cleanup_raw_snapshot(catalog.root)
+
+        latest_settings, latest_knowledge_base = _load_configured_knowledge_base(
+            payload.knowledge_base_id
+        )
+        if (
+            latest_settings.workspace_root != settings.workspace_root
+            or latest_knowledge_base.model_dump(mode="json")
+            != knowledge_base.model_dump(mode="json")
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "RAW_SOURCE_CONFIG_CHANGED",
+                    "message": "任务准备期间 Raw Source 或知识库配置发生变化，请重新提交。",
+                },
+            )
+        _require_kb_permission(principal, payload.knowledge_base_id, "kb.produce")
+        _require_raw_source_grants(principal, knowledge_base)
+
+        jobs = ProductionJobStore(run_store)
+        job, created = jobs.create_job(
+            payload,
+            owner_id=principal.principal_id,
+            raw_source_ids=raw_source_ids,
+            job_input_revision_set_id=revision_set_id,
+            skill_fingerprint=skill["fingerprint"],
+            expected_base_snapshot_id=head["current_snapshot_id"],
+            expected_base_release_sequence=head["release_sequence"],
+        )
+        return {
+            **job,
+            "created": created,
+            "runner_available": False,
+            "message": "任务已持久化并固定正式基线、Raw Revision Set 与 Skill 指纹；Production Worker 尚未启动，当前不会自动执行。",
+        }
+    except HTTPException:
+        raise
+    except SnapshotError as error:
+        raise HTTPException(
+            status_code=error.status_code,
+            detail={"code": error.code, "message": str(error)},
+        ) from error
+    except (RawSnapshotError, ValueError) as error:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "RAW_SOURCE_SNAPSHOT_FAILED",
+                "message": "无法安全固定当前 Raw Source Revision，请检查来源可读性和配置后重试。",
+            },
+        ) from error
+    except (IdempotencyConflict, RunStateConflict, RunNotFound) as error:
+        raise _run_store_http_error(error) from error
+    except (RunStoreError, OSError, sqlite3.Error) as error:
+        raise _run_store_http_error(error) from error
+
+
+@app.get("/api/v1/knowledge-bases/{knowledge_base_id}/production-jobs")
+def list_production_jobs(
+    knowledge_base_id: str,
+    limit: int = Query(default=50, ge=1, le=100),
+    principal: Principal = Depends(_principal_dependency),
+) -> dict:
+    settings, _ = _load_configured_knowledge_base(knowledge_base_id)
+    _require_kb_permission(principal, knowledge_base_id, "kb.produce")
+    jobs = ProductionJobStore(_load_run_store(settings))
+    try:
+        return {
+            "knowledge_base_id": knowledge_base_id,
+            "jobs": jobs.list_jobs(knowledge_base_id, owner_id=principal.principal_id, limit=limit),
+        }
+    except (RunStoreError, OSError, sqlite3.Error) as error:
+        raise _run_store_http_error(error) from error
+
+
+@app.get("/api/v1/production-jobs/{job_id}")
+def get_production_job(
+    job_id: str,
+    principal: Principal = Depends(_principal_dependency),
+) -> dict:
+    settings = Settings.from_project()
+    jobs = ProductionJobStore(_load_run_store(settings))
+    try:
+        job = jobs.get_job(job_id, owner_id=principal.principal_id)
+        _require_kb_permission(principal, job["knowledge_base_id"], "kb.produce")
+        return {**job, "runner_available": False}
+    except (RunStoreError, OSError, sqlite3.Error) as error:
+        raise _run_store_http_error(error) from error
+
+
+@app.get("/api/v1/production-jobs/{job_id}/events")
+def get_production_job_events(
+    job_id: str,
+    cursor: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=500),
+    principal: Principal = Depends(_principal_dependency),
+) -> dict:
+    settings = Settings.from_project()
+    jobs = ProductionJobStore(_load_run_store(settings))
+    try:
+        job = jobs.get_job(job_id, owner_id=principal.principal_id)
+        _require_kb_permission(principal, job["knowledge_base_id"], "kb.produce")
+        return jobs.list_events(job_id, owner_id=principal.principal_id, cursor=cursor, limit=limit)
+    except (RunStoreError, OSError, sqlite3.Error) as error:
+        raise _run_store_http_error(error) from error
+
+
+@app.post("/api/v1/production-jobs/{job_id}/cancel")
+def cancel_production_job(
+    job_id: str,
+    principal: Principal = Depends(_principal_dependency),
+) -> dict:
+    settings = Settings.from_project()
+    jobs = ProductionJobStore(_load_run_store(settings))
+    try:
+        job = jobs.get_job(job_id, owner_id=principal.principal_id)
+        _require_kb_permission(principal, job["knowledge_base_id"], "kb.produce")
+        return jobs.request_cancel(job_id, owner_id=principal.principal_id)
+    except (RunStoreError, OSError, sqlite3.Error) as error:
+        raise _run_store_http_error(error) from error
+
+
 @app.get("/api/v1/admin/users")
 def list_admin_users(
     actor: Principal = Depends(_authenticated_principal),
@@ -1085,9 +1281,9 @@ async def prevent_private_response_caching(request: Request, call_next):
     response = await call_next(request)
     path = request.url.path
     if path.startswith(("/api/v1/chats/", "/api/v1/runs", "/api/v1/session",
-                        "/api/v1/auth/", "/api/v1/admin/")) or (
+                        "/api/v1/auth/", "/api/v1/admin/", "/api/v1/production-jobs/")) or (
         path.startswith("/api/v1/knowledge-bases/") and
-        ("/chats" in path or "/deepquery-sessions" in path)
+        ("/chats" in path or "/deepquery-sessions" in path or "/production-jobs" in path)
     ):
         response.headers["Cache-Control"] = "no-store"
         response.headers.add_vary_header("Cookie")
