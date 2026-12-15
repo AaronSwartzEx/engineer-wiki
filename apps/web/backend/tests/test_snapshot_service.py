@@ -119,7 +119,7 @@ def test_unclassified_files_quarantine_the_initial_head(tmp_path):
 
     assert result["status"] == "quarantined"
     assert result["visibility_mode"] == "quarantined"
-    assert result["classification"] == {"raw": 0, "non_raw": 1, "unknown": 1}
+    assert result["classification"] == {"raw_derived": 0, "declared_non_raw": 1, "unknown": 1}
     assert service.get_head("demo")["status"] == "quarantined"
 
 
@@ -140,13 +140,13 @@ def test_evidence_sources_are_automatically_included_in_raw_dependencies(tmp_pat
     assert result["visibility_mode"] == "source_intersection"
     assert result["status"] == "published"
     head = service.get_head("demo")
-    assert head["dependency_manifest"]["source_ids"] == ["source-a"]
+    assert head["dependency_manifest"]["raw_source_ids"] == ["source-a"]
     assert head["dependency_manifest"]["revision_set"] == [{
         "source_id": "source-a",
         "revision_id": "0123456789abcdef0123456789abcdef01234567",
     }]
     assert "source-a" in head["dependency_manifest"]["source_config_digests"]
-    assert head["dependency_manifest"]["path_dependencies"][0]["classification"] == "raw"
+    assert head["dependency_manifest"]["path_dependencies"][0]["classification"] == "raw_derived"
 
 
 def test_unknown_evidence_source_is_quarantined(tmp_path):
