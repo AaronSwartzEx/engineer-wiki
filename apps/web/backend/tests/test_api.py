@@ -580,6 +580,7 @@ def test_create_deepquery_run_requires_explicit_authorization_and_worker_isolati
 
 
 def test_deepquery_run_rejects_result_references_outside_pinned_raw_sources(tmp_path, monkeypatch):
+    import json
     import yaml
     import engineer_wiki_web.deepquery as deepquery_module
     from engineer_wiki_web.run_store import RunStore
