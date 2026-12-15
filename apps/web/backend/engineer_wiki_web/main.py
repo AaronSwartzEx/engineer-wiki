@@ -27,6 +27,8 @@ from .graph import GraphError, build_graph
 from .search import SearchError, search_snapshot
 from .run_models import ChatCreateRequest, DeepQueryRunCreateRequest, RunCreateRequest
 from .production_models import ProductionJobCreateRequest
+from .publication_models import PublishRequest, ReviewDecisionRequest, RollbackRequest
+from .publication_service import PublicationService
 from .production_store import ProductionJobStore
 from .production_inputs import job_input_revision_set_id
 from .deepquery_snapshot import RawSnapshotError, build_raw_catalog, cleanup_raw_snapshot
@@ -1036,6 +1038,192 @@ def cancel_production_job(
         job = jobs.get_job(job_id, owner_id=principal.principal_id)
         _require_kb_permission(principal, job["knowledge_base_id"], "kb.produce")
         return jobs.request_cancel(job_id, owner_id=principal.principal_id)
+    except (RunStoreError, OSError, sqlite3.Error) as error:
+        raise _run_store_http_error(error) from error
+
+
+@app.get("/api/v1/knowledge-bases/{knowledge_base_id}/candidates")
+def list_review_candidates(
+    knowledge_base_id: str,
+    response: Response,
+    status: str | None = Query(default=None, max_length=32),
+    limit: int = Query(default=50, ge=1, le=100),
+    principal: Principal = Depends(_principal_dependency),
+) -> dict:
+    settings, knowledge_base = _load_configured_knowledge_base(knowledge_base_id)
+    _require_kb_permission(principal, knowledge_base_id, "kb.review")
+    try:
+        service = PublicationService(
+            _load_run_store(settings), settings.workspace_root, knowledge_base,
+        )
+        candidates = service.list_candidates(principal, status=status, limit=limit)
+        response.headers["Cache-Control"] = "no-store"
+        return {"knowledge_base_id": knowledge_base_id, "candidates": candidates}
+    except AuthorizationDenied as error:
+        raise _authorization_error(error) from error
+    except (RunStoreError, OSError, sqlite3.Error) as error:
+        raise _run_store_http_error(error) from error
+
+
+@app.get("/api/v1/candidates/{candidate_id}")
+def get_review_candidate(
+    candidate_id: str,
+    response: Response,
+    principal: Principal = Depends(_principal_dependency),
+) -> dict:
+    settings = Settings.from_project()
+    try:
+        with _load_run_store(settings)._connection() as connection:
+            row = connection.execute(
+                """SELECT knowledge_base_id FROM production_jobs
+                   WHERE job_id=(SELECT job_id FROM candidates WHERE candidate_id=?)""",
+                (candidate_id,),
+            ).fetchone()
+        if row is None:
+            raise RunNotFound("Candidate 不存在")
+        _, knowledge_base = _load_configured_knowledge_base(row["knowledge_base_id"])
+        service = PublicationService(
+            _load_run_store(settings), settings.workspace_root, knowledge_base,
+        )
+        result = service.get_candidate(candidate_id, principal)
+        response.headers["Cache-Control"] = "no-store"
+        return result
+    except AuthorizationDenied as error:
+        raise _authorization_error(error) from error
+    except SnapshotError as error:
+        raise HTTPException(
+            status_code=error.status_code,
+            detail={"code": error.code, "message": str(error)},
+        ) from error
+    except (RunStoreError, OSError, sqlite3.Error) as error:
+        raise _run_store_http_error(error) from error
+
+
+@app.post("/api/v1/candidates/{candidate_id}/review-decisions")
+def create_candidate_review_decision(
+    candidate_id: str,
+    payload: ReviewDecisionRequest,
+    request: Request,
+    principal: Principal = Depends(_principal_dependency),
+) -> dict:
+    _, csrf_cookie_name = _auth_cookie_names(request)
+    _check_auth_csrf(request, csrf_cookie_name)
+    settings = Settings.from_project()
+    try:
+        with _load_run_store(settings)._connection() as connection:
+            row = connection.execute(
+                """SELECT knowledge_base_id FROM production_jobs
+                   WHERE job_id=(SELECT job_id FROM candidates WHERE candidate_id=?)""",
+                (candidate_id,),
+            ).fetchone()
+        if row is None:
+            raise RunNotFound("Candidate 不存在")
+        _, knowledge_base = _load_configured_knowledge_base(row["knowledge_base_id"])
+        service = PublicationService(
+            _load_run_store(settings), settings.workspace_root, knowledge_base,
+        )
+        return service.submit_review_decision(candidate_id, principal, payload)
+    except AuthorizationDenied as error:
+        raise _authorization_error(error) from error
+    except SnapshotError as error:
+        raise HTTPException(
+            status_code=error.status_code,
+            detail={"code": error.code, "message": str(error)},
+        ) from error
+    except (IdempotencyConflict, RunStateConflict, RunNotFound) as error:
+        raise _run_store_http_error(error) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail={"code": "INVALID_REVIEW_DECISION", "message": str(error)}) from error
+    except (RunStoreError, OSError, sqlite3.Error) as error:
+        raise _run_store_http_error(error) from error
+
+
+@app.post("/api/v1/candidates/{candidate_id}/publish")
+def publish_candidate(
+    candidate_id: str,
+    payload: PublishRequest,
+    request: Request,
+    principal: Principal = Depends(_principal_dependency),
+) -> dict:
+    _, csrf_cookie_name = _auth_cookie_names(request)
+    _check_auth_csrf(request, csrf_cookie_name)
+    settings = Settings.from_project()
+    try:
+        with _load_run_store(settings)._connection() as connection:
+            row = connection.execute(
+                """SELECT knowledge_base_id FROM production_jobs
+                   WHERE job_id=(SELECT job_id FROM candidates WHERE candidate_id=?)""",
+                (candidate_id,),
+            ).fetchone()
+        if row is None:
+            raise RunNotFound("Candidate 不存在")
+        _, knowledge_base = _load_configured_knowledge_base(row["knowledge_base_id"])
+        service = PublicationService(
+            _load_run_store(settings), settings.workspace_root, knowledge_base,
+        )
+        return service.publish(candidate_id, principal, payload)
+    except AuthorizationDenied as error:
+        raise _authorization_error(error) from error
+    except SnapshotError as error:
+        raise HTTPException(
+            status_code=error.status_code,
+            detail={"code": error.code, "message": str(error)},
+        ) from error
+    except (IdempotencyConflict, RunStateConflict, RunNotFound) as error:
+        raise _run_store_http_error(error) from error
+    except (RunStoreError, OSError, sqlite3.Error) as error:
+        raise _run_store_http_error(error) from error
+
+
+@app.get("/api/v1/knowledge-bases/{knowledge_base_id}/releases")
+def list_knowledge_base_releases(
+    knowledge_base_id: str,
+    response: Response,
+    limit: int = Query(default=100, ge=1, le=500),
+    principal: Principal = Depends(_principal_dependency),
+) -> dict:
+    settings, knowledge_base = _load_configured_knowledge_base(knowledge_base_id)
+    _require_kb_permission(principal, knowledge_base_id, "kb.read")
+    try:
+        service = PublicationService(
+            _load_run_store(settings), settings.workspace_root, knowledge_base,
+        )
+        result = service.list_releases(limit=limit)
+        response.headers["Cache-Control"] = "no-store"
+        return result
+    except SnapshotError as error:
+        raise HTTPException(
+            status_code=error.status_code,
+            detail={"code": error.code, "message": str(error)},
+        ) from error
+    except (RunStoreError, OSError, sqlite3.Error) as error:
+        raise _run_store_http_error(error) from error
+
+
+@app.post("/api/v1/knowledge-bases/{knowledge_base_id}/rollback")
+def rollback_knowledge_base(
+    knowledge_base_id: str,
+    payload: RollbackRequest,
+    request: Request,
+    principal: Principal = Depends(_principal_dependency),
+) -> dict:
+    _, csrf_cookie_name = _auth_cookie_names(request)
+    _check_auth_csrf(request, csrf_cookie_name)
+    settings, knowledge_base = _load_configured_knowledge_base(knowledge_base_id)
+    try:
+        service = PublicationService(
+            _load_run_store(settings), settings.workspace_root, knowledge_base,
+        )
+        return service.rollback(principal, payload)
+    except AuthorizationDenied as error:
+        raise _authorization_error(error) from error
+    except SnapshotError as error:
+        raise HTTPException(
+            status_code=error.status_code,
+            detail={"code": error.code, "message": str(error)},
+        ) from error
+    except (IdempotencyConflict, RunStateConflict, RunNotFound) as error:
+        raise _run_store_http_error(error) from error
     except (RunStoreError, OSError, sqlite3.Error) as error:
         raise _run_store_http_error(error) from error
 
