@@ -104,7 +104,7 @@ def authenticated_client(
                 ),
             )
         except SnapshotError as error:
-            if error.code not in {"KB_ALREADY_IMPORTED", "IMPORT_LINT_BLOCKED", "IMPORT_EMPTY_WIKI"}:
+            if error.code not in {"KB_ALREADY_IMPORTED", "IMPORT_LINT_BLOCKED", "IMPORT_EMPTY_WIKI", "IMPORT_INVENTORY_BLOCKED", "IMPORT_SOURCE_UNAVAILABLE"}:
                 raise
 
     client = TestClient(__import__("engineer_wiki_web.main", fromlist=["app"]).app, base_url=base_url)
