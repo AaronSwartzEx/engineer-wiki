@@ -1,0 +1,151 @@
+from pathlib import Path
+from types import SimpleNamespace
+
+from engineer_wiki_web.models import KnowledgeBase
+from engineer_wiki_web.production_artifacts import build_candidate_manifests
+
+
+class _Service:
+    POLICY_VERSION = "visibility-v1"
+
+    @staticmethod
+    def _raw_source_config_digest(source):
+        return "sha256:" + ("1" if source.id == "source-a" else "2") * 64
+
+
+def _kb():
+    return KnowledgeBase.model_validate({
+        "knowledge_base_id": "demo",
+        "display_name": "Demo Wiki",
+        "path": "knowledge/wiki",
+        "raw_sources": [{
+            "id": "source-a",
+            "adapter": "filesystem",
+            "location": "raw/source-a",
+        }],
+    })
+
+
+def _raw_catalog():
+    return SimpleNamespace(
+        sources={
+            "source-a": SimpleNamespace(
+                source_id="source-a",
+                adapter="filesystem",
+                revision="sha256:" + "b" * 64,
+                files={},
+                git_repositories={},
+            )
+        }
+    )
+
+
+def test_candidate_keeps_raw_dependencies_and_quarantines_new_unreferenced_files(tmp_path):
+    existing = tmp_path / "overview.md"
+    existing.write_text("# Updated overview\n", encoding="utf-8")
+    new_page = tmp_path / "new.md"
+    new_page.write_text("# New page without evidence\n", encoding="utf-8")
+    old_revision = "sha256:" + "f" * 64
+    base_dependency = {
+        "snapshot_id": "sha256:" + "a" * 64,
+        "path_dependencies": [{
+            "path": "overview.md",
+            "classification": "raw_derived",
+            "raw_source_ids": ["source-a"],
+            "evidence_source_ids": ["source-a"],
+            "evidence_refs": [{
+                "source_id": "source-a",
+                "revision_id": old_revision,
+                "locator": "filesystem.line_range(src/readme.md#L1-L2)",
+            }],
+            "revision_refs": [{
+                "source_id": "source-a",
+                "revision_id": old_revision,
+            }],
+        }],
+    }
+    base_manifest = {
+        "files": [{"path": "overview.md", "sha256": "a" * 64}],
+    }
+    inventory = {
+        "overview.md": (existing, "b" * 64),
+        "new.md": (new_page, "c" * 64),
+    }
+
+    dependency, visibility, evidence_set_id = build_candidate_manifests(
+        _Service(), _kb(), base_dependency, base_manifest, inventory,
+        "sha256:" + "d" * 64, _raw_catalog(),
+    )
+
+    by_path = {item["path"]: item for item in dependency["path_dependencies"]}
+    assert by_path["overview.md"]["classification"] == "raw_derived"
+    assert by_path["overview.md"]["raw_source_ids"] == ["source-a"]
+    assert by_path["overview.md"]["evidence_refs"][0]["revision_id"] == old_revision
+    assert by_path["new.md"]["classification"] == "unknown"
+    assert dependency["unknown_paths"] == ["new.md"]
+    assert dependency["raw_source_ids"] == ["source-a"]
+    assert dependency["candidate_evidence_revision_set_id"] == evidence_set_id
+    assert evidence_set_id.startswith("sha256:")
+    assert visibility["visibility_mode"] == "quarantined"
+
+
+def test_modified_declared_non_raw_file_is_not_implicitly_declassified(tmp_path):
+    page = tmp_path / "overview.md"
+    page.write_text("# Changed content\n", encoding="utf-8")
+    base_dependency = {
+        "snapshot_id": "sha256:" + "a" * 64,
+        "path_dependencies": [{
+            "path": "overview.md",
+            "classification": "declared_non_raw",
+            "raw_source_ids": [],
+            "evidence_source_ids": [],
+            "evidence_refs": [],
+            "revision_refs": [],
+        }],
+    }
+    base_manifest = {"files": [{"path": "overview.md", "sha256": "a" * 64}]}
+
+    dependency, visibility, _ = build_candidate_manifests(
+        _Service(), _kb(), base_dependency, base_manifest,
+        {"overview.md": (page, "b" * 64)},
+        "sha256:" + "d" * 64, _raw_catalog(),
+    )
+
+    assert dependency["unknown_paths"] == ["overview.md"]
+    assert dependency["path_dependencies"][0]["classification"] == "unknown"
+    assert visibility["visibility_mode"] == "quarantined"
+
+
+def test_unique_content_move_inherits_base_raw_dependency(tmp_path):
+    moved = tmp_path / "moved.md"
+    moved.write_text("# Same content\n", encoding="utf-8")
+    revision = "sha256:" + "f" * 64
+    base_dependency = {
+        "snapshot_id": "sha256:" + "a" * 64,
+        "path_dependencies": [{
+            "path": "old.md",
+            "classification": "raw_derived",
+            "raw_source_ids": ["source-a"],
+            "evidence_source_ids": ["source-a"],
+            "evidence_refs": [{
+                "source_id": "source-a",
+                "revision_id": revision,
+                "locator": "filesystem.line_range(src/readme.md#L1-L2)",
+            }],
+            "revision_refs": [{
+                "source_id": "source-a",
+                "revision_id": revision,
+            }],
+        }],
+    }
+    base_manifest = {"files": [{"path": "old.md", "sha256": "a" * 64}]}
+
+    dependency, _, _ = build_candidate_manifests(
+        _Service(), _kb(), base_dependency, base_manifest,
+        {"moved.md": (moved, "a" * 64)},
+        "sha256:" + "d" * 64, _raw_catalog(),
+    )
+
+    assert dependency["path_dependencies"][0]["classification"] == "raw_derived"
+    assert dependency["file_lineage"][0]["base_path"] == "old.md"
+    assert dependency["file_lineage"][0]["relation"] == "moved"
