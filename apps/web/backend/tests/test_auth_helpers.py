@@ -43,7 +43,13 @@ def authenticated_client(
     elif username == admin_user["username"]:
         user = admin_user
     else:
-        user = auth.create_user(username, password, display_name=username)
+        user = auth.create_user(
+            username,
+            password,
+            actor_principal_id=admin.principal_id,
+            reason="Automated test fixture account",
+            display_name=username,
+        )
 
     config_path = workspace / "config.yaml"
     config = {}
