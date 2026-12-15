@@ -1029,7 +1029,11 @@ class RunStore:
                     "DEEPQUERY_PARENT_NOT_READY",
                 )
             parent_result = json.loads(parent_row["query_result_json"])
-            if parent_result.get("wiki_snapshot_id") != snapshot_id:
+            if (
+                parent_result.get("wiki_snapshot_id") != snapshot_id
+                or not parent_row["visibility_manifest_id"]
+                or parent_result.get("visibility_manifest_id") != parent_row["visibility_manifest_id"]
+            ):
                 raise RunStateConflict(
                     "追问必须沿用整条调查链的 Wiki Snapshot；快照变化后请新建调查",
                     "DEEPQUERY_PARENT_SNAPSHOT_CHANGED",
@@ -1210,6 +1214,23 @@ class RunStore:
             row = self._require_worker_lease(connection, run_id, worker_id, {"running"})
             if row["operation"] != "deepquery":
                 raise RunStateConflict("不能使用 DeepQuery 结果完成其他操作")
+            if (
+                not row["wiki_snapshot_id"]
+                or not row["visibility_manifest_id"]
+                or result.get("wiki_snapshot_id") != row["wiki_snapshot_id"]
+                or (result.get("visibility_manifest_id") not in {None, row["visibility_manifest_id"]})
+            ):
+                raise RunStateConflict("DeepQuery 结果未绑定准确的 Snapshot / Visibility Manifest")
+            result["visibility_manifest_id"] = row["visibility_manifest_id"]
+            citations = result.get("citations", [])
+            if not isinstance(citations, list) or any(not isinstance(item, dict) for item in citations):
+                raise RunStateConflict("DeepQuery Citation 列表无效")
+            for citation in citations:
+                citation["wiki_snapshot_id"] = row["wiki_snapshot_id"]
+                citation["visibility_manifest_id"] = row["visibility_manifest_id"]
+            encoded = json.dumps(result, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            if len(encoded.encode("utf-8")) > 1024 * 1024:
+                raise RunStateConflict("DeepQuery 结果超过安全上限")
             connection.execute(
                 """UPDATE runs SET execution_status='completed',stage='finished',
                    outcome=?,query_result_json=?,completed_at=?,updated_at=?,
@@ -1706,15 +1727,33 @@ class RunStore:
         now = _timestamp()
         with self._transaction() as connection:
             self._require_worker_lease(connection, run_id, worker_id, {"running"})
-            chat = connection.execute("""SELECT c.snapshot_id FROM chat_turns t
+            row = self._require_worker_lease(connection, run_id, worker_id, {"running"})
+            chat = connection.execute("""SELECT c.snapshot_id,c.visibility_manifest_id FROM chat_turns t
                 JOIN chat_sessions c ON c.chat_id=t.chat_id WHERE t.run_id=?""", (run_id,)).fetchone()
-            if chat is None or validated.snapshot_id != chat["snapshot_id"]:
-                raise RunStateConflict("Query 结果未绑定当前快照")
+            if (
+                chat is None
+                or validated.snapshot_id != chat["snapshot_id"]
+                or row["wiki_snapshot_id"] != chat["snapshot_id"]
+                or not chat["visibility_manifest_id"]
+                or row["visibility_manifest_id"] != chat["visibility_manifest_id"]
+            ):
+                raise RunStateConflict("Query 结果未绑定准确的 Snapshot / Visibility Manifest")
+            result_payload = validated.model_dump(mode="json")
+            result_payload["visibility_manifest_id"] = row["visibility_manifest_id"]
+            result_payload["citations"] = [
+                {
+                    **citation,
+                    "snapshot_id": row["wiki_snapshot_id"],
+                    "visibility_manifest_id": row["visibility_manifest_id"],
+                }
+                for citation in result_payload["citations"]
+            ]
+            encoded_result = json.dumps(result_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
             connection.execute(
                 """UPDATE runs SET execution_status='completed', stage='finished',
                    outcome=?, query_result_json=?, completed_at=?, updated_at=?,
                    lease_owner=NULL, lease_expires_at=NULL WHERE run_id=?""",
-                (validated.outcome, validated.model_dump_json(), now, now, run_id),
+                (validated.outcome, encoded_result, now, now, run_id),
             )
             connection.execute("UPDATE chat_turns SET acp_session_id=?, cwd=?, preview='' WHERE run_id=?",
                                (acp_session_id, cwd, run_id))
