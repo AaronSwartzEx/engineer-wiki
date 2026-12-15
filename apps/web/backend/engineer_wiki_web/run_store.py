@@ -263,9 +263,18 @@ class RunStore:
         Existing rows deliberately remain NULL: a migration cannot infer which
         historical Visibility Manifest was actually used.
         """
-        connection.execute("ALTER TABLE chat_sessions ADD COLUMN visibility_manifest_id TEXT")
-        connection.execute("ALTER TABLE runs ADD COLUMN wiki_snapshot_id TEXT")
-        connection.execute("ALTER TABLE runs ADD COLUMN visibility_manifest_id TEXT")
+        chat_columns = {
+            row["name"] for row in connection.execute("PRAGMA table_info(chat_sessions)")
+        }
+        run_columns = {
+            row["name"] for row in connection.execute("PRAGMA table_info(runs)")
+        }
+        if "visibility_manifest_id" not in chat_columns:
+            connection.execute("ALTER TABLE chat_sessions ADD COLUMN visibility_manifest_id TEXT")
+        if "wiki_snapshot_id" not in run_columns:
+            connection.execute("ALTER TABLE runs ADD COLUMN wiki_snapshot_id TEXT")
+        if "visibility_manifest_id" not in run_columns:
+            connection.execute("ALTER TABLE runs ADD COLUMN visibility_manifest_id TEXT")
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_runs_wiki_binding "
             "ON runs(knowledge_base_id,wiki_snapshot_id,visibility_manifest_id)"
