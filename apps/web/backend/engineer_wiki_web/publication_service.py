@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 import sqlite3
 import uuid
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from .authorization import AuthorizationDenied, AuthorizationStore, Principal
@@ -423,6 +424,27 @@ class PublicationService:
 
     def _load_candidate_bundle(self, candidate_id: str) -> dict:
         candidate = self._candidate_context(candidate_id)
+        with self.run_store._connection() as connection:
+            base_release = connection.execute(
+                """SELECT * FROM release_events
+                   WHERE knowledge_base_id=? AND sequence=? AND to_snapshot_id=?""",
+                (
+                    self.knowledge_base_id,
+                    candidate["base_release_sequence"],
+                    candidate["base_snapshot_id"],
+                ),
+            ).fetchone()
+        if base_release is None:
+            raise RunStateConflict(
+                "Candidate Base Release 不存在或与冻结基线不一致。",
+                "APPROVAL_STALE",
+            )
+        base_artifact_bundle = self._load_snapshot_bundle(
+            candidate["base_snapshot_id"],
+            base_release["target_visibility_manifest_id"],
+        )
+        if base_artifact_bundle["visibility_manifest"].get("visibility_mode") == "quarantined":
+            raise RunStateConflict("隔离状态的 Base Snapshot 不允许进入 Review。", "KB_QUARANTINED")
         artifact_bundle = self._load_snapshot_bundle(
             candidate["candidate_snapshot_id"],
             candidate["visibility_manifest_id"],
@@ -476,6 +498,11 @@ class PublicationService:
             "artifact_bundle": artifact_bundle,
             "dependency": artifact_bundle["dependency_manifest"],
             "visibility": artifact_bundle["visibility_manifest"],
+            "base_artifact_bundle": base_artifact_bundle,
+            "base_dependency": base_artifact_bundle["dependency_manifest"],
+            "base_visibility": base_artifact_bundle["visibility_manifest"],
+            "base_dependency_manifest_id": base_artifact_bundle["dependency_row"]["dependency_manifest_id"],
+            "base_visibility_manifest_id": base_artifact_bundle["visibility_row"]["visibility_manifest_id"],
             "reports": reports,
             "report_rows": report_rows,
             "report_set": report_set,
@@ -496,6 +523,8 @@ class PublicationService:
         bindings = (
             candidate["base_snapshot_id"],
             candidate["base_release_sequence"],
+            bundle["base_dependency_manifest_id"],
+            bundle["base_visibility_manifest_id"],
             candidate["candidate_snapshot_id"],
             candidate["job_input_revision_set_id"],
             candidate["candidate_evidence_revision_set_id"],
@@ -509,14 +538,14 @@ class PublicationService:
             connection.execute(
                 """INSERT INTO review_rounds (
                     review_round_id,candidate_id,knowledge_base_id,round_number,
-                    base_snapshot_id,base_release_sequence,candidate_snapshot_id,
-                    job_input_revision_set_id,candidate_evidence_revision_set_id,
-                    dependency_manifest_id,visibility_manifest_id,report_set_json,
-                    policy_version,status,created_at
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'open',?)""",
+                    base_snapshot_id,base_release_sequence,base_dependency_manifest_id,
+                    base_visibility_manifest_id,candidate_snapshot_id,job_input_revision_set_id,
+                    candidate_evidence_revision_set_id,dependency_manifest_id,visibility_manifest_id,
+                    report_set_json,policy_version,status,created_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'open',?)""",
                 (
                     round_id,candidate["candidate_id"],self.knowledge_base_id,1,
-                    *bindings[:7],bindings[7],self.POLICY_VERSION,now,
+                    *bindings[:9],bindings[9],self.POLICY_VERSION,now,
                 ),
             )
             row = connection.execute(
@@ -526,6 +555,7 @@ class PublicationService:
         else:
             actual = (
                 row["base_snapshot_id"], row["base_release_sequence"],
+                row["base_dependency_manifest_id"], row["base_visibility_manifest_id"],
                 row["candidate_snapshot_id"], row["job_input_revision_set_id"],
                 row["candidate_evidence_revision_set_id"], row["dependency_manifest_id"],
                 row["visibility_manifest_id"], row["report_set_json"],
@@ -558,18 +588,117 @@ class PublicationService:
         )
         if not reviewer and not owner_producer:
             raise AuthorizationDenied("kb.review")
-        if bundle["visibility"].get("visibility_mode") == "source_intersection":
-            self._require_source_grants(connection, actor, bundle["dependency"].get("raw_source_ids", []))
-        elif bundle["visibility"].get("visibility_mode") != "kb_readers":
+        if bundle["visibility"].get("visibility_mode") not in {"source_intersection", "kb_readers"}:
             raise RunStateConflict("隔离 Candidate 不可作为普通审核对象读取。", "KB_QUARANTINED")
+        if bundle["base_visibility"].get("visibility_mode") == "source_intersection":
+            self._require_source_grants(
+                connection, actor, bundle["base_dependency"].get("raw_source_ids", []),
+            )
+        elif bundle["base_visibility"].get("visibility_mode") != "kb_readers":
+            raise RunStateConflict("Base Snapshot 处于隔离状态，不能读取 Candidate Diff。", "KB_QUARANTINED")
+        if bundle["visibility"].get("visibility_mode") == "source_intersection":
+            self._require_source_grants(
+                connection, actor, bundle["dependency"].get("raw_source_ids", []),
+            )
 
-    def get_candidate(self, candidate_id: str, actor: Principal) -> dict:
+    def _build_candidate_diff(self, bundle: dict) -> dict:
+        base_manifest = bundle["base_artifact_bundle"]["snapshot_manifest"]
+        candidate_manifest = bundle["artifact_bundle"]["snapshot_manifest"]
+        base_files = {item["path"]: item for item in base_manifest.get("files", [])}
+        candidate_files = {item["path"]: item for item in candidate_manifest.get("files", [])}
+        paths = sorted(set(base_files) | set(candidate_files))
+        changes = []
+        counts = {"added": 0, "modified": 0, "deleted": 0}
+        diff_budget = 512 * 1024
+        max_text_file = 256 * 1024
+        max_files = 100
+        truncated = False
+
+        def read_markdown(root: Path, relative: str, size: int) -> str | None:
+            if not relative.lower().endswith(".md") or size > max_text_file:
+                return None
+            safe_relative = PurePosixPath(relative)
+            if safe_relative.is_absolute() or any(part in {"", ".", ".."} for part in safe_relative.parts):
+                raise SnapshotError("Snapshot Diff 路径不安全。", "SNAPSHOT_PATH_UNSAFE", 503)
+            source = root.joinpath(*safe_relative.parts)
+            self.snapshot._assert_safe_artifact_path(source, expect_directory=False)
+            try:
+                return source.read_text(encoding="utf-8-sig")
+            except (UnicodeError, OSError):
+                return None
+
+        for relative in paths:
+            before = base_files.get(relative)
+            after = candidate_files.get(relative)
+            if before is None:
+                change_type = "added"
+            elif after is None:
+                change_type = "deleted"
+            elif before.get("sha256") != after.get("sha256"):
+                change_type = "modified"
+            else:
+                continue
+            counts[change_type] += 1
+            if len(changes) >= max_files:
+                truncated = True
+                continue
+            item = {
+                "path": relative,
+                "change_type": change_type,
+                "base_sha256": before.get("sha256") if before else None,
+                "candidate_sha256": after.get("sha256") if after else None,
+                "diff": None,
+                "diff_unavailable_reason": None,
+            }
+            base_size = int(before.get("size", 0)) if before else 0
+            candidate_size = int(after.get("size", 0)) if after else 0
+            if not relative.lower().endswith(".md"):
+                item["diff_unavailable_reason"] = "仅对 Markdown 文件提供文本 Diff。"
+            elif max(base_size, candidate_size) > max_text_file:
+                item["diff_unavailable_reason"] = "文件超过文本 Diff 大小上限。"
+            elif diff_budget <= 0:
+                item["diff_unavailable_reason"] = "Candidate Diff 总量超过展示上限。"
+                truncated = True
+            else:
+                old_text = read_markdown(
+                    bundle["base_artifact_bundle"]["wiki_root"], relative, base_size,
+                ) if before else ""
+                new_text = read_markdown(
+                    bundle["artifact_bundle"]["wiki_root"], relative, candidate_size,
+                ) if after else ""
+                if old_text is None or new_text is None:
+                    item["diff_unavailable_reason"] = "文件不是有效 UTF-8 Markdown 或无法安全读取。"
+                else:
+                    diff_text = "".join(difflib.unified_diff(
+                        old_text.splitlines(keepends=True),
+                        new_text.splitlines(keepends=True),
+                        fromfile=f"base/{relative}",
+                        tofile=f"candidate/{relative}",
+                    ))
+                    if len(diff_text.encode("utf-8")) > diff_budget:
+                        item["diff_unavailable_reason"] = "单个文件 Diff 超过剩余展示预算。"
+                        truncated = True
+                    else:
+                        item["diff"] = diff_text
+                        diff_budget -= len(diff_text.encode("utf-8"))
+            changes.append(item)
+        return {
+            "summary": counts,
+            "files": changes,
+            "truncated": truncated,
+            "diff_budget_bytes": 512 * 1024,
+        }
+
+    def get_candidate(self, candidate_id: str, actor: Principal, *, include_diff: bool = True) -> dict:
         bundle = self._load_candidate_bundle(candidate_id)
         with self.run_store._transaction() as connection:
             self._require_candidate_read(connection, actor, bundle)
             review_round = self._ensure_review_round(connection, bundle)
             decisions = connection.execute(
                 """SELECT decision_id,approval_id,decision,principal_id,
+                          base_snapshot_id,base_release_sequence,base_dependency_manifest_id,
+                          base_visibility_manifest_id,candidate_snapshot_id,job_input_revision_set_id,
+                          candidate_evidence_revision_set_id,dependency_manifest_id,visibility_manifest_id,
                           target_visibility_scope,reason,report_summary_json,
                           evidence_classifications_json,waivers_json,
                           ai_review_acknowledgements_json,dependency_reduction_approvals_json,created_at
@@ -609,6 +738,9 @@ class PublicationService:
             },
             "dependency_manifest": bundle["dependency"],
             "visibility_manifest": bundle["visibility"],
+            "base_dependency_manifest": bundle["base_dependency"],
+            "base_visibility_manifest": bundle["base_visibility"],
+            "diff": self._build_candidate_diff(bundle) if include_diff else None,
             "review_round": review_round,
             "reports": public_reports,
             "decisions": [self._public_decision(row) for row in decisions],
@@ -635,7 +767,7 @@ class PublicationService:
         visible = []
         for row in rows:
             try:
-                candidate = self.get_candidate(row["candidate_id"], actor)["candidate"]
+                candidate = self.get_candidate(row["candidate_id"], actor, include_diff=False)["candidate"]
             except AuthorizationDenied:
                 continue
             visible.append(candidate)
@@ -844,11 +976,15 @@ class PublicationService:
             else:
                 if row["status"] not in {"pending_review", "approved"}:
                     raise RunStateConflict("Candidate 当前状态不允许继续审核。", "CANDIDATE_NOT_REVIEWABLE")
+                if bundle["base_visibility"]["visibility_mode"] == "source_intersection":
+                    self._require_source_grants(
+                        connection, actor, bundle["base_dependency"].get("raw_source_ids", []),
+                    )
+                elif bundle["base_visibility"]["visibility_mode"] != "kb_readers":
+                    raise RunStateConflict("Base Snapshot 处于隔离状态，不能审核。", "KB_QUARANTINED")
                 if bundle["visibility"]["visibility_mode"] == "source_intersection":
                     self._require_source_grants(connection, actor, source_ids)
-                elif bundle["visibility"]["visibility_mode"] == "kb_readers":
-                    pass
-                else:
+                elif bundle["visibility"]["visibility_mode"] != "kb_readers":
                     raise RunStateConflict("隔离 Candidate 不允许审核。", "KB_QUARANTINED")
                 review_round = self._ensure_review_round(connection, bundle)
                 if request.decision == "approve":
@@ -882,7 +1018,8 @@ class PublicationService:
                 connection.execute(
                     """INSERT INTO review_decisions (
                         decision_id,approval_id,review_round_id,candidate_id,decision,
-                        principal_id,base_snapshot_id,base_release_sequence,candidate_snapshot_id,
+                        principal_id,base_snapshot_id,base_release_sequence,
+                        base_dependency_manifest_id,base_visibility_manifest_id,candidate_snapshot_id,
                         job_input_revision_set_id,candidate_evidence_revision_set_id,
                         dependency_manifest_id,visibility_manifest_id,report_set_json,report_summary_json,
                         target_visibility_scope,reason,evidence_classifications_json,
@@ -892,7 +1029,8 @@ class PublicationService:
                     (
                         decision_id,approval_id,review_round["review_round_id"],candidate_id,
                         request.decision,actor.principal_id,row["base_snapshot_id"],
-                        row["base_release_sequence"],row["candidate_snapshot_id"],
+                        row["base_release_sequence"],bundle["base_dependency_manifest_id"],
+                        bundle["base_visibility_manifest_id"],row["candidate_snapshot_id"],
                         row["job_input_revision_set_id"],row["candidate_evidence_revision_set_id"],
                         row["dependency_manifest_id"],row["visibility_manifest_id"],report_set_json,
                         report_summary_json,target_scope,request.reason,
@@ -1068,6 +1206,8 @@ class PublicationService:
                     if (
                         approval["base_snapshot_id"] != row["base_snapshot_id"]
                         or int(approval["base_release_sequence"]) != int(row["base_release_sequence"])
+                        or approval["base_dependency_manifest_id"] != bundle["base_dependency_manifest_id"]
+                        or approval["base_visibility_manifest_id"] != bundle["base_visibility_manifest_id"]
                         or approval["candidate_snapshot_id"] != row["candidate_snapshot_id"]
                         or approval["job_input_revision_set_id"] != row["job_input_revision_set_id"]
                         or approval["candidate_evidence_revision_set_id"] != row["candidate_evidence_revision_set_id"]
@@ -1086,6 +1226,8 @@ class PublicationService:
                         or round_row["status"] != "approved"
                         or round_row["base_snapshot_id"] != row["base_snapshot_id"]
                         or int(round_row["base_release_sequence"]) != int(row["base_release_sequence"])
+                        or round_row["base_dependency_manifest_id"] != bundle["base_dependency_manifest_id"]
+                        or round_row["base_visibility_manifest_id"] != bundle["base_visibility_manifest_id"]
                         or round_row["candidate_snapshot_id"] != row["candidate_snapshot_id"]
                         or round_row["job_input_revision_set_id"] != row["job_input_revision_set_id"]
                         or round_row["candidate_evidence_revision_set_id"] != row["candidate_evidence_revision_set_id"]

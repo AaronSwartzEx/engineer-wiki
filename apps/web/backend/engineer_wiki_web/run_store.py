@@ -418,6 +418,8 @@ class RunStore:
             round_number INTEGER NOT NULL CHECK (round_number >= 1),
             base_snapshot_id TEXT NOT NULL,
             base_release_sequence INTEGER NOT NULL CHECK (base_release_sequence >= 1),
+            base_dependency_manifest_id TEXT NOT NULL,
+            base_visibility_manifest_id TEXT NOT NULL,
             candidate_snapshot_id TEXT NOT NULL,
             job_input_revision_set_id TEXT NOT NULL,
             candidate_evidence_revision_set_id TEXT NOT NULL,
@@ -440,6 +442,8 @@ class RunStore:
             principal_id TEXT NOT NULL,
             base_snapshot_id TEXT NOT NULL,
             base_release_sequence INTEGER NOT NULL CHECK (base_release_sequence >= 1),
+            base_dependency_manifest_id TEXT NOT NULL,
+            base_visibility_manifest_id TEXT NOT NULL,
             candidate_snapshot_id TEXT NOT NULL,
             job_input_revision_set_id TEXT NOT NULL,
             candidate_evidence_revision_set_id TEXT NOT NULL,
@@ -482,6 +486,8 @@ class RunStore:
               OR OLD.round_number IS NOT NEW.round_number
               OR OLD.base_snapshot_id IS NOT NEW.base_snapshot_id
               OR OLD.base_release_sequence IS NOT NEW.base_release_sequence
+              OR OLD.base_dependency_manifest_id IS NOT NEW.base_dependency_manifest_id
+              OR OLD.base_visibility_manifest_id IS NOT NEW.base_visibility_manifest_id
               OR OLD.candidate_snapshot_id IS NOT NEW.candidate_snapshot_id
               OR OLD.job_input_revision_set_id IS NOT NEW.job_input_revision_set_id
               OR OLD.candidate_evidence_revision_set_id IS NOT NEW.candidate_evidence_revision_set_id
@@ -701,6 +707,8 @@ class RunStore:
             job_id TEXT NOT NULL UNIQUE REFERENCES production_jobs(job_id),
             base_snapshot_id TEXT NOT NULL,
             base_release_sequence INTEGER NOT NULL CHECK (base_release_sequence >= 1),
+            base_dependency_manifest_id TEXT NOT NULL,
+            base_visibility_manifest_id TEXT NOT NULL,
             candidate_snapshot_id TEXT NOT NULL,
             job_input_revision_set_id TEXT NOT NULL,
             candidate_evidence_revision_set_id TEXT NOT NULL,
