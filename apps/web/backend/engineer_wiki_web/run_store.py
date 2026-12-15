@@ -411,7 +411,7 @@ class RunStore:
             knowledge_base_id TEXT NOT NULL,
             snapshot_id TEXT NOT NULL,
             manifest_path TEXT NOT NULL,
-            classification_status TEXT NOT NULL CHECK (classification_status IN ('complete','unknown')),
+            classification_status TEXT NOT NULL CHECK (classification_status IN ('complete','unclassified')),
             created_by TEXT NOT NULL,
             created_at TEXT NOT NULL,
             UNIQUE(knowledge_base_id,dependency_manifest_id),
@@ -427,9 +427,9 @@ class RunStore:
             visibility_mode TEXT NOT NULL CHECK (
                 visibility_mode IN ('kb_readers','source_intersection','quarantined')
             ),
-            classification_status TEXT NOT NULL CHECK (classification_status IN ('complete','unknown')),
+            classification_status TEXT NOT NULL CHECK (classification_status IN ('complete','unclassified')),
             target_scope TEXT NOT NULL CHECK (
-                target_scope IN ('kb_readers','source_intersection','quarantined')
+                target_scope IN ('all_kb_readers','kb_readers_with_all_raw_grants','quarantined')
             ),
             policy_version TEXT NOT NULL,
             created_by TEXT NOT NULL,
