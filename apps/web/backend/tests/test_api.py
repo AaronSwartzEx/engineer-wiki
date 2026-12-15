@@ -493,7 +493,7 @@ def test_deepquery_status_endpoint_reports_explicit_source_authorization(tmp_pat
     import engineer_wiki_web.deepquery as deepquery_module
 
     _use_test_workspace(tmp_path, monkeypatch)
-    (tmp_path / "knowledge/wiki").mkdir(parents=True)
+    (tmp_path / "knowledge/wiki").mkdir(parents=True, exist_ok=True)
     (tmp_path / "design").mkdir()
     config = {
         "schema_version": 1,
@@ -548,7 +548,7 @@ def test_create_deepquery_run_requires_explicit_authorization_and_worker_isolati
     from engineer_wiki_web.run_store import RunStore
 
     _use_test_workspace(tmp_path, monkeypatch)
-    (tmp_path / "knowledge/wiki").mkdir(parents=True)
+    (tmp_path / "knowledge/wiki").mkdir(parents=True, exist_ok=True)
     (tmp_path / "source-code").mkdir()
     config = {
         "schema_version": 1,
@@ -612,7 +612,7 @@ def test_deepquery_run_rejects_result_references_outside_pinned_raw_sources(tmp_
     from engineer_wiki_web.run_store import RunStore
 
     _use_test_workspace(tmp_path, monkeypatch)
-    (tmp_path / "knowledge/wiki").mkdir(parents=True)
+    (tmp_path / "knowledge/wiki").mkdir(parents=True, exist_ok=True)
     (tmp_path / "source-code").mkdir()
     (tmp_path / "config.yaml").write_text(yaml.safe_dump({
         "schema_version": 1,
@@ -667,7 +667,7 @@ def test_create_deepquery_run_fails_closed_without_raw_source_authorization(tmp_
     import engineer_wiki_web.deepquery as deepquery_module
 
     _use_test_workspace(tmp_path, monkeypatch)
-    (tmp_path / "knowledge/wiki").mkdir(parents=True)
+    (tmp_path / "knowledge/wiki").mkdir(parents=True, exist_ok=True)
     (tmp_path / "config.yaml").write_text(yaml.safe_dump({
         "schema_version": 1,
         "workspace_root": ".",
@@ -921,7 +921,7 @@ def test_reader_and_query_routes_require_kb_read(tmp_path, monkeypatch):
     from test_auth_helpers import authenticated_client
 
     _write_search_config(tmp_path, monkeypatch)
-    (tmp_path / "knowledge/wiki").mkdir(parents=True)
+    (tmp_path / "knowledge/wiki").mkdir(parents=True, exist_ok=True)
     client = authenticated_client(tmp_path, username="wiki.unassigned", role=None, raw_access=False)
 
     assert client.get("/api/v1/knowledge-bases").json()["knowledge_bases"] == []
@@ -944,7 +944,7 @@ def test_kb_reader_does_not_implicitly_receive_raw_source_access(tmp_path, monke
     from test_auth_helpers import authenticated_client
 
     _use_test_workspace(tmp_path, monkeypatch)
-    (tmp_path / "knowledge/wiki").mkdir(parents=True)
+    (tmp_path / "knowledge/wiki").mkdir(parents=True, exist_ok=True)
     (tmp_path / "design").mkdir()
     (tmp_path / "knowledge/wiki/index.md").write_text("# Wiki", encoding="utf-8")
     (tmp_path / "config.yaml").write_text(yaml.safe_dump({
@@ -988,7 +988,7 @@ def test_deepquery_history_is_hidden_immediately_after_raw_grant_revocation(tmp_
     from test_auth_helpers import authenticated_client
 
     _use_test_workspace(tmp_path, monkeypatch)
-    (tmp_path / "knowledge/wiki").mkdir(parents=True)
+    (tmp_path / "knowledge/wiki").mkdir(parents=True, exist_ok=True)
     (tmp_path / "source-code").mkdir()
     (tmp_path / "knowledge/wiki/index.md").write_text("# Wiki", encoding="utf-8")
     (tmp_path / "config.yaml").write_text(yaml.safe_dump({
@@ -1043,7 +1043,7 @@ def test_knowledge_base_catalog_hides_raw_sources_without_raw_grant(tmp_path, mo
     from test_auth_helpers import authenticated_client
 
     _use_test_workspace(tmp_path, monkeypatch)
-    (tmp_path / "knowledge/wiki").mkdir(parents=True)
+    (tmp_path / "knowledge/wiki").mkdir(parents=True, exist_ok=True)
     (tmp_path / "source-code").mkdir()
     (tmp_path / "knowledge/wiki/index.md").write_text("# Demo Wiki", encoding="utf-8")
     (tmp_path / "config.yaml").write_text(yaml.safe_dump({
