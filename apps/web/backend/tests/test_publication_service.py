@@ -666,7 +666,7 @@ def test_review_and_publish_require_separate_explicit_roles(tmp_path):
     assert published["head"]["release_sequence"] == 2
 
 
-def test_base_raw_visibility_is_enforced_and_dependency_reduction_fails_closed(tmp_path):
+def test_base_raw_visibility_is_enforced_and_dependency_reduction_fails_closed(tmp_path, monkeypatch):
     raw_sources = [{
         "id": "source-a",
         "adapter": "filesystem",
@@ -701,8 +701,15 @@ def test_base_raw_visibility_is_enforced_and_dependency_reduction_fails_closed(t
         actor, reviewer_user["user_id"], "demo", "reviewer",
         "Base Raw visibility test",
     )
+    original_inventory = service.snapshot._inventory
+
+    def fail_if_raw_inventory_is_read(*args, **kwargs):
+        pytest.fail("Raw snapshot content was read before current raw.read authorization.")
+
+    monkeypatch.setattr(service.snapshot, "_inventory", fail_if_raw_inventory_is_read)
     with pytest.raises(AuthorizationDenied):
         service.get_candidate(preserved["candidate"]["candidate_id"], reviewer)
+    monkeypatch.setattr(service.snapshot, "_inventory", original_inventory)
 
     acl.grant_raw_read(
         actor, reviewer_user["user_id"], "demo", "source-a",

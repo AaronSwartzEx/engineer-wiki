@@ -443,6 +443,135 @@ class PublicationService:
             ).fetchall()
         return {**dict(row), "reports": [dict(item) for item in reports]}
 
+    def _load_access_manifest(
+        self,
+        snapshot_id: str,
+        visibility_manifest_id: str,
+        *,
+        expected_dependency_manifest_id: str | None = None,
+    ) -> dict:
+        with self.run_store._connection() as connection:
+            snapshot_row = connection.execute(
+                "SELECT * FROM snapshots WHERE knowledge_base_id=? AND snapshot_id=?",
+                (self.knowledge_base_id, snapshot_id),
+            ).fetchone()
+            visibility_row = connection.execute(
+                """SELECT * FROM snapshot_visibility_manifests
+                   WHERE knowledge_base_id=? AND visibility_manifest_id=?""",
+                (self.knowledge_base_id, visibility_manifest_id),
+            ).fetchone()
+            if visibility_row is None:
+                raise SnapshotError("Visibility Manifest 不存在。", "VISIBILITY_MANIFEST_INVALID", 503)
+            dependency_id = visibility_row["dependency_manifest_id"]
+            dependency_row = connection.execute(
+                """SELECT * FROM snapshot_dependency_manifests
+                   WHERE knowledge_base_id=? AND dependency_manifest_id=?""",
+                (self.knowledge_base_id, dependency_id),
+            ).fetchone()
+        if snapshot_row is None or dependency_row is None:
+            raise SnapshotError("Snapshot 或 Dependency Manifest 不存在。", "VISIBILITY_MANIFEST_INVALID", 503)
+        if (
+            visibility_row["snapshot_id"] != snapshot_id
+            or dependency_row["snapshot_id"] != snapshot_id
+            or (expected_dependency_manifest_id is not None and dependency_id != expected_dependency_manifest_id)
+        ):
+            raise SnapshotError("Snapshot / Dependency / Visibility 绑定不一致。", "VISIBILITY_MANIFEST_INVALID", 503)
+        dependency = self.snapshot._read_artifact_json(dependency_row["manifest_path"])
+        visibility = self.snapshot._read_artifact_json(visibility_row["manifest_path"])
+        dependency_payload = {
+            key: value for key, value in dependency.items() if key != "dependency_manifest_id"
+        }
+        visibility_payload = {
+            key: value for key, value in visibility.items() if key != "visibility_manifest_id"
+        }
+        if (
+            dependency.get("dependency_manifest_id") != dependency_id
+            or _json_digest(dependency_payload) != dependency_id
+            or visibility.get("visibility_manifest_id") != visibility_manifest_id
+            or _json_digest(visibility_payload) != visibility_manifest_id
+            or dependency.get("snapshot_id") != snapshot_id
+            or visibility.get("snapshot_id") != snapshot_id
+            or visibility.get("dependency_manifest_id") != dependency_id
+            or visibility_row["visibility_mode"] != visibility.get("visibility_mode")
+        ):
+            raise SnapshotError("Dependency / Visibility Manifest 摘要校验失败。", "VISIBILITY_MANIFEST_INVALID", 503)
+        self._validate_source_bindings(dependency)
+        source_ids = dependency.get("raw_source_ids")
+        mode = visibility.get("visibility_mode")
+        if (
+            not isinstance(source_ids, list)
+            or any(not isinstance(item, str) or not item for item in source_ids)
+            or source_ids != sorted(set(source_ids))
+            or (mode == "source_intersection" and not source_ids)
+            or (mode == "kb_readers" and source_ids)
+            or mode not in {"source_intersection", "kb_readers", "quarantined"}
+        ):
+            raise SnapshotError("Visibility Manifest 的 Source 绑定无效。", "VISIBILITY_MANIFEST_INVALID", 503)
+        return {
+            "snapshot_row": dict(snapshot_row),
+            "dependency_row": dict(dependency_row),
+            "visibility_row": dict(visibility_row),
+            "dependency": dependency,
+            "visibility": visibility,
+        }
+
+    def _preflight_candidate_access(
+        self,
+        candidate_id: str,
+        actor: Principal,
+        *,
+        require_reviewer: bool = False,
+    ) -> dict:
+        candidate = self._candidate_context(candidate_id)
+        with self.run_store._connection() as connection:
+            user = self._active_user(connection, actor)
+            is_admin = bool(user["is_admin"])
+            reviewer = self._has_permission(
+                connection, actor, self.knowledge_base_id, "kb.review",
+                is_system_admin=is_admin,
+            )
+            owner_producer = (
+                candidate["owner_id"] == actor.principal_id
+                and self._has_permission(
+                    connection, actor, self.knowledge_base_id, "kb.produce",
+                    is_system_admin=is_admin,
+                )
+            )
+            if (require_reviewer and not reviewer) or (not require_reviewer and not (reviewer or owner_producer)):
+                raise AuthorizationDenied("kb.review" if require_reviewer else "candidate.read")
+            base_release = connection.execute(
+                """SELECT * FROM release_events
+                   WHERE knowledge_base_id=? AND sequence=? AND to_snapshot_id=?""",
+                (
+                    self.knowledge_base_id,
+                    candidate["base_release_sequence"],
+                    candidate["base_snapshot_id"],
+                ),
+            ).fetchone()
+            if base_release is None:
+                raise RunStateConflict(
+                    "Candidate Base Release 不存在或与冻结基线不一致。",
+                    "APPROVAL_STALE",
+                )
+            base_access = self._load_access_manifest(
+                candidate["base_snapshot_id"],
+                base_release["target_visibility_manifest_id"],
+            )
+            candidate_access = self._load_access_manifest(
+                candidate["candidate_snapshot_id"],
+                candidate["visibility_manifest_id"],
+                expected_dependency_manifest_id=candidate["dependency_manifest_id"],
+            )
+            for access in (base_access, candidate_access):
+                mode = access["visibility"]["visibility_mode"]
+                if mode == "quarantined":
+                    raise RunStateConflict("隔离 Snapshot 不允许读取 Candidate Diff。", "KB_QUARANTINED")
+                if mode == "source_intersection":
+                    self._require_source_grants(
+                        connection, actor, access["dependency"].get("raw_source_ids", []),
+                    )
+        return candidate
+
     def _load_candidate_bundle(self, candidate_id: str) -> dict:
         candidate = self._candidate_context(candidate_id)
         with self.run_store._connection() as connection:
@@ -734,6 +863,7 @@ class PublicationService:
         }
 
     def get_candidate(self, candidate_id: str, actor: Principal, *, include_diff: bool = True) -> dict:
+        self._preflight_candidate_access(candidate_id, actor)
         bundle = self._load_candidate_bundle(candidate_id)
         with self.run_store._transaction() as connection:
             self._require_candidate_read(connection, actor, bundle)
@@ -1052,6 +1182,7 @@ class PublicationService:
         actor: Principal,
         request: ReviewDecisionRequest,
     ) -> dict:
+        self._preflight_candidate_access(candidate_id, actor, require_reviewer=True)
         bundle = self._load_candidate_bundle(candidate_id)
         candidate = bundle["candidate"]
         source_ids = self._validate_source_bindings(bundle["dependency"])
