@@ -185,7 +185,7 @@ class SnapshotService:
         return file_count, total_bytes
 
     def _inventory(self, root: Path):
-        _, total_bytes = self._preflight_tree(root)
+        file_count, total_bytes = self._preflight_tree(root)
         validator = self._validator_class()
         try:
             inventory, snapshot_id, directories = validator.inventory_directory(root)
@@ -195,6 +195,14 @@ class SnapshotService:
                 "IMPORT_INVENTORY_BLOCKED",
                 422,
             ) from error
+        inventory_bytes = 0
+        for path, _ in inventory.values():
+            info = path.lstat()
+            if _is_link_or_reparse(path, info) or not stat.S_ISREG(info.st_mode):
+                raise SnapshotError("Wiki 文件清单包含链接或非普通文件。", "IMPORT_PATH_UNSAFE", 422)
+            inventory_bytes += info.st_size
+        if len(inventory) != file_count or inventory_bytes != total_bytes:
+            raise SnapshotError("Wiki 在安全预检与完整清单之间发生变化。", "IMPORT_SOURCE_CHANGED", 409)
         for relative in directories:
             if relative == ".":
                 continue
