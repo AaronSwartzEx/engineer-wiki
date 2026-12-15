@@ -112,3 +112,54 @@ def test_discovery_does_not_follow_symlinked_skill_directory(tmp_path):
 
     assert query["status"] == "invalid"
     assert "符号链接" in query["message"]
+
+
+
+@pytest.mark.parametrize("name", ["wiki-ingest", "wiki-update"])
+def test_discover_named_production_skill_fingerprints_complete_tree(tmp_path, name):
+    from engineer_wiki_web.skill_discovery import discover_skill
+
+    skill_file = _install(tmp_path, ".trae-cn/skills", name=name)
+    references = skill_file.parent / "references"
+    references.mkdir()
+    reference_file = references / "candidate-checks.md"
+    reference_file.write_text("checks-v1", encoding="utf-8")
+
+    first = discover_skill(name, tmp_path)
+    assert first["status"] == "available"
+    assert first["scopes"] == ["trae-cn-global"]
+    assert len(first["fingerprint"]) == 64
+
+    reference_file.write_text("checks-v2", encoding="utf-8")
+    second = discover_skill(name, tmp_path)
+    assert second["status"] == "available"
+    assert second["fingerprint"] != first["fingerprint"]
+
+
+def test_discover_named_skill_rejects_conflicting_copies(tmp_path):
+    from engineer_wiki_web.skill_discovery import discover_skill
+
+    _install(tmp_path, ".trae-cn/skills", name="wiki-ingest", description="版本 A")
+    _install(tmp_path, ".trae/skills", name="wiki-ingest", description="版本 B")
+
+    result = discover_skill("wiki-ingest", tmp_path)
+
+    assert result["status"] == "conflict"
+    assert result["fingerprint"] is None
+
+
+def test_discover_named_skill_rejects_symlink_inside_skill_tree(tmp_path):
+    from engineer_wiki_web.skill_discovery import discover_skill
+
+    skill_file = _install(tmp_path, ".trae/skills", name="wiki-update")
+    outside = tmp_path / "outside.md"
+    outside.write_text("outside", encoding="utf-8")
+    try:
+        (skill_file.parent / "external.md").symlink_to(outside)
+    except OSError:
+        pytest.skip("当前测试环境不允许创建文件符号链接")
+
+    result = discover_skill("wiki-update", tmp_path)
+
+    assert result["status"] == "invalid"
+    assert "符号链接" in result["message"]
