@@ -205,7 +205,7 @@ export default function ReaderView({ knowledgeBaseId }: ReaderProps) {
     setPageLoading(true);
     setPageError(null);
     setPage(null);
-    void fetchWikiPage(knowledgeBaseId, selectedPageId, controller.signal)
+    void fetchWikiPage(knowledgeBaseId, selectedPageId, controller.signal, snapshot.snapshot_id)
       .then((result) => {
         if (snapshot && result.snapshot_id !== snapshot.snapshot_id) {
           setPageError('Wiki 快照 已变化，正在刷新快照…');
