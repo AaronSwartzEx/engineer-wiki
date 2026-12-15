@@ -134,20 +134,21 @@ def test_asset_endpoint_rejects_symlinks_and_oversized_files(tmp_path, monkeypat
     wiki = tmp_path / "knowledge/demo"
     _write(wiki, "docs/index.md", "# Guide")
     outside = _write(tmp_path, "outside.png", PNG)
+    _write(wiki, "large.png", b"x" * 9)
+    client = _client(tmp_path, monkeypatch)
+    base, snapshot, page = _page(client)
+
+    # A post-import symlink is not part of the immutable artifact and cannot be served.
     link = wiki / "linked.png"
     try:
         link.symlink_to(outside)
     except (OSError, NotImplementedError):
         pytest.skip("symlink unavailable on host")
-    client = _client(tmp_path, monkeypatch)
-    base, snapshot, page = _page(client)
-
     linked = client.get(base + "/assets", params={
         "page_id": page["page_id"], "path": "../linked.png", "snapshot_id": snapshot["snapshot_id"],
     })
     assert linked.status_code == 404
 
-    _write(wiki, "large.png", b"x" * 9)
     monkeypatch.setattr(reader_module, "MAX_ASSET_BYTES", 8)
     large = client.get(base + "/assets", params={
         "page_id": page["page_id"], "path": "../large.png", "snapshot_id": snapshot["snapshot_id"],
