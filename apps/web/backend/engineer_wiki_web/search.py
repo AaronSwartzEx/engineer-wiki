@@ -43,9 +43,19 @@ def _validate_query(query: str) -> tuple[str, str]:
     return display, normalized
 
 
-def _ensure_index_directory(workspace_root: Path, knowledge_base_id: str) -> Path:
+def _ensure_index_directory(
+    workspace_root: Path, knowledge_base_id: str, snapshot_id: str
+) -> Path:
     if not INDEX_ID_RE.fullmatch(knowledge_base_id):
         raise SearchError("Knowledge Base ID 无效")
+    if (
+        not isinstance(snapshot_id, str)
+        or not snapshot_id
+        or len(snapshot_id) > 128
+        or any(ord(char) < 32 for char in snapshot_id)
+    ):
+        raise SearchError("Snapshot ID 无效")
+    snapshot_key = hashlib.sha256(snapshot_id.encode("utf-8")).hexdigest()
     root = workspace_root.resolve()
     current = root
     for part in ("runtime", "search-index"):
@@ -69,7 +79,7 @@ def _ensure_index_directory(workspace_root: Path, knowledge_base_id: str) -> Pat
                 raise SearchError("无法限制搜索索引目录权限") from error
         # On Windows, os.chmod cannot set a private DACL. Access is inherited
         # from the configured workspace ACL; see the README boundary.
-    database = current / f"{knowledge_base_id}.sqlite3"
+    database = current / f"{knowledge_base_id}-{snapshot_key}.sqlite3"
     if database.is_symlink():
         raise SearchError("搜索索引文件不允许是符号链接")
     return database
@@ -242,7 +252,9 @@ def _build_index(database: Path, knowledge_base: KnowledgeBase, snapshot: dict[s
 
 
 def _ensure_index(workspace_root: Path, knowledge_base: KnowledgeBase, snapshot: dict[str, Any]):
-    database = _ensure_index_directory(workspace_root, knowledge_base.knowledge_base_id)
+    database = _ensure_index_directory(
+        workspace_root, knowledge_base.knowledge_base_id, str(snapshot["snapshot_id"])
+    )
     try:
         return _build_index(database, knowledge_base, snapshot)
     except SearchError as error:
@@ -253,6 +265,24 @@ def _ensure_index(workspace_root: Path, knowledge_base: KnowledgeBase, snapshot:
             return _build_index(database, knowledge_base, snapshot)
         except SearchError as retry_error:
             raise SearchError("无法重建搜索索引") from retry_error
+
+
+def prepare_search_index(
+    knowledge_base: KnowledgeBase,
+    workspace_root: Path,
+    snapshot: dict[str, Any],
+) -> dict[str, str]:
+    """Build and verify the immutable search index for one exact Wiki Snapshot."""
+    connection, mode = _ensure_index(workspace_root, knowledge_base, snapshot)
+    try:
+        return {
+            "knowledge_base_id": knowledge_base.knowledge_base_id,
+            "snapshot_id": str(snapshot["snapshot_id"]),
+            "index_version": str(INDEX_VERSION),
+            "index_mode": mode,
+        }
+    finally:
+        connection.close()
 
 
 def _snippet(raw: str, query: str) -> str:
