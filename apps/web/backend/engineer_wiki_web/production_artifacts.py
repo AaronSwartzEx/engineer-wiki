@@ -258,9 +258,12 @@ def build_candidate_manifests(
     try:
         base_snapshot_id = base_dependency.get("snapshot_id")
         if base_snapshot_id and hasattr(service, "_artifact_paths"):
-            base_wiki_root = service._artifact_paths(
+            base_paths = service._artifact_paths(
                 knowledge_base.knowledge_base_id, base_snapshot_id
-            )["snapshot"] / "wiki"
+            )
+            service._assert_safe_artifact_path(base_paths["snapshot"], expect_directory=True)
+            base_wiki_root = base_paths["snapshot"] / "wiki"
+            service._assert_safe_artifact_path(base_wiki_root, expect_directory=True)
     except (AttributeError, KeyError, OSError, SnapshotError):
         base_wiki_root = None
 
@@ -270,11 +273,16 @@ def build_candidate_manifests(
                 base_evidence_cache[base_path] = []
             else:
                 source_path = base_wiki_root.joinpath(*PurePosixPath(base_path).parts)
-                base_evidence_cache[base_path] = (
-                    _evidence_for_file(source_path)
-                    if source_path.is_file() and source_path.suffix.lower() == ".md"
-                    else []
-                )
+                try:
+                    service._assert_safe_artifact_path(source_path, expect_directory=False)
+                except (AttributeError, OSError, SnapshotError):
+                    base_evidence_cache[base_path] = []
+                else:
+                    base_evidence_cache[base_path] = (
+                        _evidence_for_file(source_path)
+                        if source_path.is_file() and source_path.suffix.lower() == ".md"
+                        else []
+                    )
         return base_evidence_cache[base_path]
 
     for relative, (_, digest) in sorted(candidate_inventory.items()):
