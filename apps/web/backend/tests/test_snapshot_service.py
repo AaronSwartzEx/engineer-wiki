@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from engineer_wiki_web.authorization import Principal
+from engineer_wiki_web.authorization import AuthorizationStore, Principal
 from engineer_wiki_web.local_auth import LocalAuthStore
 from engineer_wiki_web.models import KnowledgeBase, RawSource
 from engineer_wiki_web.run_store import IdempotencyConflict, RunStore
@@ -26,10 +26,21 @@ def _service(tmp_path: Path, *, raw_sources: list[RawSource] | None = None):
         raw_sources=raw_sources or [],
     )
     store = RunStore(tmp_path / "runs.sqlite3")
-    admin = LocalAuthStore(store).create_initial_admin(
+    admin_user = LocalAuthStore(store).create_initial_admin(
         "wiki.admin", "correct horse battery staple"
     )
-    return SnapshotService(store, tmp_path), store, kb, Principal.from_user(admin), wiki
+    admin = Principal.from_user(admin_user)
+    acl = AuthorizationStore(store)
+    acl.grant_special_permission(
+        admin, admin_user["user_id"], "demo", "kb.declassify",
+        "Snapshot service test fixture",
+    )
+    for source in kb.raw_sources:
+        acl.grant_raw_read(
+            admin, admin_user["user_id"], "demo", source.id,
+            "Snapshot service test fixture",
+        )
+    return SnapshotService(store, tmp_path), store, kb, admin, wiki
 
 
 def _request(key: str, classifications: dict[str, list[str]] | None = None):
