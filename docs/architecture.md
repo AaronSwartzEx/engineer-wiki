@@ -122,7 +122,7 @@ Worker 运行时只获得本次 Attempt 的工作区写权限，以及经过授�
 - runtime_root：SQLite、Artifact Store、Attempt Workspace、索引和日志的持久化根目录。清理缓存不得删除 artifacts/。
 - 现有 knowledge_bases[].path 在迁移期只作为旧配置的 Import 来源路径；首次导入后，Reader 不再把它当成正式 Wiki 的实时读取路径。
 - Wiki 内 sources.yaml 记录知识来源 / Revision / Evidence；Web 配置 raw_sources 是实例允许访问的 Raw Source 清单；用户级授权是第三层。三者不能互相替代。
-- 现有 SQLite schema v8 必须增量迁移到 v9（身份与认证表已在 v8 落地）；保留既有 Run、Chat 和 browser identity 记录，不新建空库替代旧库。RunStore 通过单一事务依次升级旧版 schema 至 v9，并在升级前备份、停止 API / Worker。
+- 当前 RunStore schema 为 v10。v9 → v10 增加 Snapshot、Dependency / Visibility Manifest、initial_import 幂等记录、Release Event 和 `knowledge_base_heads`；保留既有 Run、Chat、Job、账号与授权数据。所有 schema 迁移在单一事务内完成，升级前停止 API / Worker 并备份数据库。
 
 ## 4. Snapshot 与首次接入
 
@@ -150,9 +150,8 @@ flowchart TD
     F --> G{快照稳定且 Lint PASS?}
     G -- 否 --> H[记录失败；不改源目录和正式指针]
     G -- 是 --> I[冻结并写入 Artifact Store]
-    I --> J[构建必需 Snapshot Index]
-    J --> K[SQLite 事务：登记 Snapshot + Visibility + 初始 Release + Head]
-    K --> L[Reader 按 Head 的 Snapshot 与 Visibility 读取]
+    I --> J[SQLite BEGIN IMMEDIATE：登记 Snapshot + Dependency / Visibility + initial_import Release + Head]
+    J --> K[Reader 按 Head 的 Snapshot 与 Visibility 读取]
 ~~~
 
 首次导入要求管理员具有 kb.admin / kb.import 权限，完整目录快照稳定，确定性结构校验为 PASS，并生成完整的 Dependency / Visibility Manifest。ISSUES 或 BLOCKED 不建立正式指针；警告可记录但不能伪装成内容语义核验。
@@ -160,11 +159,13 @@ flowchart TD
 - 平台只读取源目录，不覆盖、不移动、不清理原目录。
 - 校验和冻结针对 staging 副本执行；复制前后或校验期间发生变化则失败。
 - 优先从现有 Evidence / 来源登记识别 Raw 依赖；无 Evidence 的文件必须由管理员显式声明为非 Raw 或映射 Raw 来源。无法确认的文件标记 unknown，不得推断为公开内容。
-- unknown 路径存在时可以登记为 quarantined Snapshot，但正常 Reader / Search / Graph / Query 接口均拒绝内容读取；仅原始 Import 操作者在仍具备 kb.import 和源目录读取权限时可通过专用分类预览访问。未完成分类不得 declassify 到 kb_readers。
-- Snapshot 冻结成功后，在同一 SQLite 事务中登记 Snapshot、Dependency / Visibility Manifest、初始 Release 事件和正式指针。
+- unknown 路径存在时可以登记为 quarantined Snapshot，但正常 Reader / Search / Graph / Query / DeepQuery 接口均拒绝内容读取。当前 Phase 2A 尚未提供隔离预览或重新分类 UI；分类完成前保持隔离，不得 declassify 到 kb_readers。
+- Snapshot 冻结和 Manifest 持久化成功后，在同一 SQLite 事务中登记 Snapshot、Dependency / Visibility Manifest、初始 Release 事件和正式指针。Phase 2A 暂不预构建 Snapshot Index；索引与统一版本读取由 #8 实现。
 - 相同内容重新导入，只有 Snapshot ID、Dependency Manifest ID 和 Visibility Manifest ID 全部相同才返回 no-op；来源归属或可见性变化不能静默复用旧权限记录，必须走受控候选 / Release 并推进 Release Sequence。
 - 当前已有正式版本时，外部目录的显式导入生成 Candidate，不能直接覆盖正式指针。
 - 导入失败不改变旧正式指针；若尚无正式版本，仍保持未初始化状态。
+
+当前代码实现（Phase 2A / #25）使用 `POST /api/v1/admin/knowledge-bases/{knowledge_base_id}/initial-import` 显式导入配置中的 Wiki 路径，不接受客户端任意源路径。服务端在同一 Artifact Store 文件系统内 staging，复用内置 `wiki-inventory-v1` Validator，验证源目录稳定后冻结 Snapshot。Evidence footnote 中的 `source` 自动形成 Raw 依赖；没有 Evidence 的文件必须由管理员显式分类。任何未分类文件或未配置的 Evidence Source 都会使 Head 进入 `quarantined`，普通 Reader / Search / Graph / Query / DeepQuery 均拒绝读取。确定性 Lint PASS 仍不代表 Evidence 内容已核验，Manifest 保留 `evidence_content_status=NOT_CHECKED`。
 
 ### 4.3 后续外部编辑
 
