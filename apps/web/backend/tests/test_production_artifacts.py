@@ -185,3 +185,92 @@ def test_candidate_manifest_preserves_docx_evidence_metadata_and_revision_catalo
     record = dependency["candidate_evidence_revision_set"][0]
     assert record["catalog_manifest_sha256"].startswith("sha256:")
     assert dependency["candidate_evidence_revision_set_id"] == evidence_set_id
+
+
+def test_explicit_reimport_can_classify_a_modified_non_raw_page(tmp_path):
+    page = tmp_path / "overview.md"
+    page.write_text("# Human edited overview\n", encoding="utf-8")
+    base_dependency = {
+        "snapshot_id": "sha256:" + "a" * 64,
+        "path_dependencies": [{
+            "path": "overview.md",
+            "classification": "declared_non_raw",
+            "raw_source_ids": [],
+            "evidence_source_ids": [],
+            "evidence_refs": [],
+            "revision_refs": [],
+        }],
+    }
+    base_manifest = {"files": [{"path": "overview.md", "sha256": "a" * 64}]}
+
+    dependency, visibility, _ = build_candidate_manifests(
+        _Service(), _kb(), base_dependency, base_manifest,
+        {"overview.md": (page, "b" * 64)},
+        "sha256:" + "d" * 64, _raw_catalog(),
+        file_classifications={"overview.md": []},
+    )
+
+    assert dependency["unknown_paths"] == []
+    assert dependency["path_dependencies"][0]["classification"] == "declared_non_raw"
+    assert visibility["visibility_mode"] == "kb_readers"
+
+
+def test_explicit_reimport_classification_cannot_reduce_inherited_raw_dependencies(tmp_path):
+    page = tmp_path / "overview.md"
+    page.write_text("# Edited page with inherited Raw dependency\n", encoding="utf-8")
+    revision = "sha256:" + "f" * 64
+    base_dependency = {
+        "snapshot_id": "sha256:" + "a" * 64,
+        "path_dependencies": [{
+            "path": "overview.md",
+            "classification": "raw_derived",
+            "raw_source_ids": ["source-a"],
+            "evidence_source_ids": ["source-a"],
+            "evidence_refs": [{
+                "source_id": "source-a",
+                "revision_id": revision,
+                "locator": "filesystem.line_range(src/readme.md#L1-L2)",
+            }],
+            "revision_refs": [{"source_id": "source-a", "revision_id": revision}],
+        }],
+    }
+    base_manifest = {"files": [{"path": "overview.md", "sha256": "a" * 64}]}
+
+    dependency, visibility, _ = build_candidate_manifests(
+        _Service(), _kb(), base_dependency, base_manifest,
+        {"overview.md": (page, "b" * 64)},
+        "sha256:" + "d" * 64, _raw_catalog(),
+        file_classifications={"overview.md": []},
+    )
+
+    assert dependency["path_dependencies"][0]["classification"] == "raw_derived"
+    assert dependency["path_dependencies"][0]["raw_source_ids"] == ["source-a"]
+    assert dependency["raw_source_ids"] == ["source-a"]
+    assert visibility["visibility_mode"] == "source_intersection"
+
+
+def test_explicit_non_raw_declaration_cannot_clear_an_unknown_base_page(tmp_path):
+    page = tmp_path / "unknown.md"
+    page.write_text("# Still unknown\n", encoding="utf-8")
+    base_dependency = {
+        "snapshot_id": "sha256:" + "a" * 64,
+        "path_dependencies": [{
+            "path": "unknown.md",
+            "classification": "unknown",
+            "raw_source_ids": [],
+            "evidence_source_ids": [],
+            "evidence_refs": [],
+            "revision_refs": [],
+        }],
+    }
+    base_manifest = {"files": [{"path": "unknown.md", "sha256": "a" * 64}]}
+
+    dependency, visibility, _ = build_candidate_manifests(
+        _Service(), _kb(), base_dependency, base_manifest,
+        {"unknown.md": (page, "b" * 64)},
+        "sha256:" + "d" * 64, _raw_catalog(),
+        file_classifications={"unknown.md": []},
+    )
+
+    assert dependency["unknown_paths"] == ["unknown.md"]
+    assert visibility["visibility_mode"] == "quarantined"

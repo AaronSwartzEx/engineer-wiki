@@ -535,6 +535,29 @@ class SnapshotService:
             except OSError:
                 pass
 
+    def resolve_import_source(self, knowledge_base) -> Path:
+        """Resolve the configured Wiki source while rejecting links and mount points."""
+        try:
+            current = self.workspace_root
+            for component in PurePosixPath(knowledge_base.path).parts:
+                current = current / component
+                info = current.lstat()
+                if _is_link_or_reparse(current, info) or is_mount_point(current):
+                    raise SnapshotError(
+                        "Wiki Import Source 路径包含链接或挂载点。",
+                        "IMPORT_PATH_UNSAFE",
+                        422,
+                    )
+            return resolve_workspace_path(self.workspace_root, knowledge_base.path)
+        except SnapshotError:
+            raise
+        except (PathPolicyError, OSError, ValueError) as error:
+            raise SnapshotError(
+                "配置的 Wiki Import Source 不可用或不安全。",
+                "IMPORT_SOURCE_UNAVAILABLE",
+                422,
+            ) from error
+
     def import_initial(
         self,
         knowledge_base,
@@ -547,18 +570,7 @@ class SnapshotService:
         ):
             raise SnapshotError("缺少知识库导入权限。", "PERMISSION_DENIED", 403)
 
-        try:
-            current = self.workspace_root
-            for component in PurePosixPath(knowledge_base.path).parts:
-                current = current / component
-                info = current.lstat()
-                if _is_link_or_reparse(current, info) or is_mount_point(current):
-                    raise SnapshotError("Wiki Import Source 路径包含链接或挂载点。", "IMPORT_PATH_UNSAFE", 422)
-            source_root = resolve_workspace_path(self.workspace_root, knowledge_base.path)
-        except SnapshotError:
-            raise
-        except (PathPolicyError, OSError, ValueError) as error:
-            raise SnapshotError("配置的 Wiki Import Source 不可用或不安全。", "IMPORT_SOURCE_UNAVAILABLE", 422) from error
+        source_root = self.resolve_import_source(knowledge_base)
 
         _, inventory, snapshot_id, _, total_bytes = self._inventory(source_root)
         if not any(path.lower().endswith(".md") for path in inventory):

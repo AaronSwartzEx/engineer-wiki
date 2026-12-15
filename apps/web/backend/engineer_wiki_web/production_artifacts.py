@@ -224,6 +224,7 @@ def build_candidate_manifests(
     candidate_snapshot_id: str,
     raw_catalog,
     *,
+    file_classifications: dict[str, list[str]] | None = None,
     checkpoint: Callable[[], None] | None = None,
 ) -> tuple[dict, dict, str]:
     """Build conservative dependency / visibility manifests.
@@ -233,6 +234,14 @@ def build_candidate_manifests(
     unreferenced files are quarantined rather than implicitly declassified.
     """
     configured = {item.id: item for item in knowledge_base.raw_sources}
+    file_classifications = file_classifications or {}
+    unknown_classification_paths = set(file_classifications) - set(candidate_inventory)
+    if unknown_classification_paths:
+        raise SnapshotError(
+            "文件分类引用了不在当前 Wiki 清单中的路径：" + ", ".join(sorted(unknown_classification_paths)[:5]),
+            "CANDIDATE_CLASSIFICATION_INVALID",
+            422,
+        )
     base_dependencies = {
         item["path"]: item for item in base_dependency.get("path_dependencies", [])
         if isinstance(item, dict) and isinstance(item.get("path"), str)
@@ -328,6 +337,21 @@ def build_candidate_manifests(
                     }
 
         evidence_refs = _evidence_for_file(candidate_inventory[relative][0]) if relative.lower().endswith(".md") else []
+        declared_sources = file_classifications.get(relative)
+        if declared_sources is not None:
+            if len(declared_sources) != len(set(declared_sources)):
+                raise SnapshotError(
+                    f"文件分类包含重复 Raw Source：{relative}",
+                    "CANDIDATE_CLASSIFICATION_INVALID",
+                    422,
+                )
+            invalid_declared_sources = set(declared_sources) - set(configured)
+            if invalid_declared_sources:
+                raise SnapshotError(
+                    f"文件分类引用了未配置的 Raw Source：{relative}",
+                    "CANDIDATE_CLASSIFICATION_INVALID",
+                    422,
+                )
         inherited_evidence = list((inherited or {}).get("evidence_refs", []))
         base_evidence_by_key = {}
         for base_path in lineage_paths:
@@ -373,17 +397,19 @@ def build_candidate_manifests(
         evidence_list = [merged_evidence[key] for key in sorted(merged_evidence)]
         dependencies = set((inherited or {}).get("raw_source_ids", []))
         dependencies.update(item["source_id"] for item in evidence_list)
+        if declared_sources is not None:
+            dependencies.update(declared_sources)
         invalid_sources = dependencies - set(configured)
 
         previous_classification = (inherited or {}).get("classification")
-        if invalid_sources:
+        if invalid_sources or previous_classification == "unknown":
             classification = "unknown"
-        elif previous_classification == "unknown":
-            classification = "unknown"
-        elif previous_classification == "raw_derived":
+        elif previous_classification == "raw_derived" or evidence_list or dependencies:
             classification = "raw_derived"
-        elif evidence_list:
-            classification = "raw_derived"
+        elif relative in file_classifications:
+            # An explicit empty declaration is a declassification assertion. The API
+            # requires kb.declassify before accepting it when Raw Sources exist.
+            classification = "declared_non_raw"
         elif previous_classification == "declared_non_raw" and relation == "same_path_unchanged":
             classification = "declared_non_raw"
         else:
@@ -516,6 +542,7 @@ def freeze_candidate_snapshot(
     base_snapshot_manifest: dict,
     raw_catalog,
     *,
+    file_classifications: dict[str, list[str]] | None = None,
     checkpoint: Callable[[], None] | None = None,
 ) -> dict:
     if checkpoint is not None:
@@ -528,7 +555,9 @@ def freeze_candidate_snapshot(
 
     dependency_manifest, visibility_manifest, evidence_set_id = build_candidate_manifests(
         service, knowledge_base, base_dependency, base_snapshot_manifest,
-        inventory, snapshot_id, raw_catalog, checkpoint=checkpoint,
+        inventory, snapshot_id, raw_catalog,
+        file_classifications=file_classifications,
+        checkpoint=checkpoint,
     )
     dependency_id = dependency_manifest["dependency_manifest_id"]
     visibility_id = visibility_manifest["visibility_manifest_id"]
