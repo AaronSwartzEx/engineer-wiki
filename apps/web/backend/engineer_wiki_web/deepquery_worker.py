@@ -578,14 +578,27 @@ class DeepQueryWorker:
         if self.settings.workspace_root.resolve() != self.root:
             raise ValueError("Worker 与配置的授权工作区不一致")
 
-    def verify_authorization(self, kb: KnowledgeBase, principal_id: str | None, *, check_config=True):
+    def verify_authorization(
+        self,
+        kb: KnowledgeBase,
+        principal_id: str | None,
+        required_source_ids: set[str] | None = None,
+        *,
+        check_config: bool = True,
+    ) -> KnowledgeBase:
         config = load_config(self.settings).config
         if config is None:
             raise QueryFailure("知识库配置不可用，请检查 YAML 后重试")
         current = next((item for item in config.knowledge_bases
                         if item.knowledge_base_id == kb.knowledge_base_id), None)
         if current is None or current.path != kb.path or current.raw_sources != kb.raw_sources:
-            raise QueryFailure("知识库或 Raw Source 授权配置已变化，请重新提交 DeepQuery")
+            raise QueryFailure("知识库或 Raw Source 配置已变化，请重新提交 DeepQuery")
+
+        configured_source_ids = {source.id for source in current.raw_sources}
+        pinned_source_ids = configured_source_ids if required_source_ids is None else required_source_ids
+        if not pinned_source_ids or pinned_source_ids != configured_source_ids:
+            raise QueryFailure("DeepQuery 授权快照与当前 Raw Source 配置不一致")
+
         principal = self.authorization.resolve_active_principal(principal_id)
         if principal is None:
             raise QueryFailure("任务发起账号已失效，拒绝执行历史匿名 DeepQuery")
@@ -595,13 +608,15 @@ class DeepQueryWorker:
             )
         except AuthorizationDenied as error:
             raise QueryFailure("任务发起账号已失去知识库读取权限，DeepQuery 已停止") from error
-        for source in current.raw_sources:
+        for source_id in sorted(pinned_source_ids):
             try:
                 self.authorization.require_raw_read(
-                    principal, current.knowledge_base_id, source.id
+                    principal, current.knowledge_base_id, source_id
                 )
             except AuthorizationDenied as error:
-                raise QueryFailure("任务发起账号已失去 Raw Source 读取权限，DeepQuery 已停止") from error
+                raise QueryFailure(
+                    f"任务发起账号已失去 Raw Source {source_id} 的读取权限，DeepQuery 已停止"
+                ) from error
         if check_config:
             readiness = deepquery_status(current, self.root)
             if not readiness["ready"]:
@@ -626,12 +641,33 @@ class DeepQueryWorker:
             control.checkpoint(force=True)
             request, config = self.store.turn_inputs(run_id, self.worker_id)
             principal_id = self.store.run_principal_id(run_id, self.worker_id)
-            kb = KnowledgeBase.model_validate(config)
-            kb = self.verify_authorization(kb, principal_id)
+            authorization_snapshot = config.pop("_authorization", None)
+            if principal_id is None:
+                raise QueryFailure("DeepQuery 需要有效的本地账号身份；历史匿名任务拒绝执行")
+            if (
+                not isinstance(authorization_snapshot, dict)
+                or authorization_snapshot.get("principal_id") != principal_id
+            ):
+                raise QueryFailure("DeepQuery 缺少与任务发起账号匹配的授权快照")
+            raw_source_ids = authorization_snapshot.get("raw_source_ids")
+            if (
+                not isinstance(raw_source_ids, list)
+                or not raw_source_ids
+                or not all(isinstance(item, str) and item for item in raw_source_ids)
+                or len(set(raw_source_ids)) != len(raw_source_ids)
+            ):
+                raise QueryFailure("DeepQuery 授权快照中的 Raw Source 列表无效")
+            authorized_source_ids = set(raw_source_ids)
+            configured_kb = KnowledgeBase.model_validate(config)
+            kb = self.verify_authorization(
+                configured_kb, principal_id, authorized_source_ids
+            )
 
             def authorized_checkpoint(*, force=False):
                 control.checkpoint(force=force)
-                self.verify_authorization(kb, principal_id, check_config=False)
+                self.verify_authorization(
+                    configured_kb, principal_id, authorized_source_ids, check_config=False
+                )
 
             authorized_checkpoint(force=True)
             control.progress("snapshotting", "正在固定本轮 Wiki 与授权 Raw Source 版本。")
@@ -664,7 +700,7 @@ class DeepQueryWorker:
             cleanup_raw_snapshot(raw_catalog_root)
             # ACP sees only the composed view; original source paths remain in the Worker.
             set_tree_readonly(run_root)
-            self.verify_authorization(kb, principal_id)
+            self.verify_authorization(configured_kb, principal_id, authorized_source_ids)
             authorized_checkpoint(force=True)
             self.store.mark_running(run_id, self.worker_id)
             phase = "TRAE ACP DeepQuery"
@@ -673,9 +709,20 @@ class DeepQueryWorker:
             parent_context = None
             parent_run_id = request["input"].get("parent_run_id")
             if parent_run_id:
+                authorized_checkpoint()
                 parent_context = self.store.get_deepquery_parent_context(
                     parent_run_id, kb.knowledge_base_id, wiki["snapshot_id"],
+                    owner_id=principal_id,
                 )
+                parent_source_ids = parent_context.get("raw_source_ids")
+                if (
+                    not isinstance(parent_source_ids, list)
+                    or not parent_source_ids
+                    or not all(isinstance(item, str) and item for item in parent_source_ids)
+                    or len(set(parent_source_ids)) != len(parent_source_ids)
+                    or not set(parent_source_ids).issubset(authorized_source_ids)
+                ):
+                    raise QueryFailure("上轮 DeepQuery 使用的 Raw Source 不属于本轮固定授权范围")
             prompt = make_deepquery_prompt(
                 request["input"]["question"], wiki["snapshot_id"], raw_manifest,
                 parent_context=parent_context,
@@ -781,7 +828,7 @@ class DeepQueryWorker:
             )
             if answer.outcome == "PASS" and not verified_citations:
                 raise ValueError("PASS 必须包含至少一条已验证的 Raw Source 证据")
-            self.verify_authorization(kb, principal_id)
+            self.verify_authorization(configured_kb, principal_id, authorized_source_ids)
             authorized_checkpoint(force=True)
             control.progress("validating", "正在保存调查结果及原始证据定位。")
             result = answer.model_dump()
