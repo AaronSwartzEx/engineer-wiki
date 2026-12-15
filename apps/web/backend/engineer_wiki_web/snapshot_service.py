@@ -158,15 +158,17 @@ class SnapshotService:
             try:
                 with os.scandir(directory) as entries:
                     for entry in entries:
-                        if entry.name == ".git":
-                            continue
                         path = Path(entry.path)
                         info = entry.stat(follow_symlinks=False)
+                        if _is_link_or_reparse(path, info):
+                            raise SnapshotError(f"Wiki 包含链接或 reparse point：{path.name}", "IMPORT_PATH_UNSAFE", 422)
+                        if entry.name == ".git":
+                            if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+                                raise SnapshotError("Wiki 的 .git 元数据不是普通文件或目录。", "IMPORT_PATH_UNSAFE", 422)
+                            continue
                         entries_seen += 1
                         if entries_seen > self.MAX_ENTRIES:
                             raise SnapshotError("Wiki 目录项数量超过导入安全上限。", "IMPORT_TOO_LARGE", 413)
-                        if _is_link_or_reparse(path, info):
-                            raise SnapshotError(f"Wiki 包含链接或 reparse point：{path.name}", "IMPORT_PATH_UNSAFE", 422)
                         if stat.S_ISDIR(info.st_mode):
                             if is_mount_point(path):
                                 raise SnapshotError("Wiki 包含跨挂载点目录。", "IMPORT_PATH_UNSAFE", 422)
