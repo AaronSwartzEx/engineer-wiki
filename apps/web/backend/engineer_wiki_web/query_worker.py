@@ -302,11 +302,14 @@ class QueryWorker:
                 self.verify_authorization(kb, principal_id, chat)
 
             snapshot_kb = kb
+            snapshot_service = SnapshotService(self.store, self.root)
             if chat.get("visibility_manifest_id"):
-                historical_path = SnapshotService(self.store, self.root).wiki_relative_path(
+                historical_path = snapshot_service.wiki_relative_path(
                     kb.knowledge_base_id, chat["snapshot_id"]
                 )
                 snapshot_kb = kb.model_copy(update={"path": historical_path})
+            elif snapshot_service.get_head(kb.knowledge_base_id) is not None:
+                raise QueryFailure("已发布知识库的 Chat 缺少固定 Visibility Manifest，拒绝执行")
             snapshot = load_snapshot_data(
                 snapshot_kb, self.root, checkpoint=authorized_checkpoint, use_cache=False
             )
