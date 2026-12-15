@@ -257,7 +257,7 @@ def get_snapshot(
     knowledge_base_id: str,
     principal: Principal = Depends(_principal_dependency),
 ) -> dict:
-    settings, knowledge_base = _load_reader_knowledge_base(knowledge_base_id)
+    settings, knowledge_base = _load_reader_knowledge_base(knowledge_base_id, principal)
     _require_kb_permission(principal, knowledge_base_id)
     try:
         return read_snapshot(knowledge_base, settings.workspace_root)
@@ -285,7 +285,7 @@ def search_pages(
     snapshot_id: str | None = None,
     principal: Principal = Depends(_principal_dependency),
 ) -> dict:
-    settings, knowledge_base = _load_reader_knowledge_base(knowledge_base_id)
+    settings, knowledge_base = _load_reader_knowledge_base(knowledge_base_id, principal)
     _require_kb_permission(principal, knowledge_base_id)
     try:
         if snapshot_id is not None and (
@@ -336,7 +336,7 @@ def graph_pages(
     snapshot_id: str | None = Query(None, max_length=128),
     principal: Principal = Depends(_principal_dependency),
 ) -> dict:
-    settings, knowledge_base = _load_reader_knowledge_base(knowledge_base_id)
+    settings, knowledge_base = _load_reader_knowledge_base(knowledge_base_id, principal)
     _require_kb_permission(principal, knowledge_base_id)
     try:
         if snapshot_id is not None and (
@@ -371,7 +371,7 @@ def get_page(
     page_id: str,
     principal: Principal = Depends(_principal_dependency),
 ) -> dict:
-    settings, knowledge_base = _load_reader_knowledge_base(knowledge_base_id)
+    settings, knowledge_base = _load_reader_knowledge_base(knowledge_base_id, principal)
     _require_kb_permission(principal, knowledge_base_id)
     try:
         return read_page(knowledge_base, settings.workspace_root, page_id)
@@ -388,7 +388,7 @@ def get_asset(
     root_relative: bool = False,
     principal: Principal = Depends(_principal_dependency),
 ) -> Response:
-    settings, knowledge_base = _load_reader_knowledge_base(knowledge_base_id)
+    settings, knowledge_base = _load_reader_knowledge_base(knowledge_base_id, principal)
     _require_kb_permission(principal, knowledge_base_id)
     try:
         content, media_type = read_asset(
@@ -640,7 +640,7 @@ def _pinned_run_raw_source_ids(config: dict, principal: Principal) -> set[str]:
 def _require_run_access(principal: Principal, store: RunStore, run: dict) -> None:
     knowledge_base_id = run["knowledge_base_id"]
     _require_kb_permission(principal, knowledge_base_id)
-    _, current_kb = _load_reader_knowledge_base(knowledge_base_id)
+    _, current_kb = _load_reader_knowledge_base(knowledge_base_id, principal)
     if run["operation"] != "deepquery":
         return
     config = store.get_run_config_snapshot(run["run_id"], owner_id=principal.principal_id)
@@ -786,7 +786,7 @@ def get_authenticated_principal(
     principal = _authenticated_principal(request)
     roles = []
     if knowledge_base_id:
-        _load_reader_knowledge_base(knowledge_base_id)
+        _load_configured_knowledge_base(knowledge_base_id)
         roles = _authorization_store().roles_for(principal, knowledge_base_id)
     return {"principal": principal.public_dict(), "knowledge_base_id": knowledge_base_id,
             "roles": roles}
@@ -936,7 +936,7 @@ def assign_knowledge_base_role(
     knowledge_base_id: str, user_id: str, payload: RoleAssignmentRequest, request: Request,
     actor: Principal = Depends(_authenticated_principal),
 ) -> dict:
-    _, kb = _load_reader_knowledge_base(knowledge_base_id)
+    _, kb = _load_configured_knowledge_base(knowledge_base_id)
     _, csrf_cookie_name = _auth_cookie_names(request)
     _check_auth_csrf(request, csrf_cookie_name)
     if not re.fullmatch(r"user_[0-9a-f]{32}", user_id):
@@ -955,7 +955,7 @@ def revoke_knowledge_base_role(
     knowledge_base_id: str, user_id: str, role: str, request: Request,
     actor: Principal = Depends(_authenticated_principal),
 ) -> dict:
-    _load_reader_knowledge_base(knowledge_base_id)
+    _load_configured_knowledge_base(knowledge_base_id)
     _, csrf_cookie_name = _auth_cookie_names(request)
     _check_auth_csrf(request, csrf_cookie_name)
     if not re.fullmatch(r"user_[0-9a-f]{32}", user_id):
@@ -974,7 +974,7 @@ def grant_raw_source_read(
     knowledge_base_id: str, user_id: str, raw_source_id: str, payload: RawGrantRequest,
     request: Request, actor: Principal = Depends(_authenticated_principal),
 ) -> dict:
-    _, kb = _load_reader_knowledge_base(knowledge_base_id)
+    _, kb = _load_configured_knowledge_base(knowledge_base_id)
     if raw_source_id not in {source.id for source in kb.raw_sources}:
         raise HTTPException(status_code=404, detail={"code": "RAW_SOURCE_NOT_ALLOWLISTED"})
     _, csrf_cookie_name = _auth_cookie_names(request)
@@ -999,7 +999,7 @@ def revoke_raw_source_read(
     reason: str = Query(..., min_length=1, max_length=1000),
     actor: Principal = Depends(_authenticated_principal),
 ) -> dict:
-    _, kb = _load_reader_knowledge_base(knowledge_base_id)
+    _, kb = _load_configured_knowledge_base(knowledge_base_id)
     if raw_source_id not in {source.id for source in kb.raw_sources}:
         raise HTTPException(status_code=404, detail={"code": "RAW_SOURCE_NOT_ALLOWLISTED"})
     _, csrf_cookie_name = _auth_cookie_names(request)
@@ -1021,7 +1021,7 @@ def grant_special_knowledge_base_permission(
     knowledge_base_id: str, user_id: str, payload: SpecialPermissionRequest,
     request: Request, actor: Principal = Depends(_authenticated_principal),
 ) -> dict:
-    _load_reader_knowledge_base(knowledge_base_id)
+    _load_configured_knowledge_base(knowledge_base_id)
     _, csrf_cookie_name = _auth_cookie_names(request)
     _check_auth_csrf(request, csrf_cookie_name)
     if not re.fullmatch(r"user_[0-9a-f]{32}", user_id):
@@ -1044,7 +1044,7 @@ def revoke_special_knowledge_base_permission(
     reason: str = Query(..., min_length=1, max_length=1000),
     actor: Principal = Depends(_authenticated_principal),
 ) -> dict:
-    _load_reader_knowledge_base(knowledge_base_id)
+    _load_configured_knowledge_base(knowledge_base_id)
     _, csrf_cookie_name = _auth_cookie_names(request)
     _check_auth_csrf(request, csrf_cookie_name)
     if not re.fullmatch(r"user_[0-9a-f]{32}", user_id):
@@ -1090,7 +1090,7 @@ def chat_status(
     knowledge_base_id: str,
     principal: Principal = Depends(_principal_dependency),
 ) -> dict[str, bool]:
-    settings, _ = _load_reader_knowledge_base(knowledge_base_id)
+    settings, _ = _load_reader_knowledge_base(knowledge_base_id, principal)
     _require_kb_permission(principal, knowledge_base_id)
     try:
         return {"runner_available": _load_run_store(settings).query_worker_available()}
@@ -1103,7 +1103,7 @@ def list_chats(
     knowledge_base_id: str,
     principal: Principal = Depends(_principal_dependency),
 ) -> dict:
-    settings, _ = _load_reader_knowledge_base(knowledge_base_id)
+    settings, _ = _load_reader_knowledge_base(knowledge_base_id, principal)
     _require_kb_permission(principal, knowledge_base_id)
     try:
         return {"chats": _load_run_store(settings).list_chats(
@@ -1118,7 +1118,7 @@ def list_deepquery_sessions(
     knowledge_base_id: str,
     principal: Principal = Depends(_principal_dependency),
 ) -> dict:
-    settings, _ = _load_reader_knowledge_base(knowledge_base_id)
+    settings, _ = _load_reader_knowledge_base(knowledge_base_id, principal)
     _require_kb_permission(principal, knowledge_base_id)
     try:
         store = _load_run_store(settings)
@@ -1142,7 +1142,7 @@ def get_deepquery_session(
     session_id: str,
     principal: Principal = Depends(_principal_dependency),
 ) -> dict:
-    settings, _ = _load_reader_knowledge_base(knowledge_base_id)
+    settings, _ = _load_reader_knowledge_base(knowledge_base_id, principal)
     _require_kb_permission(principal, knowledge_base_id)
     try:
         store = _load_run_store(settings)
@@ -1162,7 +1162,7 @@ def create_chat(
     request: ChatCreateRequest,
     principal: Principal = Depends(_principal_dependency),
 ) -> dict:
-    settings, kb = _load_reader_knowledge_base(knowledge_base_id)
+    settings, kb = _load_reader_knowledge_base(knowledge_base_id, principal)
     _require_kb_permission(principal, knowledge_base_id)
     try:
         snapshot = load_snapshot_data(kb, settings.workspace_root)
