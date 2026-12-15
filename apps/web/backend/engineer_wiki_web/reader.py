@@ -51,6 +51,30 @@ def _digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _published_snapshot_id(root: Path) -> str | None:
+    # Artifact Store snapshots carry the canonical wiki-inventory-v1 identity.
+    # Legacy configured directories retain their historical Reader snapshot ID.
+    if root.name != "wiki" or root.parent.parent.name != "snapshots":
+        return None
+    manifest_path = root.parent / "manifest.json"
+    try:
+        info = manifest_path.lstat()
+        if _is_link(info) or not stat.S_ISREG(info.st_mode):
+            raise ValueError("manifest is not a regular file")
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        snapshot_id = manifest.get("snapshot_id")
+        if (
+            manifest.get("snapshot_scheme") != "wiki-inventory-v1"
+            or not isinstance(snapshot_id, str)
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", snapshot_id)
+            or root.parent.name != snapshot_id.removeprefix("sha256:")
+        ):
+            raise ValueError("manifest identity mismatch")
+        return snapshot_id
+    except (OSError, ValueError, json.JSONDecodeError) as error:
+        raise ReaderError("Published Snapshot Manifest 不存在或无效", "snapshot_manifest_invalid") from error
+
+
 def _is_link(info: os.stat_result) -> bool:
     return stat.S_ISLNK(info.st_mode) or bool(
         getattr(info, "st_file_attributes", 0)
@@ -309,7 +333,7 @@ def load_snapshot_data(
 
     ordered = sorted(pages.values(), key=lambda page: (page["path"] != "index.md", page["path"]))
     warnings.sort(key=lambda warning: warning["message"])
-    snapshot_id = _digest(json.dumps(
+    snapshot_id = _published_snapshot_id(root) or _digest(json.dumps(
         [
             knowledge_base.knowledge_base_id,
             knowledge_base.path,
