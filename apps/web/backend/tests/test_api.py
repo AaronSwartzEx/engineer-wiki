@@ -110,6 +110,41 @@ def _write_search_config(tmp_path, monkeypatch):
 
 
 
+def test_initial_import_api_enforces_csrf_and_kb_import_permission(tmp_path, monkeypatch):
+    _write_search_config(tmp_path, monkeypatch)
+    from test_auth_helpers import authenticated_client
+
+    admin = authenticated_client(tmp_path)
+    reader = authenticated_client(
+        tmp_path, username="wiki.reader", role="reader", raw_access=False,
+    )
+    endpoint = "/api/v1/admin/knowledge-bases/demo/initial-import"
+    payload = {
+        "contract_version": "1",
+        "idempotency_key": "api-initial-import-001",
+        "reason": "Verify initial import authorization",
+        "file_classifications": {"index.md": []},
+    }
+
+    denied = reader.post(endpoint, json=payload)
+    assert denied.status_code == 403
+    assert denied.json()["detail"]["permission"] == "kb.import"
+
+    bad_csrf = admin.post(
+        endpoint, json=payload, headers={"X-CSRF-Token": "invalid"},
+    )
+    assert bad_csrf.status_code == 403
+
+    imported = admin.post(endpoint, json=payload)
+    assert imported.status_code == 201
+    assert imported.json()["no_op"] is True
+    assert imported.json()["release_sequence"] == 1
+
+    audit = admin.get("/api/v1/admin/audit-events")
+    assert audit.status_code == 200
+    assert any(event["action"] == "kb.initial_import" for event in audit.json()["events"])
+
+
 def test_reader_uses_the_immutable_published_snapshot_after_source_edits(tmp_path, monkeypatch):
     _write_search_config(tmp_path, monkeypatch)
     source = tmp_path / "knowledge" / "wiki" / "index.md"
