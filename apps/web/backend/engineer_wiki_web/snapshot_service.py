@@ -729,12 +729,28 @@ class SnapshotService:
             raise SnapshotError("Published Head 引用的 Manifest 不完整。", "HEAD_CORRUPT", 503)
         visibility = self._read_artifact_json(visibility_row["manifest_path"])
         dependency = self._read_artifact_json(dependency_row["manifest_path"])
+        dependency_payload = {
+            key: value for key, value in dependency.items()
+            if key != "dependency_manifest_id"
+        }
+        visibility_payload = {
+            key: value for key, value in visibility.items()
+            if key != "visibility_manifest_id"
+        }
+        visibility_mode = visibility.get("visibility_mode")
+        source_ids = dependency.get("source_ids")
         if (
             visibility.get("visibility_manifest_id") != row["current_visibility_manifest_id"]
+            or _json_digest(visibility_payload) != row["current_visibility_manifest_id"]
             or visibility.get("snapshot_id") != row["current_snapshot_id"]
             or dependency.get("dependency_manifest_id") != visibility.get("dependency_manifest_id")
+            or _json_digest(dependency_payload) != visibility.get("dependency_manifest_id")
             or dependency.get("snapshot_id") != row["current_snapshot_id"]
-            or (row["status"] == "quarantined") != (visibility.get("visibility_mode") == "quarantined")
+            or visibility.get("classification_status") != dependency.get("classification_status")
+            or (row["status"] == "quarantined") != (visibility_mode == "quarantined")
+            or (visibility_mode == "source_intersection" and not source_ids)
+            or (visibility_mode == "kb_readers" and source_ids)
+            or visibility_mode not in {"kb_readers", "source_intersection", "quarantined"}
         ):
             raise SnapshotError("Published Head 与 Visibility / Dependency Manifest 不一致。", "HEAD_CORRUPT", 503)
         return {
