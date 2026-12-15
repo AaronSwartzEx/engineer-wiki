@@ -2197,6 +2197,68 @@ def get_run(
         raise _run_store_http_error(error) from error
 
 
+@app.get("/api/v1/runs/{run_id}/citations/{page_id}")
+def get_historical_run_citation(
+    run_id: str,
+    page_id: str,
+    principal: Principal = Depends(_principal_dependency),
+) -> dict:
+    """Resolve a Query citation only from the immutable Wiki version bound to its Run."""
+    if not isinstance(page_id, str) or not page_id or len(page_id) > 256 or any(ord(ch) < 32 for ch in page_id):
+        raise HTTPException(status_code=404, detail={"code": "CITATION_NOT_FOUND"})
+    settings = Settings.from_project()
+    store = _load_run_store(settings)
+    try:
+        run = store.get_run(run_id, owner_id=principal.principal_id)
+        _require_run_access(principal, store, run)
+        if run["operation"] != "query" or run["execution_status"] != "completed":
+            raise HTTPException(status_code=404, detail={"code": "CITATION_NOT_FOUND"})
+        result = run.get("query_result")
+        if not isinstance(result, dict) or not isinstance(result.get("citations"), list):
+            raise HTTPException(status_code=404, detail={"code": "CITATION_NOT_FOUND"})
+        citation = next(
+            (item for item in result["citations"]
+             if isinstance(item, dict) and item.get("page_id") == page_id),
+            None,
+        )
+        if (
+            citation is None
+            or citation.get("snapshot_id") != run.get("wiki_snapshot_id")
+            or citation.get("visibility_manifest_id") != run.get("visibility_manifest_id")
+        ):
+            raise HTTPException(status_code=404, detail={"code": "CITATION_NOT_FOUND"})
+        _, kb = _load_reader_knowledge_base(run["knowledge_base_id"], principal)
+        if not run.get("visibility_manifest_id"):
+            raise HTTPException(status_code=403, detail={"code": "HISTORICAL_VISIBILITY_UNAVAILABLE"})
+        historical_path = SnapshotService(store, settings.workspace_root).wiki_relative_path(
+            run["knowledge_base_id"], run["wiki_snapshot_id"]
+        )
+        historical_kb = kb.model_copy(update={"path": historical_path})
+        snapshot = load_snapshot_data(
+            historical_kb, settings.workspace_root, use_cache=False
+        )
+        if snapshot["snapshot_id"] != run["wiki_snapshot_id"]:
+            raise HTTPException(status_code=404, detail={"code": "CITATION_NOT_FOUND"})
+        page = snapshot["page_details"].get(page_id)
+        if page is None:
+            raise HTTPException(status_code=404, detail={"code": "CITATION_NOT_FOUND"})
+        return {
+            "run_id": run_id,
+            "knowledge_base_id": run["knowledge_base_id"],
+            "snapshot_id": run["wiki_snapshot_id"],
+            "visibility_manifest_id": run["visibility_manifest_id"],
+            "page": page,
+        }
+    except RunNotFound as error:
+        raise HTTPException(status_code=404, detail={"code": "RUN_NOT_FOUND"}) from error
+    except SnapshotError as error:
+        raise HTTPException(status_code=403, detail={"code": "HISTORICAL_VISIBILITY_INVALID"}) from error
+    except ReaderError as error:
+        raise HTTPException(status_code=404, detail={"code": "CITATION_NOT_FOUND"}) from error
+    except (RunStoreError, OSError, sqlite3.Error) as error:
+        raise _run_store_http_error(error) from error
+
+
 @app.get("/api/v1/runs/{run_id}/evidence/{evidence_id}")
 def get_deepquery_evidence_preview(
     run_id: str,
