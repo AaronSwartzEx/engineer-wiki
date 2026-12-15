@@ -664,25 +664,30 @@ class DeepQueryWorker:
                 configured_kb, principal_id, authorized_source_ids
             )
             visibility_manifest_id = run.get("visibility_manifest_id")
-            if not visibility_manifest_id:
-                raise QueryFailure("DeepQuery Run 缺少固定的 Visibility Manifest，拒绝执行历史任务")
             snapshot_service = SnapshotService(self.store, self.root)
-            try:
-                visibility_bundle = snapshot_service.get_visibility_bundle(
-                    kb.knowledge_base_id, request["input"]["snapshot_id"], visibility_manifest_id
+            if visibility_manifest_id:
+                try:
+                    visibility_bundle = snapshot_service.get_visibility_bundle(
+                        kb.knowledge_base_id, request["input"]["snapshot_id"], visibility_manifest_id
+                    )
+                except SnapshotError as error:
+                    raise QueryFailure("DeepQuery Run 绑定的历史 Wiki 可见性版本无效") from error
+                if visibility_bundle["visibility_manifest"].get("visibility_mode") == "quarantined":
+                    raise QueryFailure("DeepQuery Run 绑定的 Wiki Snapshot 已隔离")
+                if snapshot_service.raw_source_config_drift(
+                    {"dependency_manifest": visibility_bundle["dependency_manifest"]}, kb.raw_sources
+                ):
+                    raise QueryFailure("历史 Wiki 的 Raw Source 配置已变化，拒绝执行 DeepQuery")
+                historical_path = snapshot_service.wiki_relative_path(
+                    kb.knowledge_base_id, request["input"]["snapshot_id"]
                 )
-            except SnapshotError as error:
-                raise QueryFailure("DeepQuery Run 绑定的历史 Wiki 可见性版本无效") from error
-            if visibility_bundle["visibility_manifest"].get("visibility_mode") == "quarantined":
-                raise QueryFailure("DeepQuery Run 绑定的 Wiki Snapshot 已隔离")
-            if snapshot_service.raw_source_config_drift(
-                {"dependency_manifest": visibility_bundle["dependency_manifest"]}, kb.raw_sources
-            ):
-                raise QueryFailure("历史 Wiki 的 Raw Source 配置已变化，拒绝执行 DeepQuery")
-            historical_path = snapshot_service.wiki_relative_path(
-                kb.knowledge_base_id, request["input"]["snapshot_id"]
-            )
-            wiki_kb = kb.model_copy(update={"path": historical_path})
+                wiki_kb = kb.model_copy(update={"path": historical_path})
+            else:
+                # Direct, pre-publication worker fixtures remain supported. The
+                # public API refuses to enqueue Raw-enabled DeepQuery without a Head.
+                if snapshot_service.get_head(kb.knowledge_base_id) is not None:
+                    raise QueryFailure("已发布知识库的 DeepQuery Run 缺少固定 Visibility Manifest")
+                wiki_kb = kb
 
             def authorized_checkpoint(*, force=False):
                 control.checkpoint(force=force)
