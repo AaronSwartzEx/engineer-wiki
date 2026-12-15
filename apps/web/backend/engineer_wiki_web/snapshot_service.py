@@ -129,7 +129,12 @@ class SnapshotService:
             ) from error
         if len(inventory) > self.MAX_FILES:
             raise SnapshotError("Wiki 文件数量超过导入安全上限。", "IMPORT_TOO_LARGE", 413)
-        total_bytes = sum(path.stat().st_size for path, _ in inventory.values())
+        total_bytes = 0
+        for path, _ in inventory.values():
+            info = path.lstat()
+            if _is_link_or_reparse(path, info) or not stat.S_ISREG(info.st_mode):
+                raise SnapshotError("Wiki 文件清单包含链接或非普通文件。", "IMPORT_PATH_UNSAFE", 422)
+            total_bytes += info.st_size
         if total_bytes > self.MAX_TOTAL_BYTES:
             raise SnapshotError("Wiki 总大小超过导入安全上限。", "IMPORT_TOO_LARGE", 413)
         for relative in directories:
@@ -413,6 +418,13 @@ class SnapshotService:
             raise SnapshotError("缺少知识库导入权限。", "PERMISSION_DENIED", 403)
 
         try:
+            configured_path = self.workspace_root / Path(knowledge_base.path)
+            current = self.workspace_root
+            for component in PurePosixPath(knowledge_base.path).parts:
+                current = current / component
+                info = current.lstat()
+                if _is_link_or_reparse(current, info) or is_mount_point(current):
+                    raise PathPolicyError("Wiki Import Source 路径包含链接或挂载点")
             source_root = resolve_workspace_path(self.workspace_root, knowledge_base.path)
         except (PathPolicyError, OSError, ValueError) as error:
             raise SnapshotError("配置的 Wiki Import Source 不可用或不安全。", "IMPORT_SOURCE_UNAVAILABLE", 422) from error
@@ -459,7 +471,14 @@ class SnapshotService:
             for directory in (paths["snapshot"].parent, paths["dependency_dir"], paths["visibility_dir"]):
                 self._ensure_directory(directory)
 
-            if paths["snapshot"].exists():
+            try:
+                snapshot_info = paths["snapshot"].lstat()
+                if _is_link_or_reparse(paths["snapshot"], snapshot_info) or not stat.S_ISDIR(snapshot_info.st_mode):
+                    raise SnapshotError("Artifact Store Snapshot 路径不安全。", "ARTIFACT_PATH_UNSAFE", 503)
+                snapshot_exists = True
+            except FileNotFoundError:
+                snapshot_exists = False
+            if snapshot_exists:
                 try:
                     existing_manifest = json.loads((paths["snapshot"] / "manifest.json").read_text(encoding="utf-8"))
                     _, _, existing_snapshot, _, _ = self._inventory(paths["snapshot"] / "wiki")
@@ -712,6 +731,14 @@ class SnapshotService:
             raise SnapshotError("Published Head 引用的 Manifest 不完整。", "HEAD_CORRUPT", 503)
         visibility = self._read_artifact_json(visibility_row["manifest_path"])
         dependency = self._read_artifact_json(dependency_row["manifest_path"])
+        if (
+            visibility.get("visibility_manifest_id") != row["current_visibility_manifest_id"]
+            or visibility.get("snapshot_id") != row["current_snapshot_id"]
+            or dependency.get("dependency_manifest_id") != visibility.get("dependency_manifest_id")
+            or dependency.get("snapshot_id") != row["current_snapshot_id"]
+            or (row["status"] == "quarantined") != (visibility.get("visibility_mode") == "quarantined")
+        ):
+            raise SnapshotError("Published Head 与 Visibility / Dependency Manifest 不一致。", "HEAD_CORRUPT", 503)
         return {
             **dict(row),
             "visibility_manifest": visibility,
