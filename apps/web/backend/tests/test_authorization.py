@@ -41,14 +41,16 @@ def test_schema_v9_adds_authorization_tables_and_preserves_auth_data(tmp_path):
     admin = auth.create_initial_admin("wiki.admin", "correct horse battery staple")
     with sqlite3.connect(database) as connection:
         connection.execute("PRAGMA foreign_keys=OFF")
-        for table in ("principal_kb_roles", "raw_source_grants",
+        for table in ("initial_import_requests", "release_events", "knowledge_base_heads",
+                      "snapshot_visibility_manifests", "snapshot_dependency_manifests", "snapshots",
+                      "principal_kb_roles", "raw_source_grants",
                       "principal_permissions", "audit_events"):
             connection.execute(f"DROP TABLE {table}")
         connection.execute("PRAGMA user_version=8")
 
     reopened = RunStore(database)
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 9
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 10
         assert connection.execute(
             "SELECT COUNT(*) FROM users WHERE user_id=?", (admin["user_id"],)
         ).fetchone()[0] == 1

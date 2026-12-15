@@ -30,7 +30,7 @@ def test_schema_v9_adds_authz_tables_and_preserves_existing_data(tmp_path):
     store.create_chat("demo", "a" * 64)
 
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 9
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 10
         before = connection.execute("SELECT COUNT(*) FROM chat_sessions").fetchone()[0]
         assert before == 1
         tables = {row[0] for row in connection.execute(
@@ -57,11 +57,17 @@ def test_schema_v7_upgrade_adds_auth_and_authz_tables_and_preserves_jobs(tmp_pat
         connection.execute("DROP TABLE principal_kb_roles")
         connection.execute("DROP TABLE audit_events")
         connection.execute("DROP TABLE users")
+        connection.execute("DROP TABLE initial_import_requests")
+        connection.execute("DROP TABLE release_events")
+        connection.execute("DROP TABLE knowledge_base_heads")
+        connection.execute("DROP TABLE snapshot_visibility_manifests")
+        connection.execute("DROP TABLE snapshot_dependency_manifests")
+        connection.execute("DROP TABLE snapshots")
         connection.execute("PRAGMA user_version=7")
 
     upgraded = RunStore(database)
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 9
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 10
         tables = {row[0] for row in connection.execute(
             "SELECT name FROM sqlite_master WHERE type='table'"
         )}

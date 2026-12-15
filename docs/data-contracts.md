@@ -236,7 +236,7 @@ Dependency Manifest 至少包含：
 - `classification` 只能是 `raw_derived`、`declared_non_raw` 或 `unknown`。没有 Evidence 不等于没有 Raw 依赖；不能仅凭“未发现 Evidence”自动认定为 `declared_non_raw`。
 - Dependency Manifest 的摘要使用规范 JSON，独立于内容 Snapshot ID；因此 Snapshot ID 仍只代表文件内容，来源归属变化不会伪装成内容变化。
 - `raw_source_ids` 是整个 Snapshot 所有 `raw_derived` 文件依赖的 Source ID 并集，而不是本次 Job 的输入列表。
-- `unknown_paths` 非空时，Visibility Manifest 的 `classification_status=unclassified`、`visibility_mode=quarantined`。普通 Reader / Search / Graph / Query / Citation / Diff / 报告 / 导出接口一律拒绝内容读取；只有原始 Import 操作者在仍具备 `kb.import` 且保有源目录读取权限时，能通过专用 Import Classification 流程查看隔离预览。`kb.admin` 本身不绕过 Raw Grant。未完成分类前不得发布给普通 Reader 或 declassify 到 `kb_readers`。
+- `unknown_paths` 非空时，Visibility Manifest 的 `classification_status=unclassified`、`visibility_mode=quarantined`。普通 Reader / Search / Graph / Query / DeepQuery / Citation / Diff / 报告 / 导出接口一律拒绝内容读取。Phase 2A 当前不提供隔离预览或重新分类 UI；Import 操作者只能在原始源目录侧检查并重新发起受控导入，不能通过普通 Reader 绕过隔离。`kb.admin` 本身不绕过 Raw Grant。未完成分类前不得发布给普通 Reader 或 declassify 到 `kb_readers`。
 - 全部文件都明确归属后，`classification_status=complete`。v1 默认 `source_intersection`：读者必须拥有 KB read，并拥有整个 Snapshot 依赖的全部 Raw Source read。
 - `kb_readers`：可见于全部 KB reader，但必须经 `kb.declassify` 授权审核，记录目标范围、批准人、理由、Dependency Manifest ID 和策略版本；Worker 或普通发布请求不能自动扩大范围。
 - v1 不提供页面级 ACL。只要 Snapshot 中存在来自受限 Raw 的派生内容，整个 Snapshot 按上述规则保护。
@@ -245,7 +245,7 @@ Dependency Manifest 至少包含：
 
 - 优先从现有 Wiki Evidence / 来源登记中解析 `source_id + revision`。
 - 管理员必须对未带 Evidence 的文件显式声明 `declared_non_raw`，或通过 Import Dependency Map 指定其 Raw 来源。
-- 无法确认来源的文件标记为 `unknown`，不能推断为公开内容；导入可保留为 quarantined Snapshot，但正常 Reader API 不可读取，只有原 Import 操作者可通过专用分类预览访问，且必须仍具备源目录读取权限和 `kb.import`。
+- 无法确认来源的文件标记为 `unknown`，不能推断为公开内容；导入可保留为 quarantined Snapshot，但所有普通内容 API 均不可读取；当前版本不提供隔离预览或重新分类 API。
 - 后续补齐归属时生成新的 Dependency / Visibility Manifest，并进入审核或受控管理操作；不能原地覆盖历史 Manifest。
 
 **增量 Update 的依赖继承与内容血缘：**
@@ -508,6 +508,7 @@ Review Decision / Approval 必须不可变地复制 Review Round 的 `base_relea
   "current_snapshot_id": "sha256:...",
   "current_visibility_manifest_id": "sha256:...",
   "release_sequence": 12,
+  "status": "published",
   "updated_at": "2026-12-13T10:30:00.000Z",
   "updated_by": "principal_..."
 }
@@ -539,7 +540,7 @@ SQLite 的 knowledge_base_heads 是唯一权威指针。Reader 必须在请求�
 
 `sequence` 是 Knowledge Base 级单调递增序列，从 initial_import 的 1 开始；initial_import、publish 和 rollback 每次都递增，任何操作都不能回退或重置它。`base_release_sequence` 是本次发布所依据的 Head 序列，必须与 Candidate / Approval 绑定值一致。
 
-首次 Import 是特殊的 initial_import Release：要求管理员显式操作、完整 Snapshot 稳定且 Lint PASS；同时必须生成 Dependency / Visibility Manifest。若有 unknown 内容，Head 可以初始化为 quarantined 状态，但所有正常 Reader API 均拒绝内容读取；仅 Import Classification 流程可在原 Import 操作者仍有源目录读取权限时提供隔离预览。不伪装成普通 Candidate Approval。后续发布必须有有效 Approval。
+首次 Import 是特殊的 initial_import Release：要求管理员显式操作、完整 Snapshot 稳定且 Lint PASS；同时必须生成 Dependency / Visibility Manifest。Evidence footnote 中的 source / revision 自动形成 Raw 依赖与 Revision Set；Dependency Manifest 同时固定每个依赖 Raw Source 的 adapter / location / ref 配置摘要。Import 操作者必须对每个依赖 Source 持有当前 `raw.read`；若最终目标为 `all_kb_readers`，或在配置了 Raw Sources 的 KB 中显式将无 Evidence 文件声明为 `declared_non_raw`，必须显式持有 `kb.declassify`，系统管理员不隐式绕过。后续读取若 source ID 被移除或同 ID 的配置摘要发生变化则 fail closed。没有 Evidence 的文件必须显式分类为非 Raw 或映射到配置中的 Raw Source。无法确认的路径或未配置的 Evidence Source 标记 unknown。若有 unknown 内容，Head 初始化为 quarantined，所有正常 Reader / Search / Graph / Query / DeepQuery API 均拒绝内容读取。当前 Phase 2A 尚未提供隔离预览 / 重新分类 UI；不得将 quarantined 内容作为普通知识发布。不伪装成普通 Candidate Approval。Evidence 内容核验状态仍为 NOT_CHECKED。后续发布必须有有效 Approval。
 
 相同内容重新导入，只有 Snapshot ID、Dependency Manifest ID 和 Visibility Manifest ID 全部相同才是 no-op。若来源归属或可见性变化，即使 Snapshot ID 相同，也必须走受控候选 / 发布流程并推进 sequence。
 
@@ -601,9 +602,10 @@ Rollback 创建新的 Release Event，action=rollback，记录 from / to、操�
 
 | 实体 / 表 | 关键字段 | 存储位置 | 写入者 |
 |---|---|---|---|
-| knowledge_base_heads | kb_id、current_snapshot_id、current_visibility_manifest_id、release_sequence | SQLite | Import / Publish Service |
-| snapshots | snapshot_id、manifest_path、file_count、created_by | SQLite + Artifact Store | Snapshot Service |
-| snapshot_dependency_manifests | dependency_manifest_id、snapshot_id、path_dependencies、file_lineage、dependency_reduction_approval_ids、candidate_evidence_revision_set_id | SQLite + Artifact Store | Snapshot / Import Service |
+| knowledge_base_heads | knowledge_base_id、current_snapshot_id、current_visibility_manifest_id、release_sequence、status、updated_by、updated_at | SQLite | Import / Publish Service |
+| snapshots | knowledge_base_id、snapshot_id、snapshot_scheme、manifest_path、file_count、total_bytes、source_path、created_by、created_at | SQLite + Artifact Store | Snapshot Service |
+| initial_import_requests | knowledge_base_id、idempotency_key、request_digest、snapshot_id、dependency_manifest_id、visibility_manifest_id、result_json、created_by、created_at | SQLite | Import Service |
+| snapshot_dependency_manifests | dependency_manifest_id、snapshot_id、path_dependencies（raw_source_ids / evidence_refs / revision_refs）、unknown_paths、raw_source_ids、revision_set、source_config_digests、file_lineage、dependency_reduction_approval_ids | SQLite + Artifact Store | Snapshot / Import Service |
 | snapshot_visibility_manifests | visibility_manifest_id、dependency_manifest_id、visibility_mode、classification_status、target_scope、policy_version | SQLite + Artifact Store | Snapshot Service |
 | production_jobs | job_id、owner、operation、base_snapshot、base_release_sequence、job_input_revision_set、active_attempt_id、attempt_generation、request_digest、status | SQLite | API / Job Service |
 | job_attempts | attempt_id、job_id、attempt_generation、worker、lease_generation、workspace、status | SQLite + jobs/ | Worker / Job Service |
@@ -619,7 +621,7 @@ Rollback 创建新的 Release Event，action=rollback，记录 from / to、操�
 | audit_events | actor、action、resource、reason、request_id、created_at | SQLite append-only | Control Plane |
 | snapshot_indexes | kb_id、snapshot_id、index_type、version、status、path | SQLite + indexes/ | Index Builder |
 
-既有 runs、run_events、chat_sessions、chat_turns、browser_identities 保留给 Query / DeepQuery 和历史会话。新 Job 表不复用 Run 的状态字段。所有新控制面元数据与旧 Run 表共用实例 SQLite，便于在一个事务内校验 Head、Candidate、Approval 和 Release。当前 RunStore 仅允许 schema 0 / 3 / 4 / 5 / 6；实施时必须新增受测的 v6 -> v7 原子迁移分支，并扩展 schema 版本白名单。迁移前停止 API / Worker、备份数据库，升级失败必须整体回滚，不能自动创建空库覆盖旧数据。
+既有 runs、run_events、chat_sessions、chat_turns、browser_identities 保留给 Query / DeepQuery 和历史会话。新 Job 表不复用 Run 的状态字段。所有新控制面元数据与旧 Run 表共用实例 SQLite，便于在一个事务内校验 Head、Candidate、Approval 和 Release。当前 RunStore schema 为 v10，迁移链支持既有 v3 / v4 / v5 / v6 / v7 / v8 / v9 数据升级；本 PR 新增 v9 → v10 的 Snapshot / Manifest / Head / initial_import 幂等记录迁移。迁移前停止 API / Worker、备份数据库，升级失败必须整体回滚，不能自动创建空库覆盖旧数据。
 
 ## 11. Phase 0 场景走查
 

@@ -261,7 +261,7 @@ def test_v3_upgrade_preserves_chat_history_and_interrupts_old_runs(tmp_path):
     assert reopened.list_events("old-completed")["events"][0]["message"] == "historical"
     assert len(reopened.list_events("old-active")["events"]) == 2
     with sqlite3.connect(db) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 9
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 10
         assert not connection.execute("PRAGMA foreign_key_check").fetchall()
         cols = {r[1] for r in connection.execute("PRAGMA table_info(runs)")}
         assert not {"workspace_state", "review_execution_status", "publication_ref"} & cols
@@ -378,6 +378,12 @@ def test_run_store_v4_adds_separate_deepquery_worker_registry(tmp_path):
         connection.execute("DROP INDEX idx_chat_owner_kb")
         connection.execute("ALTER TABLE chat_sessions DROP COLUMN owner_id")
         connection.execute("DROP TABLE browser_identities")
+        connection.execute("DROP TABLE initial_import_requests")
+        connection.execute("DROP TABLE release_events")
+        connection.execute("DROP TABLE knowledge_base_heads")
+        connection.execute("DROP TABLE snapshot_visibility_manifests")
+        connection.execute("DROP TABLE snapshot_dependency_manifests")
+        connection.execute("DROP TABLE snapshots")
         connection.execute("PRAGMA user_version=4")
 
     upgraded = RunStore(database)
@@ -385,4 +391,4 @@ def test_run_store_v4_adds_separate_deepquery_worker_registry(tmp_path):
 
     assert upgraded.deepquery_worker_available("deepquery-worker")
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 9
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 10

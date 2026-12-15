@@ -103,6 +103,118 @@ def _write_search_config(tmp_path, monkeypatch):
         ),
         encoding="utf-8",
     )
+    wiki_root = tmp_path / "knowledge" / "wiki"
+    wiki_root.mkdir(parents=True, exist_ok=True)
+    (wiki_root / "index.md").write_text("# Demo Wiki\n", encoding="utf-8")
+
+
+
+
+def test_initial_import_api_enforces_csrf_and_kb_import_permission(tmp_path, monkeypatch):
+    _write_search_config(tmp_path, monkeypatch)
+    from test_auth_helpers import authenticated_client
+
+    admin = authenticated_client(tmp_path)
+    reader = authenticated_client(
+        tmp_path, username="wiki.reader", role="reader", raw_access=False,
+    )
+    endpoint = "/api/v1/admin/knowledge-bases/demo/initial-import"
+    payload = {
+        "contract_version": "1",
+        "idempotency_key": "api-initial-import-001",
+        "reason": "Verify initial import authorization",
+        "file_classifications": {"index.md": []},
+    }
+
+    denied = reader.post(endpoint, json=payload)
+    assert denied.status_code == 403
+    assert denied.json()["detail"]["permission"] == "kb.import"
+
+    bad_csrf = admin.post(
+        endpoint, json=payload, headers={"X-CSRF-Token": "invalid"},
+    )
+    assert bad_csrf.status_code == 403
+
+    imported = admin.post(endpoint, json=payload)
+    assert imported.status_code == 201
+    assert imported.json()["no_op"] is True
+    assert imported.json()["release_sequence"] == 1
+
+    audit = admin.get("/api/v1/admin/audit-events")
+    assert audit.status_code == 200
+    assert any(event["action"] == "kb.initial_import" for event in audit.json()["events"])
+
+
+def test_published_snapshot_with_raw_evidence_requires_current_raw_grant(tmp_path, monkeypatch):
+    import yaml
+    from test_auth_helpers import authenticated_client
+
+    _use_test_workspace(tmp_path, monkeypatch)
+    wiki = tmp_path / "knowledge/wiki"
+    wiki.mkdir(parents=True, exist_ok=True)
+    (wiki / "index.md").write_text(
+        "# Design\n\nRaw-backed claim[^e1]\n\n"
+        "[^e1]: source=design-docs; revision=0123456789abcdef0123456789abcdef01234567; "
+        "locator=git.line_range(src/design.md#L1-L2)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "design").mkdir()
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump({
+        "schema_version": 1,
+        "workspace_root": ".",
+        "knowledge_bases": [{
+            "knowledge_base_id": "demo",
+            "display_name": "Demo",
+            "path": "knowledge/wiki",
+            "raw_sources": [{
+                "id": "design-docs",
+                "adapter": "filesystem",
+                "location": "design",
+            }],
+        }],
+    }), encoding="utf-8")
+
+    reader = authenticated_client(
+        tmp_path, username="wiki.reader", role="reader", raw_access=False,
+    )
+    denied = reader.get("/api/v1/knowledge-bases/demo/snapshot")
+    assert denied.status_code == 403
+    assert denied.json()["detail"]["code"] == "RAW_ACCESS_DENIED"
+
+    admin = authenticated_client(tmp_path, raw_access=True)
+    allowed = admin.get("/api/v1/knowledge-bases/demo/snapshot")
+    assert allowed.status_code == 200
+    assert allowed.json()["snapshot_id"].startswith("sha256:")
+
+    # Repointing a Raw Source while reusing its ID invalidates the pinned
+    # source configuration digest in the Dependency Manifest.
+    config = yaml.safe_load((tmp_path / "config.yaml").read_text(encoding="utf-8"))
+    config["knowledge_bases"][0]["raw_sources"][0]["location"] = "design/other"
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+    drifted = admin.get("/api/v1/knowledge-bases/demo/snapshot")
+    assert drifted.status_code == 403
+    assert drifted.json()["detail"]["code"] == "RAW_ACCESS_DENIED"
+
+
+def test_reader_uses_the_immutable_published_snapshot_after_source_edits(tmp_path, monkeypatch):
+    _write_search_config(tmp_path, monkeypatch)
+    source = tmp_path / "knowledge" / "wiki" / "index.md"
+    source.write_text("# Published Version\n", encoding="utf-8")
+
+    from test_auth_helpers import authenticated_client
+    client = authenticated_client(tmp_path)
+
+    first = client.get("/api/v1/knowledge-bases/demo/snapshot")
+    assert first.status_code == 200
+    first_body = first.json()
+    assert first_body["snapshot_id"].startswith("sha256:")
+    assert first_body["pages"][0]["title"] == "Published Version"
+
+    source.write_text("# Unpublished External Edit\n", encoding="utf-8")
+    second = client.get("/api/v1/knowledge-bases/demo/snapshot")
+    assert second.status_code == 200
+    assert second.json()["snapshot_id"] == first_body["snapshot_id"]
+    assert second.json()["pages"][0]["title"] == "Published Version"
 
 
 def test_search_endpoint_returns_results_from_reader_snapshot(tmp_path, monkeypatch):
@@ -318,7 +430,7 @@ def test_graph_endpoint_returns_404_for_unknown_knowledge_base(tmp_path, monkeyp
 def _prepare_run_api(tmp_path, monkeypatch):
     _write_search_config(tmp_path, monkeypatch)
     wiki = tmp_path / "knowledge/wiki"
-    wiki.mkdir(parents=True)
+    wiki.mkdir(parents=True, exist_ok=True)
     (wiki / "index.md").write_text("# Wiki", encoding="utf-8")
     from test_auth_helpers import authenticated_client
     return authenticated_client(tmp_path)
@@ -467,7 +579,7 @@ def test_deepquery_status_endpoint_reports_explicit_source_authorization(tmp_pat
     import engineer_wiki_web.deepquery as deepquery_module
 
     _use_test_workspace(tmp_path, monkeypatch)
-    (tmp_path / "knowledge/wiki").mkdir(parents=True)
+    (tmp_path / "knowledge/wiki").mkdir(parents=True, exist_ok=True)
     (tmp_path / "design").mkdir()
     config = {
         "schema_version": 1,
@@ -522,7 +634,7 @@ def test_create_deepquery_run_requires_explicit_authorization_and_worker_isolati
     from engineer_wiki_web.run_store import RunStore
 
     _use_test_workspace(tmp_path, monkeypatch)
-    (tmp_path / "knowledge/wiki").mkdir(parents=True)
+    (tmp_path / "knowledge/wiki").mkdir(parents=True, exist_ok=True)
     (tmp_path / "source-code").mkdir()
     config = {
         "schema_version": 1,
@@ -563,7 +675,7 @@ def test_create_deepquery_run_requires_explicit_authorization_and_worker_isolati
     assert body["runner_available"] is False
     assert "DeepQuery Worker" in body["message"]
     assert body["request"]["input"]["question"] == "分析启动流程"
-    assert len(body["request"]["input"]["snapshot_id"]) == 64
+    assert body["request"]["input"]["snapshot_id"].startswith("sha256:")
     store = RunStore.for_workspace(tmp_path)
     config_snapshot = store.get_run_config_snapshot(
         body["run_id"], owner_id=client._test_principal.principal_id
@@ -586,7 +698,7 @@ def test_deepquery_run_rejects_result_references_outside_pinned_raw_sources(tmp_
     from engineer_wiki_web.run_store import RunStore
 
     _use_test_workspace(tmp_path, monkeypatch)
-    (tmp_path / "knowledge/wiki").mkdir(parents=True)
+    (tmp_path / "knowledge/wiki").mkdir(parents=True, exist_ok=True)
     (tmp_path / "source-code").mkdir()
     (tmp_path / "config.yaml").write_text(yaml.safe_dump({
         "schema_version": 1,
@@ -641,7 +753,7 @@ def test_create_deepquery_run_fails_closed_without_raw_source_authorization(tmp_
     import engineer_wiki_web.deepquery as deepquery_module
 
     _use_test_workspace(tmp_path, monkeypatch)
-    (tmp_path / "knowledge/wiki").mkdir(parents=True)
+    (tmp_path / "knowledge/wiki").mkdir(parents=True, exist_ok=True)
     (tmp_path / "config.yaml").write_text(yaml.safe_dump({
         "schema_version": 1,
         "workspace_root": ".",
@@ -895,7 +1007,7 @@ def test_reader_and_query_routes_require_kb_read(tmp_path, monkeypatch):
     from test_auth_helpers import authenticated_client
 
     _write_search_config(tmp_path, monkeypatch)
-    (tmp_path / "knowledge/wiki").mkdir(parents=True)
+    (tmp_path / "knowledge/wiki").mkdir(parents=True, exist_ok=True)
     client = authenticated_client(tmp_path, username="wiki.unassigned", role=None, raw_access=False)
 
     assert client.get("/api/v1/knowledge-bases").json()["knowledge_bases"] == []
@@ -918,7 +1030,7 @@ def test_kb_reader_does_not_implicitly_receive_raw_source_access(tmp_path, monke
     from test_auth_helpers import authenticated_client
 
     _use_test_workspace(tmp_path, monkeypatch)
-    (tmp_path / "knowledge/wiki").mkdir(parents=True)
+    (tmp_path / "knowledge/wiki").mkdir(parents=True, exist_ok=True)
     (tmp_path / "design").mkdir()
     (tmp_path / "knowledge/wiki/index.md").write_text("# Wiki", encoding="utf-8")
     (tmp_path / "config.yaml").write_text(yaml.safe_dump({
@@ -935,7 +1047,9 @@ def test_kb_reader_does_not_implicitly_receive_raw_source_access(tmp_path, monke
             }],
         }],
     }), encoding="utf-8")
-    client = authenticated_client(tmp_path, raw_access=False)
+    client = authenticated_client(
+        tmp_path, username="wiki.reader", role="reader", raw_access=False,
+    )
 
     # kb.read is sufficient for the Wiki itself, but never implies raw.read.
     snapshot = client.get("/api/v1/knowledge-bases/demo/snapshot")
@@ -962,7 +1076,7 @@ def test_deepquery_history_is_hidden_immediately_after_raw_grant_revocation(tmp_
     from test_auth_helpers import authenticated_client
 
     _use_test_workspace(tmp_path, monkeypatch)
-    (tmp_path / "knowledge/wiki").mkdir(parents=True)
+    (tmp_path / "knowledge/wiki").mkdir(parents=True, exist_ok=True)
     (tmp_path / "source-code").mkdir()
     (tmp_path / "knowledge/wiki/index.md").write_text("# Wiki", encoding="utf-8")
     (tmp_path / "config.yaml").write_text(yaml.safe_dump({
@@ -1017,7 +1131,7 @@ def test_knowledge_base_catalog_hides_raw_sources_without_raw_grant(tmp_path, mo
     from test_auth_helpers import authenticated_client
 
     _use_test_workspace(tmp_path, monkeypatch)
-    (tmp_path / "knowledge/wiki").mkdir(parents=True)
+    (tmp_path / "knowledge/wiki").mkdir(parents=True, exist_ok=True)
     (tmp_path / "source-code").mkdir()
     (tmp_path / "knowledge/wiki/index.md").write_text("# Demo Wiki", encoding="utf-8")
     (tmp_path / "config.yaml").write_text(yaml.safe_dump({
