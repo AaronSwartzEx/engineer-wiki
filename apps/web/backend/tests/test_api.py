@@ -282,6 +282,16 @@ def test_reader_page_request_rejects_a_changed_snapshot(tmp_path, monkeypatch):
     assert current.json()["visibility_manifest_id"] == snapshot["visibility_manifest_id"]
     assert current.json()["release_sequence"] == snapshot["release_sequence"]
 
+    stale_visibility = client.get(
+        "/api/v1/knowledge-bases/demo/pages/index",
+        params={
+            "snapshot_id": snapshot["snapshot_id"],
+            "visibility_manifest_id": "f" * 64,
+        },
+    )
+    assert stale_visibility.status_code == 409
+    assert stale_visibility.json()["detail"]["code"] == "snapshot_changed"
+
 
 def test_search_endpoint_rejects_a_changed_snapshot(tmp_path, monkeypatch):
     import engineer_wiki_web.main as main_module
