@@ -475,9 +475,11 @@ class ProductionJobStore:
                 message=f"Production Worker {worker_id} 已领取 Attempt。",
                 created_at=now,
             )
-            return self._job_with_attempt(
+            claimed = self._job_with_attempt(
                 connection, self._get_job_row(connection, row["job_id"])
             )
+            claimed["owner_id"] = row["owner_id"]
+            return claimed
 
     def _require_lease(
         self,
