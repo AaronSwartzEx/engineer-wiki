@@ -133,15 +133,15 @@ class RunStore:
             connection.close()
 
     def _initialize(self) -> None:
-        # Stop API and Workers before upgrading. Schema migrations are transactional through v9.
+        # Stop API and Workers before upgrading. Schema migrations are transactional.
         with self._connection() as connection:
             connection.execute("PRAGMA foreign_keys=OFF")
             connection.execute("BEGIN IMMEDIATE")
             try:
                 version = int(connection.execute("PRAGMA user_version").fetchone()[0])
-                if version not in {0, 3, 4, 5, 6, 7, 8, 9}:
+                if version not in {0, 3, 4, 5, 6, 7, 8, 9, 10}:
                     raise RunStoreError(f"Run Store schema {version} 不支持直接升级；请先备份并使用 v3 版本升级")
-                if version not in {4, 5, 6, 7, 8, 9}:
+                if version not in {4, 5, 6, 7, 8, 9, 10}:
                     table = "runs_v4" if version == 3 else "runs"
                     connection.execute(f"""CREATE TABLE {table} (
                         run_id TEXT PRIMARY KEY, knowledge_base_id TEXT NOT NULL,
@@ -221,6 +221,9 @@ class RunStore:
                 if version < 9:
                     self._upgrade_authorization(connection)
                     connection.execute("PRAGMA user_version=9")
+                if version < 10:
+                    self._upgrade_snapshot_publication(connection)
+                    connection.execute("PRAGMA user_version=10")
                 required = {
                     "runs", "run_events", "query_workers", "deepquery_workers",
                     "chat_sessions", "chat_turns", "browser_identities",
@@ -229,6 +232,9 @@ class RunStore:
                     "users", "auth_sessions", "auth_login_attempts",
                     "principal_kb_roles", "raw_source_grants",
                     "principal_permissions", "audit_events",
+                    "snapshots", "snapshot_dependency_manifests",
+                    "snapshot_visibility_manifests", "knowledge_base_heads",
+                    "release_events", "initial_import_requests",
                 }
                 tables = {row["name"] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 if not required.issubset(tables):
@@ -384,6 +390,108 @@ class RunStore:
         )""")
         connection.execute("CREATE INDEX idx_audit_events_created ON audit_events(created_at,event_id)")
         connection.execute("CREATE INDEX idx_audit_events_actor ON audit_events(actor_principal_id,created_at)")
+
+    @staticmethod
+    def _upgrade_snapshot_publication(connection: sqlite3.Connection) -> None:
+        """Add immutable Snapshot metadata, initial Import idempotency and the published Head."""
+        connection.execute("""CREATE TABLE snapshots (
+            knowledge_base_id TEXT NOT NULL,
+            snapshot_id TEXT NOT NULL,
+            snapshot_scheme TEXT NOT NULL CHECK (snapshot_scheme='wiki-inventory-v1'),
+            manifest_path TEXT NOT NULL,
+            file_count INTEGER NOT NULL CHECK (file_count >= 0),
+            total_bytes INTEGER NOT NULL CHECK (total_bytes >= 0),
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            source_path TEXT NOT NULL,
+            PRIMARY KEY(knowledge_base_id,snapshot_id)
+        )""")
+        connection.execute("""CREATE TABLE snapshot_dependency_manifests (
+            dependency_manifest_id TEXT PRIMARY KEY,
+            knowledge_base_id TEXT NOT NULL,
+            snapshot_id TEXT NOT NULL,
+            manifest_path TEXT NOT NULL,
+            classification_status TEXT NOT NULL CHECK (classification_status IN ('complete','unknown')),
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE(knowledge_base_id,dependency_manifest_id),
+            FOREIGN KEY(knowledge_base_id,snapshot_id)
+                REFERENCES snapshots(knowledge_base_id,snapshot_id)
+        )""")
+        connection.execute("""CREATE TABLE snapshot_visibility_manifests (
+            visibility_manifest_id TEXT PRIMARY KEY,
+            knowledge_base_id TEXT NOT NULL,
+            snapshot_id TEXT NOT NULL,
+            dependency_manifest_id TEXT NOT NULL,
+            manifest_path TEXT NOT NULL,
+            visibility_mode TEXT NOT NULL CHECK (
+                visibility_mode IN ('kb_readers','source_intersection','quarantined')
+            ),
+            classification_status TEXT NOT NULL CHECK (classification_status IN ('complete','unknown')),
+            target_scope TEXT NOT NULL CHECK (
+                target_scope IN ('kb_readers','source_intersection','quarantined')
+            ),
+            policy_version TEXT NOT NULL,
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE(knowledge_base_id,visibility_manifest_id),
+            FOREIGN KEY(knowledge_base_id,snapshot_id)
+                REFERENCES snapshots(knowledge_base_id,snapshot_id),
+            FOREIGN KEY(knowledge_base_id,dependency_manifest_id)
+                REFERENCES snapshot_dependency_manifests(knowledge_base_id,dependency_manifest_id)
+        )""")
+        connection.execute("""CREATE TABLE knowledge_base_heads (
+            knowledge_base_id TEXT PRIMARY KEY,
+            current_snapshot_id TEXT NOT NULL,
+            current_visibility_manifest_id TEXT NOT NULL,
+            release_sequence INTEGER NOT NULL CHECK (release_sequence >= 1),
+            status TEXT NOT NULL CHECK (status IN ('published','quarantined')),
+            updated_at TEXT NOT NULL,
+            updated_by TEXT NOT NULL,
+            FOREIGN KEY(knowledge_base_id,current_snapshot_id)
+                REFERENCES snapshots(knowledge_base_id,snapshot_id),
+            FOREIGN KEY(knowledge_base_id,current_visibility_manifest_id)
+                REFERENCES snapshot_visibility_manifests(knowledge_base_id,visibility_manifest_id)
+        )""")
+        connection.execute("""CREATE TABLE release_events (
+            release_id TEXT PRIMARY KEY,
+            knowledge_base_id TEXT NOT NULL,
+            sequence INTEGER NOT NULL CHECK (sequence >= 1),
+            action TEXT NOT NULL CHECK (action IN ('initial_import','publish','rollback')),
+            from_snapshot_id TEXT,
+            to_snapshot_id TEXT NOT NULL,
+            target_visibility_manifest_id TEXT NOT NULL,
+            rollback_target_release_id TEXT,
+            base_release_sequence INTEGER,
+            candidate_id TEXT,
+            approval_id TEXT,
+            idempotency_key TEXT NOT NULL,
+            actor_principal_id TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE(knowledge_base_id,sequence),
+            UNIQUE(knowledge_base_id,idempotency_key),
+            FOREIGN KEY(knowledge_base_id,to_snapshot_id)
+                REFERENCES snapshots(knowledge_base_id,snapshot_id),
+            FOREIGN KEY(knowledge_base_id,target_visibility_manifest_id)
+                REFERENCES snapshot_visibility_manifests(knowledge_base_id,visibility_manifest_id)
+        )""")
+        connection.execute("""CREATE TABLE initial_import_requests (
+            knowledge_base_id TEXT NOT NULL,
+            idempotency_key TEXT NOT NULL,
+            request_digest TEXT NOT NULL,
+            snapshot_id TEXT NOT NULL,
+            dependency_manifest_id TEXT NOT NULL,
+            visibility_manifest_id TEXT NOT NULL,
+            result_json TEXT NOT NULL,
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY(knowledge_base_id,idempotency_key)
+        )""")
+        connection.execute("CREATE INDEX idx_snapshots_created ON snapshots(knowledge_base_id,created_at)")
+        connection.execute("CREATE INDEX idx_release_events_sequence ON release_events(knowledge_base_id,sequence)")
+        connection.execute("CREATE INDEX idx_visibility_snapshot ON snapshot_visibility_manifests(knowledge_base_id,snapshot_id)")
+        connection.execute("CREATE INDEX idx_import_requests_created ON initial_import_requests(knowledge_base_id,created_at)")
 
     @staticmethod
     def _upgrade_production_jobs(connection: sqlite3.Connection) -> None:
