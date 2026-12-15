@@ -15,16 +15,40 @@ from engineer_wiki_web.run_store import (
 
 def _store(tmp_path, *, stop_verifier=lambda job_id, attempt_id: True):
     run_store = RunStore(tmp_path / "runs.sqlite3")
-    with sqlite3.connect(run_store.database_path) as connection:
-        connection.execute("""CREATE TABLE knowledge_base_heads (
-            knowledge_base_id TEXT PRIMARY KEY,
-            current_snapshot_id TEXT NOT NULL,
-            current_visibility_manifest_id TEXT NOT NULL,
-            release_sequence INTEGER NOT NULL
-        )""")
+    with run_store._connection() as connection:
         connection.execute(
-            "INSERT INTO knowledge_base_heads VALUES (?,?,?,?)",
-            ("demo", "a" * 64, "b" * 64, 10),
+            """INSERT INTO snapshots
+               (knowledge_base_id,snapshot_id,snapshot_scheme,manifest_path,file_count,
+                total_bytes,created_by,created_at,source_path)
+               VALUES (?,?,?,?,?,?,?,?,?)""",
+            ("demo", "a" * 64, "wiki-inventory-v1", "runtime/artifacts/demo/manifest.json",
+             0, 0, "principal_test", "2026-12-14T00:00:00Z", "knowledge/wiki"),
+        )
+        connection.execute(
+            """INSERT INTO snapshot_dependency_manifests
+               (dependency_manifest_id,knowledge_base_id,snapshot_id,manifest_path,
+                classification_status,created_by,created_at)
+               VALUES (?,?,?,?,?,?,?)""",
+            ("c" * 64, "demo", "a" * 64, "runtime/artifacts/demo/dependency.json",
+             "complete", "principal_test", "2026-12-14T00:00:00Z"),
+        )
+        connection.execute(
+            """INSERT INTO snapshot_visibility_manifests
+               (visibility_manifest_id,knowledge_base_id,snapshot_id,dependency_manifest_id,
+                manifest_path,visibility_mode,classification_status,target_scope,policy_version,
+                created_by,created_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+            ("b" * 64, "demo", "a" * 64, "c" * 64, "runtime/artifacts/demo/visibility.json",
+             "kb_readers", "complete", "kb_readers", "snapshot-visibility-v1",
+             "principal_test", "2026-12-14T00:00:00Z"),
+        )
+        connection.execute(
+            """INSERT INTO knowledge_base_heads
+               (knowledge_base_id,current_snapshot_id,current_visibility_manifest_id,
+                release_sequence,status,updated_at,updated_by)
+               VALUES (?,?,?,?,?,?,?)""",
+            ("demo", "a" * 64, "b" * 64, 10, "published",
+             "2026-12-14T00:00:00Z", "principal_test"),
         )
     return run_store, ProductionJobStore(run_store, stop_verifier=stop_verifier)
 
@@ -138,7 +162,7 @@ def test_schema_v6_upgrade_adds_job_tables_without_rewriting_chat_data(tmp_path)
 
     assert upgraded.get_chat(chat["chat_id"])["snapshot_id"] == "a" * 64
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 9
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 10
         tables = {
             row[0] for row in connection.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'"
@@ -147,6 +171,9 @@ def test_schema_v6_upgrade_adds_job_tables_without_rewriting_chat_data(tmp_path)
         assert {
             "production_jobs", "job_attempts", "job_events",
             "freeze_intents", "candidates", "validation_reports",
+            "snapshots", "snapshot_dependency_manifests",
+            "snapshot_visibility_manifests", "knowledge_base_heads",
+            "release_events", "initial_import_requests",
         } <= tables
 
 
