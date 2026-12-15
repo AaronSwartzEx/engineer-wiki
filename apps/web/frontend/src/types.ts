@@ -134,4 +134,5 @@ export interface GraphRequest {
   depth?: 1 | 2;
   limit?: number;
   snapshotId: string;
+  visibilityManifestId?: string;
 }
