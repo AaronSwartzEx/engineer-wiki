@@ -52,7 +52,7 @@ from .snapshot_service import InitialImportRequest, SnapshotError, SnapshotServi
 app = FastAPI(
     title="Engineer Wiki Web API",
     version="0.1.0",
-    description="只读工程知识浏览与问答 API",
+    description="工程知识浏览、问答与生产任务 API",
 )
 
 
@@ -933,7 +933,7 @@ def create_production_job(
             status_code=error.status_code,
             detail={"code": error.code, "message": str(error)},
         ) from error
-    except RawSnapshotError as error:
+    except (RawSnapshotError, ValueError) as error:
         raise HTTPException(
             status_code=422,
             detail={
