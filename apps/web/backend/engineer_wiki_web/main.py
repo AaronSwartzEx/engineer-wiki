@@ -677,10 +677,61 @@ def _pinned_run_raw_source_ids(config: dict, principal: Principal) -> set[str]:
     return source_ids
 
 
+def _require_snapshot_access(
+    principal: Principal,
+    settings: Settings,
+    knowledge_base,
+    store: RunStore,
+    snapshot_id: str | None,
+    visibility_manifest_id: str | None,
+) -> None:
+    """Re-authorize an immutable historical Wiki version against current grants."""
+    if not snapshot_id or not visibility_manifest_id:
+        # Legacy unmanaged directories without Raw Sources remain supported.
+        # A Raw-enabled KB must never infer a historical binding from today's Head.
+        if knowledge_base.raw_sources:
+            raise HTTPException(
+                status_code=403,
+                detail={"code": "HISTORICAL_VISIBILITY_UNAVAILABLE", "message": "历史记录缺少可验证的 Wiki 可见性版本绑定。"},
+            )
+        return
+    try:
+        service = SnapshotService(store, settings.workspace_root)
+        bundle = service.get_visibility_bundle(
+            knowledge_base.knowledge_base_id, snapshot_id, visibility_manifest_id
+        )
+    except SnapshotError as error:
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "HISTORICAL_VISIBILITY_INVALID", "message": "历史 Wiki 可见性版本无法验证。"},
+        ) from error
+    visibility = bundle["visibility_manifest"]
+    dependency = bundle["dependency_manifest"]
+    if visibility.get("visibility_mode") == "quarantined":
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "KB_QUARANTINED", "message": "历史 Wiki 版本处于隔离状态。"},
+        )
+    if visibility.get("visibility_mode") == "source_intersection":
+        if service.raw_source_config_drift(
+            {"dependency_manifest": dependency}, knowledge_base.raw_sources
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail={"code": "RAW_ACCESS_DENIED", "permission": "raw.read"},
+            )
+        source_ids = set(dependency.get("raw_source_ids", []))
+        _require_raw_source_grants(principal, knowledge_base, source_ids)
+
+
 def _require_run_access(principal: Principal, store: RunStore, run: dict) -> None:
     knowledge_base_id = run["knowledge_base_id"]
     _require_kb_permission(principal, knowledge_base_id)
-    _, current_kb = _load_reader_knowledge_base(knowledge_base_id, principal)
+    settings, current_kb = _load_reader_knowledge_base(knowledge_base_id, principal)
+    _require_snapshot_access(
+        principal, settings, current_kb, store,
+        run.get("wiki_snapshot_id"), run.get("visibility_manifest_id"),
+    )
     if run["operation"] != "deepquery":
         return
     config = store.get_run_config_snapshot(run["run_id"], owner_id=principal.principal_id)
@@ -1924,9 +1975,21 @@ def list_chats(
     settings, _ = _load_reader_knowledge_base(knowledge_base_id, principal)
     _require_kb_permission(principal, knowledge_base_id)
     try:
-        return {"chats": _load_run_store(settings).list_chats(
-            knowledge_base_id, owner_id=principal.principal_id
-        )}
+        store = _load_run_store(settings)
+        _, kb = _load_reader_knowledge_base(knowledge_base_id, principal)
+        visible_chats = []
+        for chat in store.list_chats(knowledge_base_id, owner_id=principal.principal_id):
+            try:
+                _require_snapshot_access(
+                    principal, settings, kb, store,
+                    chat.get("snapshot_id"), chat.get("visibility_manifest_id"),
+                )
+            except HTTPException as error:
+                if error.status_code == 403:
+                    continue
+                raise
+            visible_chats.append(chat)
+        return {"chats": visible_chats}
     except (RunStoreError, OSError, sqlite3.Error) as error:
         raise _run_store_http_error(error) from error
 
@@ -1986,8 +2049,19 @@ def create_chat(
         snapshot = load_snapshot_data(kb, settings.workspace_root)
         if snapshot["snapshot_id"] != request.snapshot_id:
             raise RunStateConflict("Wiki 快照已变化，请刷新", "CHAT_SNAPSHOT_CHANGED")
-        return _load_run_store(settings).create_chat(
-            knowledge_base_id, request.snapshot_id, owner_id=principal.principal_id
+        store = _load_run_store(settings)
+        head = SnapshotService(store, settings.workspace_root).get_head(knowledge_base_id)
+        visibility_manifest_id = None
+        if head is not None:
+            if head["current_snapshot_id"] != request.snapshot_id:
+                raise RunStateConflict("Published Wiki 快照已变化，请刷新", "CHAT_SNAPSHOT_CHANGED")
+            visibility_manifest_id = head["current_visibility_manifest_id"]
+        elif kb.raw_sources:
+            raise RunStateConflict("Raw-enabled Knowledge Base 必须先完成受控 Initial Import", "KB_NOT_IMPORTED")
+        return store.create_chat(
+            knowledge_base_id, request.snapshot_id,
+            visibility_manifest_id=visibility_manifest_id,
+            owner_id=principal.principal_id,
         )
     except ReaderError as error:
         raise _reader_error(error) from error
@@ -2007,6 +2081,11 @@ def get_chat(
         chat = store.get_chat(chat_id, after_turn=after_turn, owner_id=principal.principal_id)
         _require_kb_permission(principal, chat["knowledge_base_id"])
         _load_reader_knowledge_base(chat["knowledge_base_id"], principal)
+        settings, kb = _load_reader_knowledge_base(chat["knowledge_base_id"], principal)
+        _require_snapshot_access(
+            principal, settings, kb, store,
+            chat.get("snapshot_id"), chat.get("visibility_manifest_id"),
+        )
         return {**chat, "runner_available": store.query_worker_available()}
     except (RunStoreError, OSError, sqlite3.Error) as error:
         raise _run_store_http_error(error) from error
@@ -2049,6 +2128,12 @@ def create_run(
             )
             if request.input.snapshot_id != wiki_snapshot["snapshot_id"]:
                 raise RunStateConflict("Wiki 快照已变化，请刷新后重新提交 DeepQuery", "CHAT_SNAPSHOT_CHANGED")
+            head = SnapshotService(store, settings.workspace_root).get_head(request.knowledge_base_id)
+            if head is None or head["current_snapshot_id"] != request.input.snapshot_id:
+                raise RunStateConflict("DeepQuery 必须绑定已发布的 Wiki Snapshot / Visibility Manifest", "HISTORICAL_VISIBILITY_UNAVAILABLE")
+            visibility_manifest_id = head["current_visibility_manifest_id"]
+        else:
+            visibility_manifest_id = None
         if request.operation == "query":
             run, created = store.create_run(
                 request,
@@ -2062,7 +2147,9 @@ def create_run(
             }
             run, created = store.create_deepquery_run(
                 request,
-                config_snapshot=config_snapshot, owner_id=owner_id,
+                config_snapshot=config_snapshot,
+                visibility_manifest_id=visibility_manifest_id,
+                owner_id=owner_id,
             )
     except ReaderError as error:
         raise _reader_error(error) from error
@@ -2122,7 +2209,7 @@ def get_deepquery_evidence_preview(
         run = store.get_run(run_id, owner_id=principal.principal_id)
     except (RunStoreError, OSError, sqlite3.Error) as error:
         raise _run_store_http_error(error) from error
-    _require_kb_permission(principal, run["knowledge_base_id"])
+    _require_run_access(principal, store, run)
     if run["operation"] != "deepquery":
         raise HTTPException(status_code=404, detail={"code": "EVIDENCE_NOT_FOUND"})
     if run["execution_status"] != "completed" or not isinstance(run.get("query_result"), dict):
