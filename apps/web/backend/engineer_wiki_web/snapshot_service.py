@@ -771,7 +771,11 @@ class SnapshotService:
             or _json_digest(dependency_payload) != visibility.get("dependency_manifest_id")
             or dependency.get("snapshot_id") != row["current_snapshot_id"]
             or visibility.get("classification_status") != dependency.get("classification_status")
+            or not isinstance(source_ids, list)
+            or any(not isinstance(source_id, str) or not source_id for source_id in source_ids)
+            or source_ids != sorted(set(source_ids))
             or (row["status"] == "quarantined") != (visibility_mode == "quarantined")
+            or (visibility_mode == "quarantined") != (visibility.get("classification_status") == "unknown")
             or (visibility_mode == "source_intersection" and not source_ids)
             or (visibility_mode == "kb_readers" and source_ids)
             or visibility_mode not in {"kb_readers", "source_intersection", "quarantined"}
