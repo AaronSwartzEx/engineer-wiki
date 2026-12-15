@@ -71,6 +71,25 @@ def test_search_index_isolated_per_knowledge_base(tmp_path: Path):
     assert _search(tmp_path, second, "网络")["results"][0]["page_id"] == "b"
 
 
+def test_search_indexes_are_isolated_per_immutable_snapshot(tmp_path: Path):
+    from engineer_wiki_web.search import _ensure_index_directory
+
+    first = _snapshot([_page("a", "旧版本内容", "index.md", "old marker")])
+    second = {
+        **_snapshot([_page("b", "新版本内容", "index.md", "new marker")]),
+        "snapshot_id": "b" * 64,
+    }
+    assert _search(tmp_path, first, "old marker")["results"][0]["page_id"] == "a"
+    assert _search(tmp_path, second, "new marker")["results"][0]["page_id"] == "b"
+    assert _search(tmp_path, first, "old marker")["results"][0]["page_id"] == "a"
+
+    first_index = _ensure_index_directory(tmp_path, "demo", first["snapshot_id"])
+    second_index = _ensure_index_directory(tmp_path, "demo", second["snapshot_id"])
+    assert first_index != second_index
+    assert first_index.is_file()
+    assert second_index.is_file()
+
+
 def test_search_rebuilds_old_schema_and_pins_snapshot(tmp_path: Path):
     import sqlite3
 
