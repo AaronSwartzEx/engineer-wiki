@@ -274,6 +274,22 @@ class RunStore:
             "CREATE INDEX IF NOT EXISTS idx_chats_wiki_binding "
             "ON chat_sessions(knowledge_base_id,snapshot_id,visibility_manifest_id)"
         )
+        connection.execute("""CREATE TRIGGER IF NOT EXISTS chat_visibility_binding_immutable
+            BEFORE UPDATE ON chat_sessions
+            WHEN OLD.knowledge_base_id IS NOT NEW.knowledge_base_id
+              OR OLD.snapshot_id IS NOT NEW.snapshot_id
+              OR OLD.visibility_manifest_id IS NOT NEW.visibility_manifest_id
+            BEGIN
+                SELECT RAISE(ABORT, 'chat visibility bindings are immutable');
+            END""")
+        connection.execute("""CREATE TRIGGER IF NOT EXISTS run_visibility_binding_immutable
+            BEFORE UPDATE ON runs
+            WHEN OLD.knowledge_base_id IS NOT NEW.knowledge_base_id
+              OR OLD.wiki_snapshot_id IS NOT NEW.wiki_snapshot_id
+              OR OLD.visibility_manifest_id IS NOT NEW.visibility_manifest_id
+            BEGIN
+                SELECT RAISE(ABORT, 'run visibility bindings are immutable');
+            END""")
 
     def _upgrade_browser_owners(self, connection: sqlite3.Connection) -> None:
         connection.execute("""CREATE TABLE browser_identities (
