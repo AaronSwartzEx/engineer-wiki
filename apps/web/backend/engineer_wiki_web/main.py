@@ -28,6 +28,7 @@ from .search import SearchError, search_snapshot
 from .run_models import ChatCreateRequest, DeepQueryRunCreateRequest, RunCreateRequest
 from .production_models import ProductionJobCreateRequest
 from .production_store import ProductionJobStore
+from .production_inputs import job_input_revision_set_id
 from .deepquery_snapshot import RawSnapshotError, build_raw_catalog, cleanup_raw_snapshot
 from .local_auth import (
     AuthenticationError,
@@ -905,12 +906,31 @@ def create_production_job(
                 configured_source_ids = sorted(source.id for source in knowledge_base.raw_sources)
                 if raw_source_ids != configured_source_ids:
                     raise RawSnapshotError("Raw Catalog 与当前配置的来源集合不一致")
-                revision_set_id = catalog.manifest.get("snapshot_id")
-                if not isinstance(revision_set_id, str) or not re.fullmatch(r"[0-9a-f]{64}", revision_set_id):
-                    raise RawSnapshotError("Raw Catalog 未生成有效的 Revision Set ID")
+                revision_set_id = job_input_revision_set_id(
+                    knowledge_base,
+                    catalog.manifest,
+                )
             finally:
                 if catalog is not None:
                     cleanup_raw_snapshot(catalog.root)
+
+        latest_settings, latest_knowledge_base = _load_configured_knowledge_base(
+            payload.knowledge_base_id
+        )
+        if (
+            latest_settings.workspace_root != settings.workspace_root
+            or latest_knowledge_base.model_dump(mode="json")
+            != knowledge_base.model_dump(mode="json")
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "RAW_SOURCE_CONFIG_CHANGED",
+                    "message": "任务准备期间 Raw Source 或知识库配置发生变化，请重新提交。",
+                },
+            )
+        _require_kb_permission(principal, payload.knowledge_base_id, "kb.produce")
+        _require_raw_source_grants(principal, knowledge_base)
 
         jobs = ProductionJobStore(run_store)
         job, created = jobs.create_job(
@@ -919,6 +939,8 @@ def create_production_job(
             raw_source_ids=raw_source_ids,
             job_input_revision_set_id=revision_set_id,
             skill_fingerprint=skill["fingerprint"],
+            expected_base_snapshot_id=head["current_snapshot_id"],
+            expected_base_release_sequence=head["release_sequence"],
         )
         return {
             **job,
