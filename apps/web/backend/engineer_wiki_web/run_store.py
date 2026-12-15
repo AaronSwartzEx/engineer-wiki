@@ -836,6 +836,20 @@ class RunStore:
                     "上轮 DeepQuery 结果与固定 Raw Source 授权不一致",
                     "DEEPQUERY_PARENT_AUTHORIZATION_INVALID",
                 )
+
+            citations = parent_result.get("citations", [])
+            if not isinstance(citations, list):
+                raise RunStateConflict(
+                    "上轮 DeepQuery 引用列表无效",
+                    "DEEPQUERY_PARENT_AUTHORIZATION_INVALID",
+                )
+            for citation in citations:
+                source_id = citation.get("source_id") if isinstance(citation, dict) else None
+                if not isinstance(source_id, str) or source_id not in pinned_ids:
+                    raise RunStateConflict(
+                        "上轮 DeepQuery 引用了授权快照之外的 Raw Source",
+                        "DEEPQUERY_PARENT_AUTHORIZATION_INVALID",
+                    )
             raw_source_ids.update(result_ids)
             return parent_result
 
