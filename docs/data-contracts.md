@@ -540,7 +540,7 @@ SQLite 的 knowledge_base_heads 是唯一权威指针。Reader 必须在请求�
 
 `sequence` 是 Knowledge Base 级单调递增序列，从 initial_import 的 1 开始；initial_import、publish 和 rollback 每次都递增，任何操作都不能回退或重置它。`base_release_sequence` 是本次发布所依据的 Head 序列，必须与 Candidate / Approval 绑定值一致。
 
-首次 Import 是特殊的 initial_import Release：要求管理员显式操作、完整 Snapshot 稳定且 Lint PASS；同时必须生成 Dependency / Visibility Manifest。Evidence footnote 中的 source / revision 自动形成 Raw 依赖与 Revision Set；Dependency Manifest 同时固定每个依赖 Raw Source 的 adapter / location / ref 配置摘要。后续读取若 source ID 被移除或同 ID 的配置摘要发生变化则 fail closed。没有 Evidence 的文件必须显式分类为非 Raw 或映射到配置中的 Raw Source。无法确认的路径或未配置的 Evidence Source 标记 unknown。若有 unknown 内容，Head 初始化为 quarantined，所有正常 Reader / Search / Graph / Query / DeepQuery API 均拒绝内容读取。当前 Phase 2A 尚未提供隔离预览 / 重新分类 UI；不得将 quarantined 内容作为普通知识发布。不伪装成普通 Candidate Approval。Evidence 内容核验状态仍为 NOT_CHECKED。后续发布必须有有效 Approval。
+首次 Import 是特殊的 initial_import Release：要求管理员显式操作、完整 Snapshot 稳定且 Lint PASS；同时必须生成 Dependency / Visibility Manifest。Evidence footnote 中的 source / revision 自动形成 Raw 依赖与 Revision Set；Dependency Manifest 同时固定每个依赖 Raw Source 的 adapter / location / ref 配置摘要。Import 操作者必须对每个依赖 Source 持有当前 `raw.read`；若最终目标为 `all_kb_readers`，必须显式持有 `kb.declassify`，系统管理员不隐式绕过。后续读取若 source ID 被移除或同 ID 的配置摘要发生变化则 fail closed。没有 Evidence 的文件必须显式分类为非 Raw 或映射到配置中的 Raw Source。无法确认的路径或未配置的 Evidence Source 标记 unknown。若有 unknown 内容，Head 初始化为 quarantined，所有正常 Reader / Search / Graph / Query / DeepQuery API 均拒绝内容读取。当前 Phase 2A 尚未提供隔离预览 / 重新分类 UI；不得将 quarantined 内容作为普通知识发布。不伪装成普通 Candidate Approval。Evidence 内容核验状态仍为 NOT_CHECKED。后续发布必须有有效 Approval。
 
 相同内容重新导入，只有 Snapshot ID、Dependency Manifest ID 和 Visibility Manifest ID 全部相同才是 no-op。若来源归属或可见性变化，即使 Snapshot ID 相同，也必须走受控候选 / 发布流程并推进 sequence。
 
