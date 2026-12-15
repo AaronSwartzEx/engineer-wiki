@@ -89,6 +89,39 @@ def test_initial_import_creates_immutable_snapshot_and_published_head(tmp_path):
         ).fetchone()[0] == 1
 
 
+def test_initial_import_requires_explicit_declassification_for_kb_readers(tmp_path):
+    service, store, kb, admin, _ = _service(tmp_path)
+    AuthorizationStore(store).revoke_special_permission(
+        admin, admin.user_id, "demo", "kb.declassify", "Verify default-deny declassification",
+    )
+
+    with pytest.raises(SnapshotError) as error:
+        service.import_initial(kb, admin, _request("initial-import-no-declassify", {"index.md": []}))
+
+    assert error.value.code == "KB_DECLASSIFY_REQUIRED"
+    assert service.get_head("demo") is None
+
+
+def test_initial_import_requires_raw_grants_for_raw_derived_snapshot(tmp_path):
+    raw = [RawSource(id="source-a", adapter="git", location="raw/source-a")]
+    service, store, kb, admin, source = _service(tmp_path, raw_sources=raw)
+    (source / "index.md").write_text(
+        "# Home\n\nClaim[^e1]\n\n"
+        "[^e1]: source=source-a; revision=0123456789abcdef0123456789abcdef01234567; "
+        "locator=git.line_range(src/main.c#L1-L2)\n",
+        encoding="utf-8",
+    )
+    AuthorizationStore(store).revoke_raw_read(
+        admin, admin.user_id, "demo", "source-a", "Verify Raw grant is mandatory",
+    )
+
+    with pytest.raises(SnapshotError) as error:
+        service.import_initial(kb, admin, _request("initial-import-no-raw-grant", {"index.md": []}))
+
+    assert error.value.code == "RAW_ACCESS_DENIED"
+    assert service.get_head("demo") is None
+
+
 def test_initial_import_idempotency_key_rejects_different_request(tmp_path):
     service, _, kb, admin, _ = _service(tmp_path)
     service.import_initial(kb, admin, _request("initial-import-002", {"index.md": []}))
