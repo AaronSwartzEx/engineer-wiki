@@ -321,6 +321,7 @@ def search_pages(
     limit: int = 20,
     offset: int = 0,
     snapshot_id: str | None = None,
+    visibility_manifest_id: str | None = None,
     principal: Principal = Depends(_principal_dependency),
 ) -> dict:
     settings, knowledge_base, head = _load_reader_knowledge_base(
@@ -335,6 +336,11 @@ def search_pages(
         ):
             raise SearchError("snapshot_id 参数无效", "invalid_query")
         snapshot = load_snapshot_data(knowledge_base, settings.workspace_root)
+        if (
+            visibility_manifest_id is not None
+            and visibility_manifest_id != head["current_visibility_manifest_id"]
+        ):
+            raise SearchError("Wiki 可见性版本已变化，请刷新后重新搜索", "snapshot_changed")
         if snapshot_id is not None and snapshot_id != snapshot["snapshot_id"]:
             raise SearchError(
                 "Wiki 快照已变化，请刷新后重新搜索",
@@ -394,6 +400,11 @@ def graph_pages(
         ):
             raise GraphError("snapshot_id 参数无效", "invalid_query")
         snapshot = load_snapshot_data(knowledge_base, settings.workspace_root)
+        if (
+            visibility_manifest_id is not None
+            and visibility_manifest_id != head["current_visibility_manifest_id"]
+        ):
+            raise GraphError("Wiki 可见性版本已变化，请刷新后重新获取图谱", "snapshot_changed")
         if snapshot_id is not None and snapshot_id != snapshot["snapshot_id"]:
             raise GraphError(
                 "Wiki 快照 已变化，请刷新快照后重新获取图谱",
@@ -423,6 +434,7 @@ def get_page(
     knowledge_base_id: str,
     page_id: str,
     snapshot_id: str | None = Query(None, max_length=128),
+    visibility_manifest_id: str | None = Query(None, max_length=128),
     principal: Principal = Depends(_principal_dependency),
 ) -> dict:
     settings, knowledge_base, head = _load_reader_knowledge_base(
