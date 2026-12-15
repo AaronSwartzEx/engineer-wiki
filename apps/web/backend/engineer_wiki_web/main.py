@@ -946,8 +946,12 @@ def create_production_job(
         return {
             **job,
             "created": created,
-            "runner_available": False,
-            "message": "任务已持久化并固定正式基线、Raw Revision Set 与 Skill 指纹；Production Worker 尚未启动，当前不会自动执行。",
+            "runner_available": jobs.worker_available(),
+            "message": (
+                "任务已持久化并固定正式基线、Raw Revision Set 与 Skill 指纹。"
+                if jobs.worker_available()
+                else "任务已排队并固定正式基线、Raw Revision Set 与 Skill 指纹；当前没有在线 Production Worker。"
+            ),
         }
     except HTTPException:
         raise
