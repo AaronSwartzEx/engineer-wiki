@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import json
+
 import pytest
 
 from engineer_wiki_web.authorization import AuthorizationStore, Principal
@@ -276,3 +278,49 @@ def test_symlink_in_import_source_is_rejected(tmp_path):
 
     assert error.value.code == "IMPORT_PATH_UNSAFE"
     assert service.get_head("demo") is None
+
+
+def test_kb_readers_head_requires_initial_declassification_record_bound_to_exact_manifest(tmp_path):
+    service, store, kb, admin, _ = _service(tmp_path)
+    result = service.import_initial(kb, admin, _request("initial-import-binding", {"index.md": []}))
+
+    with store._transaction() as connection:
+        row = connection.execute(
+            """SELECT result_json FROM initial_import_requests
+               WHERE knowledge_base_id='demo' AND idempotency_key='initial-import-binding'"""
+        ).fetchone()
+        payload = json.loads(row["result_json"])
+        payload["visibility_manifest_id"] = "f" * 64
+        connection.execute(
+            """UPDATE initial_import_requests SET result_json=?
+               WHERE knowledge_base_id='demo' AND idempotency_key='initial-import-binding'""",
+            (json.dumps(payload, ensure_ascii=False, sort_keys=True),),
+        )
+
+    with pytest.raises(SnapshotError) as error:
+        service.get_head("demo")
+
+    assert result["visibility_mode"] == "kb_readers"
+    assert error.value.code == "VISIBILITY_APPROVAL_INVALID"
+
+
+def test_source_intersection_head_does_not_require_declassification_approval(tmp_path):
+    source = RawSource(id="source-a", adapter="git", location="raw/source-a")
+    service, store, kb, admin, wiki = _service(tmp_path, raw_sources=[source])
+    (wiki / "index.md").write_text(
+        "# Home\n\nClaim[^e1]\n\n"
+        "[^e1]: source=source-a; revision=0123456789abcdef0123456789abcdef01234567; "
+        "locator=git.line_range(src/main.c#L1-L2)\n",
+        encoding="utf-8",
+    )
+    AuthorizationStore(store).revoke_special_permission(
+        admin, admin.user_id, "demo", "kb.declassify",
+        "Source-intersection readers rely on their Raw grants.",
+    )
+
+    result = service.import_initial(kb, admin, _request("initial-source-intersection"))
+    head = service.get_head("demo")
+
+    assert result["visibility_mode"] == "source_intersection"
+    assert head is not None
+    assert head["visibility_manifest"]["visibility_mode"] == "source_intersection"

@@ -590,6 +590,7 @@ SQLite 的 knowledge_base_heads 是唯一权威指针。Reader 必须在请求�
 | REPORT_MISSING | 必需报告不存在或未完成 |
 | RAW_ACCESS_DENIED | 当前 Principal 无权访问依赖 Raw 或精确 Revision；不得通过 Waiver 绕过 |
 | VISIBILITY_MANIFEST_INVALID | 依赖或可见性制品缺失、冲突或策略不合法 |
+| VISIBILITY_APPROVAL_INVALID | kb_readers 发布缺少与当前 Visibility Manifest 精确绑定的初始 declassification 或 Review Approval |
 | DEPENDENCY_LINEAGE_UNRESOLVED | 无法确认保留内容的来源血缘；将相关路径标记 unknown 并隔离 |
 | DEPENDENCY_REDUCTION_DENIED | 缺少当前 Raw Grant / kb.dependency.reduce 权限，或精确历史 Revision 不可用；保留原依赖 |
 | INDEX_NOT_READY | 必需索引未准备完成，保持旧版正式指针 |

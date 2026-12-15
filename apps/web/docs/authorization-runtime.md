@@ -31,5 +31,5 @@ Until the Head + Dependency / Visibility Manifest implementation in the release 
 1. A published Snapshot must be resolved with its immutable `snapshot_id` and `visibility_manifest_id`.
 2. Unknown or quarantined classification must fail closed for Reader, Search, Graph, Query, Citation, Diff, reports, and exports.
 3. Under `source_intersection`, a Reader must hold `kb.read` and `raw.read` for every Raw Source in that Snapshot's dependency manifest.
-4. A `kb_readers` visibility scope must be backed by an explicit `kb.declassify` approval bound to the exact Visibility Manifest.
+4. Implemented: a `kb_readers` Head is served only when its current Release traces to either a successful Initial Import request plus its `kb.initial_import` authorization audit event, or an immutable `approve` Review Decision whose Candidate, Review Round, Snapshot and Visibility Manifest all match exactly. Rollback must trace to the exact approved target Release; missing or mismatched provenance fails closed with `VISIBILITY_APPROVAL_INVALID`.
 5. Historical Run / Candidate / Evidence references must be checked against their pinned manifests and the Principal's current grants; revoked grants must not be restored by historical approvals.

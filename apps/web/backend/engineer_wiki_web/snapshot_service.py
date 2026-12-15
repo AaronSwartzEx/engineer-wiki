@@ -889,6 +889,147 @@ class SnapshotService:
             if staging_root.exists():
                 shutil.rmtree(staging_root, ignore_errors=True)
 
+    def _validate_kb_readers_release(
+        self,
+        connection: sqlite3.Connection,
+        release: dict,
+        snapshot_id: str,
+        visibility_manifest_id: str,
+    ) -> None:
+        """Require a durable declassification decision for the exact published visibility."""
+        seen: set[str] = set()
+        current = release
+        for _ in range(1000):
+            release_id = current.get("release_id")
+            if (
+                not isinstance(release_id, str)
+                or not release_id
+                or release_id in seen
+                or current.get("to_snapshot_id") != snapshot_id
+                or current.get("target_visibility_manifest_id") != visibility_manifest_id
+            ):
+                raise SnapshotError(
+                    "kb_readers Release 缺少与当前 Snapshot / Visibility Manifest 精确绑定的授权决定。",
+                    "VISIBILITY_APPROVAL_INVALID",
+                    503,
+                )
+            seen.add(release_id)
+            action = current.get("action")
+            if action == "initial_import":
+                request = connection.execute(
+                    """SELECT snapshot_id,dependency_manifest_id,visibility_manifest_id,
+                              result_json,created_by
+                       FROM initial_import_requests
+                       WHERE knowledge_base_id=? AND idempotency_key=?""",
+                    (current["knowledge_base_id"], current["idempotency_key"]),
+                ).fetchone()
+                audit = connection.execute(
+                    """SELECT metadata_json FROM audit_events
+                       WHERE actor_principal_id=? AND action='kb.initial_import'
+                         AND target_type='knowledge_base' AND target_id=? AND reason=?
+                       ORDER BY created_at DESC,event_id DESC LIMIT 1""",
+                    (
+                        current["actor_principal_id"],
+                        current["knowledge_base_id"],
+                        current["reason"],
+                    ),
+                ).fetchone()
+                if request is None or audit is None:
+                    raise SnapshotError(
+                        "初始 kb_readers Release 缺少经 kb.declassify 授权的导入记录。",
+                        "VISIBILITY_APPROVAL_INVALID",
+                        503,
+                    )
+                try:
+                    result = json.loads(request["result_json"])
+                    metadata = json.loads(audit["metadata_json"])
+                except (TypeError, ValueError):
+                    result, metadata = {}, {}
+                if not isinstance(result, dict) or not isinstance(metadata, dict) or (
+                    request["created_by"] != current["actor_principal_id"]
+                    or request["snapshot_id"] != snapshot_id
+                    or request["visibility_manifest_id"] != visibility_manifest_id
+                    or result.get("snapshot_id") != snapshot_id
+                    or result.get("visibility_manifest_id") != visibility_manifest_id
+                    or result.get("visibility_mode") != "kb_readers"
+                    or metadata.get("snapshot_id") != snapshot_id
+                    or metadata.get("visibility_manifest_id") != visibility_manifest_id
+                    or metadata.get("visibility_mode") != "kb_readers"
+                    or metadata.get("release_sequence") != current["sequence"]
+                ):
+                    raise SnapshotError(
+                        "初始 kb_readers 导入记录与当前 Visibility Manifest 不一致。",
+                        "VISIBILITY_APPROVAL_INVALID",
+                        503,
+                    )
+                return
+            if action == "publish":
+                approval_id = current.get("approval_id")
+                candidate_id = current.get("candidate_id")
+                if not isinstance(approval_id, str) or not approval_id or not isinstance(candidate_id, str):
+                    raise SnapshotError(
+                        "kb_readers Publish Release 缺少 Approval / Candidate 绑定。",
+                        "VISIBILITY_APPROVAL_INVALID",
+                        503,
+                    )
+                approval = connection.execute(
+                    """SELECT * FROM review_decisions
+                       WHERE approval_id=? AND candidate_id=? AND decision='approve'""",
+                    (approval_id, candidate_id),
+                ).fetchone()
+                if approval is None:
+                    raise SnapshotError(
+                        "kb_readers Publish Release 引用的 Approval 不存在。",
+                        "VISIBILITY_APPROVAL_INVALID",
+                        503,
+                    )
+                round_row = connection.execute(
+                    """SELECT * FROM review_rounds
+                       WHERE review_round_id=? AND candidate_id=?""",
+                    (approval["review_round_id"], candidate_id),
+                ).fetchone()
+                candidate = connection.execute(
+                    "SELECT * FROM candidates WHERE candidate_id=?",
+                    (candidate_id,),
+                ).fetchone()
+                if (
+                    approval["visibility_manifest_id"] != visibility_manifest_id
+                    or approval["candidate_snapshot_id"] != snapshot_id
+                    or approval["target_visibility_scope"] != "kb_readers"
+                    or round_row is None
+                    or round_row["status"] != "published"
+                    or round_row["visibility_manifest_id"] != visibility_manifest_id
+                    or round_row["candidate_snapshot_id"] != snapshot_id
+                    or candidate is None
+                    or candidate["visibility_manifest_id"] != visibility_manifest_id
+                    or candidate["candidate_snapshot_id"] != snapshot_id
+                    or candidate["status"] != "published"
+                ):
+                    raise SnapshotError(
+                        "kb_readers Approval 未批准当前 Candidate 的精确 Visibility Manifest。",
+                        "VISIBILITY_APPROVAL_INVALID",
+                        503,
+                    )
+                return
+            if action != "rollback":
+                break
+            target_id = current.get("rollback_target_release_id")
+            if not isinstance(target_id, str) or not target_id:
+                break
+            target = connection.execute(
+                """SELECT * FROM release_events
+                   WHERE release_id=? AND knowledge_base_id=?""",
+                (target_id, current["knowledge_base_id"]),
+            ).fetchone()
+            if target is None or int(target["sequence"]) >= int(current["sequence"]):
+                break
+            current = dict(target)
+        raise SnapshotError(
+            "kb_readers Release 无法追溯到有效的初始 declassification 或 Review Approval。",
+            "VISIBILITY_APPROVAL_INVALID",
+            503,
+        )
+
     def get_head(self, knowledge_base_id: str) -> dict | None:
         with self.run_store._connection() as connection:
             row = connection.execute(
@@ -897,6 +1038,11 @@ class SnapshotService:
             ).fetchone()
             if row is None:
                 return None
+            release_row = connection.execute(
+                """SELECT * FROM release_events
+                   WHERE knowledge_base_id=? AND sequence=?""",
+                (knowledge_base_id, row["release_sequence"]),
+            ).fetchone()
             visibility_row = connection.execute(
                 """SELECT manifest_path,dependency_manifest_id FROM snapshot_visibility_manifests
                    WHERE visibility_manifest_id=? AND knowledge_base_id=?""",
@@ -907,6 +1053,15 @@ class SnapshotService:
                    WHERE dependency_manifest_id=? AND knowledge_base_id=?""",
                 (visibility_row["dependency_manifest_id"], knowledge_base_id),
             ).fetchone() if visibility_row else None
+        if release_row is None or (
+            release_row["to_snapshot_id"] != row["current_snapshot_id"]
+            or release_row["target_visibility_manifest_id"] != row["current_visibility_manifest_id"]
+        ):
+            raise SnapshotError(
+                "Published Head 没有匹配的不可变 Release Event。",
+                "HEAD_CORRUPT",
+                503,
+            )
         if visibility_row is None or dependency_row is None:
             raise SnapshotError("Published Head 引用的 Manifest 不完整。", "HEAD_CORRUPT", 503)
         visibility = self._read_artifact_json(visibility_row["manifest_path"])
@@ -945,8 +1100,17 @@ class SnapshotService:
             or visibility.get("policy_version") != self.POLICY_VERSION
         ):
             raise SnapshotError("Published Head 与 Visibility / Dependency Manifest 不一致。", "HEAD_CORRUPT", 503)
+        if visibility_mode == "kb_readers":
+            with self.run_store._connection() as connection:
+                self._validate_kb_readers_release(
+                    connection,
+                    dict(release_row),
+                    row["current_snapshot_id"],
+                    row["current_visibility_manifest_id"],
+                )
         return {
             **dict(row),
+            "current_release": dict(release_row),
             "visibility_manifest": visibility,
             "dependency_manifest": dependency,
         }
