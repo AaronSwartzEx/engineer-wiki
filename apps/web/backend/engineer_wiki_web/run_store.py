@@ -1772,7 +1772,6 @@ class RunStore:
         validated = QueryResult.model_validate(result)
         now = _timestamp()
         with self._transaction() as connection:
-            self._require_worker_lease(connection, run_id, worker_id, {"running"})
             row = self._require_worker_lease(connection, run_id, worker_id, {"running"})
             chat = connection.execute("""SELECT c.snapshot_id,c.visibility_manifest_id FROM chat_turns t
                 JOIN chat_sessions c ON c.chat_id=t.chat_id WHERE t.run_id=?""", (run_id,)).fetchone()
