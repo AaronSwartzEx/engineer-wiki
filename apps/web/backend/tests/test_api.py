@@ -1047,7 +1047,9 @@ def test_kb_reader_does_not_implicitly_receive_raw_source_access(tmp_path, monke
             }],
         }],
     }), encoding="utf-8")
-    client = authenticated_client(tmp_path, raw_access=False)
+    client = authenticated_client(
+        tmp_path, username="wiki.reader", role="reader", raw_access=False,
+    )
 
     # kb.read is sufficient for the Wiki itself, but never implies raw.read.
     snapshot = client.get("/api/v1/knowledge-bases/demo/snapshot")
