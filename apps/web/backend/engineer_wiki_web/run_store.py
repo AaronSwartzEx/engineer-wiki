@@ -290,6 +290,27 @@ class RunStore:
             BEGIN
                 SELECT RAISE(ABORT, 'run visibility bindings are immutable');
             END""")
+        # Never resume pre-v13 active Query / DeepQuery work: its historical
+        # Visibility Manifest cannot be reconstructed safely from the current Head.
+        now = _timestamp()
+        legacy_runs = connection.execute(
+            """SELECT run_id FROM runs
+               WHERE operation IN ('query','deepquery')
+                 AND wiki_snapshot_id IS NULL
+                 AND execution_status IN ('queued','starting','running','cancel_requested')"""
+        ).fetchall()
+        for item in legacy_runs:
+            connection.execute(
+                """UPDATE runs SET execution_status='interrupted',stage='interrupted',
+                   outcome='BLOCKED',updated_at=?,completed_at=?,lease_owner=NULL,lease_expires_at=NULL
+                   WHERE run_id=?""",
+                (now, now, item["run_id"]),
+            )
+            RunStore._append_event(
+                connection, run_id=item["run_id"], event_type="run.interrupted",
+                stage="interrupted", message="升级后无法证明历史 Visibility Manifest，旧执行已停止，请新建会话。",
+                level="warning", created_at=now,
+            )
 
     def _upgrade_browser_owners(self, connection: sqlite3.Connection) -> None:
         connection.execute("""CREATE TABLE browser_identities (
