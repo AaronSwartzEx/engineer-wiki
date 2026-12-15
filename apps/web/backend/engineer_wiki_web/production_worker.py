@@ -12,6 +12,7 @@ import sqlite3
 import signal
 import stat
 import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -313,27 +314,66 @@ class ProductionControl:
             "lease_generation": attempt["lease_generation"],
         }
         self.owner_id = job["owner_id"]
-        self.next_heartbeat = 0.0
-        self.next_check = 0.0
+        self._stop = threading.Event()
+        self._cancelled = threading.Event()
+        self._error: Exception | None = None
+        self._thread: threading.Thread | None = None
+        self._last_heartbeat = 0.0
+
+    def start(self) -> None:
+        if self._thread is not None:
+            return
+        self._thread = threading.Thread(
+            target=self._heartbeat_loop,
+            name="engineer-wiki-production-heartbeat",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def _heartbeat_loop(self) -> None:
+        while not self._stop.wait(1.0):
+            try:
+                current = self.jobs.get_job(self.lease["job_id"], owner_id=self.owner_id)
+                if current["status"] == "cancel_requested":
+                    self._cancelled.set()
+                elif current["status"] not in {"claimed", "running", "validating", "freezing"}:
+                    raise RunStateConflict(
+                        "Production Job 已不再执行",
+                        code="JOB_STATE_CONFLICT",
+                    )
+                now = time.monotonic()
+                if now - self._last_heartbeat >= 5:
+                    self.jobs.heartbeat(**self.lease, lease_seconds=300)
+                    self.jobs.announce_worker(self.worker_id)
+                    self._last_heartbeat = time.monotonic()
+            except Exception as error:
+                self._error = error
+                return
 
     def checkpoint(self, *, force: bool = False) -> None:
-        now = time.monotonic()
-        if not force and now < self.next_check:
-            return
-        self.next_check = now + 0.2
-        current = self.jobs.get_job(self.lease["job_id"], owner_id=self.owner_id)
-        if current["status"] == "cancel_requested":
+        if self._error is not None:
+            raise self._error
+        if self._cancelled.is_set():
             raise QueryCancelled()
-        if current["status"] not in {"claimed", "running", "validating", "freezing"}:
-            raise RunStateConflict("Production Job 已不再执行", code="JOB_STATE_CONFLICT")
-        if now >= self.next_heartbeat:
+        if force:
+            current = self.jobs.get_job(self.lease["job_id"], owner_id=self.owner_id)
+            if current["status"] == "cancel_requested":
+                self._cancelled.set()
+                raise QueryCancelled()
+            if current["status"] not in {"claimed", "running", "validating", "freezing"}:
+                raise RunStateConflict("Production Job 已不再执行", code="JOB_STATE_CONFLICT")
             self.jobs.heartbeat(**self.lease, lease_seconds=300)
             self.jobs.announce_worker(self.worker_id)
-            self.next_heartbeat = time.monotonic() + 5
+            self._last_heartbeat = time.monotonic()
 
     def progress(self, message: str, *, level: str = "info") -> None:
         self.checkpoint(force=True)
         self.jobs.append_progress(**self.lease, message=message, level=level)
+
+    def close(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2)
 
 
 def _safe_directory(root: Path, relative: str) -> Path:
@@ -652,9 +692,13 @@ class ProductionWorker:
         finally:
             _cleanup_tree(review_root)
 
-    def _finalize_intent(self, intent: dict) -> dict:
+    def _finalize_intent(
+        self, intent: dict, *, checkpoint: Callable[[], None] | None = None,
+    ) -> dict:
         if intent.get("cancel_requested_at") is not None or intent.get("job_status") not in {"freezing", "interrupted"}:
             return {"skipped": True}
+        checkpoint = checkpoint or (lambda: self.jobs.announce_worker(self.worker_id))
+        checkpoint()
         service = SnapshotService(self.store, self.root)
         kb_config = load_config(self.settings).config
         if kb_config is None:
@@ -676,6 +720,7 @@ class ProductionWorker:
 
         validator_class = service._validator_class()
         lint = validator_class(candidate_wiki, base_wiki).run()
+        checkpoint()
         lint_status = {
             "PASS": "PASS",
             "ISSUES": "FAIL",
@@ -780,7 +825,7 @@ class ProductionWorker:
         reconciled = 0
         for intent in self.jobs.list_frozen_intents(limit=100):
             try:
-                result = self._finalize_intent(intent)
+                result = self._finalize_intent(intent, checkpoint=lambda: self.jobs.announce_worker(self.worker_id))
                 if not result.get("skipped"):
                     reconciled += 1
             except (RunStateConflict, RunNotFound):
@@ -801,6 +846,7 @@ class ProductionWorker:
             return None
 
         control = ProductionControl(self.jobs, job, self.worker_id)
+        control.start()
         attempt_root = None
         raw_catalog = None
         stopped = True
@@ -931,7 +977,8 @@ class ProductionWorker:
                 next(
                     item for item in self.jobs.list_frozen_intents(limit=100)
                     if item["intent_id"] == intent["intent_id"]
-                )
+                ),
+                checkpoint=control.checkpoint,
             )
             return self.jobs.get_job(job["job_id"], owner_id=job["owner_id"])
         except (HostStopUnconfirmed, KeyboardInterrupt):
@@ -971,6 +1018,7 @@ class ProductionWorker:
             except RunStateConflict:
                 pass
         finally:
+            control.close()
             if raw_catalog is not None:
                 try:
                     cleanup_raw_snapshot(raw_catalog.root)
