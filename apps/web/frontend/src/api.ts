@@ -168,7 +168,8 @@ export async function fetchWikiPage(
 ): Promise<WikiPage> {
   const params = new URLSearchParams();
   if (snapshotId) params.set('snapshot_id', snapshotId);
-  const query = params.size ? '?' + params.toString() : '';
+  const queryString = params.toString();
+  const query = queryString ? '?' + queryString : '';
   const response = await fetch(
     '/api/v1/knowledge-bases/' + encodeURIComponent(knowledgeBaseId) + '/pages/' + encodeURIComponent(pageId) + query,
     { signal, cache: 'no-store' },
