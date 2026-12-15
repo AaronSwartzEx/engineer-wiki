@@ -191,6 +191,11 @@ def test_evidence_sources_are_automatically_included_in_raw_dependencies(tmp_pat
     }]
     assert "source-a" in head["dependency_manifest"]["source_config_digests"]
     assert head["dependency_manifest"]["path_dependencies"][0]["classification"] == "raw_derived"
+    assert head["dependency_manifest"]["path_dependencies"][0]["evidence_refs"] == [{
+        "source_id": "source-a",
+        "revision_id": "0123456789abcdef0123456789abcdef01234567",
+        "locator": "git.line_range(src/main.c#L1-L2)",
+    }]
 
 
 def test_unknown_evidence_source_is_quarantined(tmp_path):
