@@ -3,6 +3,8 @@ import json
 import pytest
 
 from engineer_wiki_web.models import KnowledgeBase
+from engineer_wiki_web.authorization import AuthorizationStore, Principal
+from engineer_wiki_web.local_auth import LocalAuthStore
 from engineer_wiki_web.query_worker import (
     HostStopUnconfirmed,
     QueryFailure,
@@ -41,7 +43,23 @@ def _setup(tmp_path):
     config = tmp_path / "config.yaml"
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text(json.dumps({"schema_version": 1, "workspace_root": ".", "knowledge_bases": [kb.model_dump()]}), encoding="utf-8")
-    return kb, RunStore.for_workspace(tmp_path)
+    store = RunStore.for_workspace(tmp_path)
+    auth = LocalAuthStore(store)
+    admin_user = auth.create_initial_admin("wiki.admin", "correct horse battery staple")
+    admin = Principal.from_user(admin_user)
+    user = auth.create_user(
+        "wiki.worker",
+        "worker account password",
+        actor_principal_id=admin.principal_id,
+        reason="Automated worker test account",
+    )
+    principal = Principal.from_user(user)
+    AuthorizationStore(store).grant_role(
+        admin, user["user_id"], kb.knowledge_base_id, "reader", "Query worker test"
+    )
+    store.test_principal_id = principal.principal_id
+    store.test_admin_principal_id = admin.principal_id
+    return kb, store
 
 
 def _worker(tmp_path, store, host, worker_id):
@@ -55,12 +73,13 @@ def _worker(tmp_path, store, host, worker_id):
 
 def _enqueue(store, kb, key="query", snapshot_id=None):
     snapshot_id = snapshot_id or load_snapshot_data(kb, store.database_path.parents[2])["snapshot_id"]
-    chat = store.create_chat(kb.knowledge_base_id, snapshot_id)
+    owner_id = store.test_principal_id
+    chat = store.create_chat(kb.knowledge_base_id, snapshot_id, owner_id=owner_id)
     request = RunCreateRequest.model_validate({
         "contract_version": "1", "idempotency_key": key, "knowledge_base_id": kb.knowledge_base_id,
         "operation": "query", "input": {"question": "介绍模块", "snapshot_id": snapshot_id, "chat_id": chat["chat_id"]},
     })
-    return store.create_run(request, kb.model_dump(mode="json"))[0]
+    return store.create_run(request, kb.model_dump(mode="json"), owner_id=owner_id)[0]
 
 
 class Host:
@@ -87,6 +106,26 @@ class Host:
             self.action()
         checkpoint()
         return self.answer, "acp-test-session"
+
+
+def test_query_worker_stops_when_kb_read_is_revoked(tmp_path):
+    kb, store = _setup(tmp_path)
+    run = _enqueue(store, kb)
+    acl = AuthorizationStore(store)
+    principal = acl.resolve_active_principal(store.test_principal_id)
+    admin = acl.resolve_active_principal(store.test_admin_principal_id)
+    assert principal is not None and admin is not None
+    assert acl.revoke_role(
+        admin, principal.user_id, kb.knowledge_base_id, "reader",
+        "Revoked before Query Worker starts",
+    )
+    host = Host()
+
+    result = _worker(tmp_path, store, host, "worker").run_once()
+
+    assert result["run_id"] == run["run_id"]
+    assert result["execution_status"] == "failed"
+    assert host.views == []
 
 
 def test_directory_query_uses_only_reader_visible_view_and_binds_answer(tmp_path):

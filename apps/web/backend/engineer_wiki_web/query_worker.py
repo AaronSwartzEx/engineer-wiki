@@ -19,6 +19,7 @@ from pydantic import ValidationError
 
 from .acp_client import AcpFailure, HostStopUnconfirmed, QueryCancelled, parse_final_answer, run_turn
 from .acp_process import SessionPersistenceError
+from .authorization import AuthorizationDenied, AuthorizationStore
 from .config import load_config
 from .models import KnowledgeBase
 from .paths import is_mount_point, wiki_page_parts
@@ -227,10 +228,20 @@ class QueryWorker:
         self.host = host
         self.worker_id = worker_id
         self.settings = settings
+        self.authorization = AuthorizationStore(store)
         if self.settings.workspace_root.resolve() != self.root:
             raise ValueError("Worker 与配置的授权工作区不一致")
 
-    def verify_authorization(self, kb: KnowledgeBase):
+    def verify_authorization(self, kb: KnowledgeBase, principal_id: str | None):
+        principal = self.authorization.resolve_active_principal(principal_id)
+        if principal is None:
+            raise QueryFailure("任务发起账号已失效，拒绝执行历史匿名任务")
+        try:
+            self.authorization.require_kb_permission(
+                principal, kb.knowledge_base_id, "kb.read"
+            )
+        except AuthorizationDenied as error:
+            raise QueryFailure("任务发起账号已失去知识库读取权限") from error
         config = load_config(self.settings).config
         if config is None:
             raise QueryFailure("知识库配置不可用，请检查 YAML 后新建会话")
@@ -256,11 +267,19 @@ class QueryWorker:
         try:
             control.checkpoint(force=True)
             request, config = self.store.turn_inputs(run_id, self.worker_id)
+            principal_id = self.store.run_principal_id(run_id, self.worker_id)
             chat = self.store.chat_context(run_id, self.worker_id)
             kb = KnowledgeBase.model_validate(config)
-            self.verify_authorization(kb)
-            snapshot = load_snapshot_data(kb, self.root, checkpoint=control.checkpoint, use_cache=False)
-            control.checkpoint(force=True)
+            self.verify_authorization(kb, principal_id)
+
+            def authorized_checkpoint(*, force=False):
+                control.checkpoint(force=force)
+                self.verify_authorization(kb, principal_id)
+
+            snapshot = load_snapshot_data(
+                kb, self.root, checkpoint=authorized_checkpoint, use_cache=False
+            )
+            authorized_checkpoint(force=True)
             expected = request["input"]["snapshot_id"]
             if expected != snapshot["snapshot_id"]:
                 raise QueryFailure("Wiki 快照已变化，请刷新后新建会话")
@@ -269,15 +288,16 @@ class QueryWorker:
                 self.store.mark_running(run_id, self.worker_id)
             else:
                 view = chat_view(self.store, chat)
-                prepare_view(view, snapshot, control.checkpoint)
-                self.verify_authorization(kb)
-                control.checkpoint(force=True)
+                prepare_view(view, snapshot, authorized_checkpoint)
+                self.verify_authorization(kb, principal_id)
+                authorized_checkpoint(force=True)
                 self.store.mark_running(run_id, self.worker_id)
                 phase = "ACP 问答"
+                authorized_checkpoint(force=True)
                 control.progress("querying", "TRAE ACP 正在读取 Wiki 并回答问题。")
                 prompt = make_prompt(request["input"]["question"])
                 raw, session_id = self.host.execute_chat(
-                    view, prompt, control.checkpoint, chat["expected_session"],
+                    view, prompt, authorized_checkpoint, chat["expected_session"],
                     lambda preview: self.store.update_chat_preview(run_id, self.worker_id, preview))
                 if (not isinstance(session_id, str) or not session_id
                         or (chat["expected_session"] and session_id != chat["expected_session"])):
@@ -286,15 +306,15 @@ class QueryWorker:
                 answer = HostAnswer.model_validate(raw)
             bound = bind_answer(answer.model_dump(), snapshot)
             control.progress("validating", "正在核对答案引用及 Wiki 快照。")
-            self.verify_authorization(kb)
-            control.checkpoint(force=True)
+            self.verify_authorization(kb, principal_id)
+            authorized_checkpoint(force=True)
             # Clean up before publishing success so the next turn cannot race with view deletion.
             cwd = str(view) if view is not None else None
             if view is not None:
                 phase = "清理查询视图"
                 cleanup_view(view)
                 view = None
-            control.checkpoint(force=True)
+            authorized_checkpoint(force=True)
             return self.store.complete_query(run_id, self.worker_id, bound.model_dump(),
                                              acp_session_id=session_id, cwd=cwd)
         except (HostStopUnconfirmed, KeyboardInterrupt):

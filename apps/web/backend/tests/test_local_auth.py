@@ -4,6 +4,7 @@ import sqlite3
 import pytest
 from fastapi.testclient import TestClient
 
+from engineer_wiki_web.authorization import Principal
 from engineer_wiki_web.local_auth import (
     AuthenticationError,
     LocalAuthStore,
@@ -68,6 +69,41 @@ def test_schema_v7_upgrade_adds_auth_and_authz_tables_and_preserves_jobs(tmp_pat
                 "principal_kb_roles", "raw_source_grants", "audit_events"} <= tables
         assert not connection.execute("PRAGMA foreign_key_check").fetchall()
     assert upgraded.get_chat(chat["chat_id"])["snapshot_id"] == "a" * 64
+
+
+def test_create_user_creates_regular_account_without_implicit_access(tmp_path):
+    auth, admin_user = _admin(tmp_path)
+    admin = Principal.from_user(admin_user)
+    user = auth.create_user(
+        "wiki.reader",
+        "reader account password",
+        actor_principal_id=admin.principal_id,
+        reason="Create reader test account",
+        display_name="Wiki Reader",
+    )
+
+    assert user["username"] == "wiki.reader"
+    assert user["display_name"] == "Wiki Reader"
+    assert user["is_admin"] is False
+    session = auth.authenticate("wiki.reader", "reader account password", "test-client")
+    assert session.user["user_id"] == user["user_id"]
+    with sqlite3.connect(auth.run_store.database_path) as connection:
+        roles = connection.execute(
+            "SELECT COUNT(*) FROM principal_kb_roles WHERE user_id=?",
+            (user["user_id"],),
+        ).fetchone()[0]
+        raw_grants = connection.execute(
+            "SELECT COUNT(*) FROM raw_source_grants WHERE principal_id=?",
+            ("principal_" + user["user_id"].removeprefix("user_"),),
+        ).fetchone()[0]
+    assert roles == 0
+    assert raw_grants == 0
+    with sqlite3.connect(auth.run_store.database_path) as connection:
+        audit = connection.execute(
+            "SELECT action,actor_principal_id FROM audit_events WHERE target_id=?",
+            (user["user_id"],),
+        ).fetchone()
+    assert audit == ("user.create", admin.principal_id)
 
 
 def test_bootstrap_creates_only_one_admin_and_stores_argon2id_hash(tmp_path):

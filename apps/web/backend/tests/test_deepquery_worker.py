@@ -15,6 +15,8 @@ from engineer_wiki_web.deepquery_worker import (
     verify_deepquery_citations,
 )
 from engineer_wiki_web.models import KnowledgeBase
+from engineer_wiki_web.authorization import AuthorizationStore, Principal
+from engineer_wiki_web.local_auth import LocalAuthStore
 from engineer_wiki_web.reader import load_snapshot_data
 from engineer_wiki_web.deepquery_snapshot import (
     build_raw_catalog,
@@ -27,7 +29,7 @@ from engineer_wiki_web.deepquery_view import (
     write_deepquery_manifest,
 )
 from engineer_wiki_web.run_models import DeepQueryRunCreateRequest
-from engineer_wiki_web.run_store import RunStateConflict, RunStore
+from engineer_wiki_web.run_store import RunNotFound, RunStateConflict, RunStore
 from engineer_wiki_web.settings import Settings
 
 
@@ -55,6 +57,24 @@ def _setup(tmp_path):
         "knowledge_bases": [kb.model_dump(mode="json")],
     }), encoding="utf-8")
     store = RunStore.for_workspace(tmp_path)
+    auth = LocalAuthStore(store)
+    admin_user = auth.create_initial_admin("wiki.admin", "correct horse battery staple")
+    admin = Principal.from_user(admin_user)
+    user = auth.create_user(
+        "wiki.worker",
+        "worker account password",
+        actor_principal_id=admin.principal_id,
+        reason="Automated worker test account",
+    )
+    principal = Principal.from_user(user)
+    acl = AuthorizationStore(store)
+    acl.grant_role(admin, user["user_id"], kb.knowledge_base_id, "reader", "DeepQuery worker test")
+    acl.grant_raw_read(
+        admin, user["user_id"], kb.knowledge_base_id, "source-code",
+        "DeepQuery worker test Raw access",
+    )
+    store.test_principal_id = principal.principal_id
+    store.test_admin_principal_id = admin.principal_id
     settings = Settings(
         workspace_root=tmp_path.resolve(),
         config_path=config,
@@ -73,7 +93,14 @@ def _enqueue(store, kb, root, key="deepquery-001", parent_run_id=None, question=
         "input": {"question": question, "snapshot_id": snapshot["snapshot_id"],
                   **({"parent_run_id": parent_run_id} if parent_run_id else {})},
     })
-    return store.create_deepquery_run(request, kb.model_dump(mode="json"))[0]
+    config_snapshot = kb.model_dump(mode="json")
+    config_snapshot["_authorization"] = {
+        "principal_id": store.test_principal_id,
+        "raw_source_ids": sorted(source.id for source in kb.raw_sources),
+    }
+    return store.create_deepquery_run(
+        request, config_snapshot, owner_id=store.test_principal_id
+    )[0]
 
 
 class Host:
@@ -161,6 +188,46 @@ def _worker(tmp_path, store, settings, host):
     )
 
 
+def test_deepquery_worker_stops_when_kb_read_is_revoked(tmp_path):
+    kb, store, settings = _setup(tmp_path)
+    run = _enqueue(store, kb, tmp_path)
+    acl = AuthorizationStore(store)
+    principal = acl.resolve_active_principal(store.test_principal_id)
+    admin = acl.resolve_active_principal(store.test_admin_principal_id)
+    assert principal is not None and admin is not None
+    assert acl.revoke_role(
+        admin, principal.user_id, kb.knowledge_base_id, "reader",
+        "KB read revoked before DeepQuery Worker starts",
+    )
+    host = Host()
+
+    result = _worker(tmp_path, store, settings, host).run_once()
+
+    assert result["run_id"] == run["run_id"]
+    assert result["execution_status"] == "failed"
+    assert host.calls == 0
+
+
+def test_deepquery_worker_stops_when_raw_grant_is_revoked(tmp_path):
+    kb, store, settings = _setup(tmp_path)
+    run = _enqueue(store, kb, tmp_path)
+    acl = AuthorizationStore(store)
+    principal = acl.resolve_active_principal(store.test_principal_id)
+    admin = acl.resolve_active_principal(store.test_admin_principal_id)
+    assert principal is not None and admin is not None
+    assert acl.revoke_raw_read(
+        admin, principal.user_id, kb.knowledge_base_id, "source-code",
+        "Revoked before Worker starts",
+    )
+    host = Host()
+
+    result = _worker(tmp_path, store, settings, host).run_once()
+
+    assert result["run_id"] == run["run_id"]
+    assert result["execution_status"] == "failed"
+    assert host.calls == 0
+
+
 def test_deepquery_worker_builds_catalog_and_materializes_only_requested_files(tmp_path, monkeypatch):
     import engineer_wiki_web.deepquery as deepquery_module
 
@@ -223,13 +290,115 @@ def test_deepquery_parent_must_be_completed_and_keep_wiki_snapshot(tmp_path):
     with store._connection() as connection:
         connection.execute(
             "UPDATE runs SET execution_status='completed', outcome='PASS', query_result_json=? WHERE run_id=?",
-            (json.dumps({"wiki_snapshot_id": snapshot_id, "answer": "parent"}), parent["run_id"]),
+            (json.dumps({
+                "wiki_snapshot_id": snapshot_id,
+                "answer": "parent",
+                "raw_sources": [{"source_id": "source-code"}],
+            }), parent["run_id"]),
         )
     with pytest.raises(RunStateConflict, match="Wiki Snapshot"):
         store.get_deepquery_parent_context(
             parent["run_id"], kb.knowledge_base_id, "f" * 64,
+            owner_id=store.test_principal_id,
         )
 
+
+
+
+
+@pytest.mark.parametrize("snapshot_mode", ["missing", "wrong-principal"])
+def test_deepquery_worker_rejects_missing_or_mismatched_authorization_snapshot(
+    tmp_path, snapshot_mode,
+):
+    kb, store, settings = _setup(tmp_path)
+    run = _enqueue(store, kb, tmp_path, key=f"deepquery-auth-{snapshot_mode}")
+    with store._transaction() as connection:
+        row = connection.execute(
+            "SELECT config_snapshot_json FROM runs WHERE run_id=?", (run["run_id"],)
+        ).fetchone()
+        config_snapshot = json.loads(row["config_snapshot_json"])
+        if snapshot_mode == "missing":
+            config_snapshot.pop("_authorization", None)
+        else:
+            config_snapshot["_authorization"]["principal_id"] = "principal_" + "f" * 32
+        connection.execute(
+            "UPDATE runs SET config_snapshot_json=? WHERE run_id=?",
+            (json.dumps(config_snapshot), run["run_id"]),
+        )
+
+    host = Host()
+    result = _worker(tmp_path, store, settings, host).run_once()
+
+    assert result["execution_status"] == "failed"
+    assert host.calls == 0
+
+
+def test_deepquery_parent_context_is_owner_scoped_and_returns_pinned_raw_sources(tmp_path):
+    kb, store, _settings = _setup(tmp_path)
+    parent = _enqueue(store, kb, tmp_path, key="deepquery-parent-owner")
+    snapshot_id = parent["request"]["input"]["snapshot_id"]
+    with store._connection() as connection:
+        connection.execute(
+            "UPDATE runs SET execution_status='completed', outcome='PASS', query_result_json=? WHERE run_id=?",
+            (json.dumps({
+                "wiki_snapshot_id": snapshot_id,
+                "answer": "parent",
+                "raw_sources": [{"source_id": "source-code"}],
+            }), parent["run_id"]),
+        )
+
+    context = store.get_deepquery_parent_context(
+        parent["run_id"], kb.knowledge_base_id, snapshot_id,
+        owner_id=store.test_principal_id,
+    )
+    assert context["raw_source_ids"] == ["source-code"]
+
+    with pytest.raises(RunNotFound):
+        store.get_deepquery_parent_context(
+            parent["run_id"], kb.knowledge_base_id, snapshot_id,
+            owner_id="principal_" + "f" * 32,
+        )
+
+
+def test_deepquery_parent_context_rejects_missing_raw_source_metadata(tmp_path):
+    kb, store, _settings = _setup(tmp_path)
+    parent = _enqueue(store, kb, tmp_path, key="deepquery-parent-no-raw-metadata")
+    snapshot_id = parent["request"]["input"]["snapshot_id"]
+    with store._connection() as connection:
+        connection.execute(
+            "UPDATE runs SET execution_status='completed', outcome='PASS', query_result_json=? WHERE run_id=?",
+            (json.dumps({"wiki_snapshot_id": snapshot_id, "answer": "legacy parent"}), parent["run_id"]),
+        )
+
+    with pytest.raises(RunStateConflict, match="Raw"):
+        store.get_deepquery_parent_context(
+            parent["run_id"], kb.knowledge_base_id, snapshot_id,
+            owner_id=store.test_principal_id,
+        )
+
+
+
+
+def test_deepquery_parent_context_rejects_citation_outside_pinned_raw_sources(tmp_path):
+    kb, store, _settings = _setup(tmp_path)
+    parent = _enqueue(store, kb, tmp_path, key="deepquery-parent-invalid-citation")
+    snapshot_id = parent["request"]["input"]["snapshot_id"]
+    with store._connection() as connection:
+        connection.execute(
+            "UPDATE runs SET execution_status='completed', outcome='PASS', query_result_json=? WHERE run_id=?",
+            (json.dumps({
+                "wiki_snapshot_id": snapshot_id,
+                "answer": "parent",
+                "raw_sources": [{"source_id": "source-code"}],
+                "citations": [{"source_id": "other-source", "evidence_id": "e" * 64}],
+            }), parent["run_id"]),
+        )
+
+    with pytest.raises(RunStateConflict, match="授权快照之外"):
+        store.get_deepquery_parent_context(
+            parent["run_id"], kb.knowledge_base_id, snapshot_id,
+            owner_id=store.test_principal_id,
+        )
 
 def test_deepquery_worker_rejects_changed_raw_source_allowlist(tmp_path, monkeypatch):
     import engineer_wiki_web.deepquery as deepquery_module

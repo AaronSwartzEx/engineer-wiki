@@ -1,5 +1,6 @@
 import pytest
 from fastapi.testclient import TestClient
+from pathlib import Path
 
 from engineer_wiki_web.main import app
 
@@ -8,6 +9,7 @@ def _use_test_workspace(tmp_path, monkeypatch):
     import engineer_wiki_web.settings as settings_module
 
     monkeypatch.setattr(settings_module, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(settings_module, "DEFAULT_WORKSPACE_ROOT", Path("."))
 
 
 def test_health_endpoint():
@@ -45,8 +47,10 @@ def test_skill_status_endpoint_reports_discovery_without_claiming_loaded(monkeyp
 
 
 def test_missing_config_does_not_crash(tmp_path, monkeypatch):
+    from test_auth_helpers import authenticated_client
+
     _use_test_workspace(tmp_path, monkeypatch)
-    client = TestClient(app)
+    client = authenticated_client(tmp_path)
 
     response = client.get("/api/v1/knowledge-bases")
     body = response.json()
@@ -61,8 +65,10 @@ def test_invalid_config_is_reported_without_crashing(tmp_path, monkeypatch):
     config_path = tmp_path / "config.yaml"
     config_path.parent.mkdir(parents=True, exist_ok=True)
     config_path.write_text("schema_version: 99\nworkspace_root: .\nknowledge_bases: []\n", encoding="utf-8")
+    from test_auth_helpers import authenticated_client
+
     _use_test_workspace(tmp_path, monkeypatch)
-    client = TestClient(app)
+    client = authenticated_client(tmp_path)
 
     response = client.get("/api/v1/knowledge-bases")
     body = response.json()
@@ -120,7 +126,9 @@ def test_search_endpoint_returns_results_from_reader_snapshot(tmp_path, monkeypa
         },
     )
 
-    response = TestClient(app).get(
+    from test_auth_helpers import authenticated_client
+    client = authenticated_client(tmp_path)
+    response = client.get(
         "/api/v1/knowledge-bases/demo/search",
         params={"q": "startup"},
     )
@@ -147,7 +155,9 @@ def test_search_endpoint_rejects_a_changed_snapshot(tmp_path, monkeypatch):
         },
     )
 
-    response = TestClient(app).get(
+    from test_auth_helpers import authenticated_client
+    client = authenticated_client(tmp_path)
+    response = client.get(
         "/api/v1/knowledge-bases/demo/search",
         params={"q": "startup", "snapshot_id": "snapshot-old"},
     )
@@ -170,7 +180,9 @@ def test_search_endpoint_rejects_blank_queries(tmp_path, monkeypatch):
         },
     )
 
-    response = TestClient(app).get(
+    from test_auth_helpers import authenticated_client
+    client = authenticated_client(tmp_path)
+    response = client.get(
         "/api/v1/knowledge-bases/demo/search",
         params={"q": "   "},
     )
@@ -215,7 +227,9 @@ def _prepare_graph_endpoint(tmp_path, monkeypatch):
 def test_graph_endpoint_returns_reader_snapshot_relationships(tmp_path, monkeypatch):
     _prepare_graph_endpoint(tmp_path, monkeypatch)
 
-    response = TestClient(app).get(
+    from test_auth_helpers import authenticated_client
+    client = authenticated_client(tmp_path)
+    response = client.get(
         "/api/v1/knowledge-bases/demo/graph",
         params={
             "page_id": "runtime.startup",
@@ -250,7 +264,9 @@ def test_graph_endpoint_returns_reader_snapshot_relationships(tmp_path, monkeypa
 def test_graph_endpoint_rejects_a_changed_snapshot(tmp_path, monkeypatch):
     _prepare_graph_endpoint(tmp_path, monkeypatch)
 
-    response = TestClient(app).get(
+    from test_auth_helpers import authenticated_client
+    client = authenticated_client(tmp_path)
+    response = client.get(
         "/api/v1/knowledge-bases/demo/graph",
         params={"snapshot_id": "snapshot-old"},
     )
@@ -260,8 +276,10 @@ def test_graph_endpoint_rejects_a_changed_snapshot(tmp_path, monkeypatch):
 
 
 def test_graph_endpoint_validates_direction_depth_and_page_id(tmp_path, monkeypatch):
+    from test_auth_helpers import authenticated_client
+
     _prepare_graph_endpoint(tmp_path, monkeypatch)
-    client = TestClient(app)
+    client = authenticated_client(tmp_path)
 
     invalid_direction = client.get(
         "/api/v1/knowledge-bases/demo/graph",
@@ -290,7 +308,9 @@ def test_graph_endpoint_validates_direction_depth_and_page_id(tmp_path, monkeypa
 def test_graph_endpoint_returns_404_for_unknown_knowledge_base(tmp_path, monkeypatch):
     _prepare_graph_endpoint(tmp_path, monkeypatch)
 
-    response = TestClient(app).get("/api/v1/knowledge-bases/missing/graph")
+    from test_auth_helpers import authenticated_client
+    client = authenticated_client(tmp_path)
+    response = client.get("/api/v1/knowledge-bases/missing/graph")
 
     assert response.status_code == 404
 
@@ -300,9 +320,8 @@ def _prepare_run_api(tmp_path, monkeypatch):
     wiki = tmp_path / "knowledge/wiki"
     wiki.mkdir(parents=True)
     (wiki / "index.md").write_text("# Wiki", encoding="utf-8")
-    client = TestClient(app, base_url='https://testserver')
-    assert client.get('/api/v1/session').status_code == 200
-    return client
+    from test_auth_helpers import authenticated_client
+    return authenticated_client(tmp_path)
 
 
 def _query_run_payload(client, idempotency_key="run-request-001"):
@@ -471,7 +490,9 @@ def test_deepquery_status_endpoint_reports_explicit_source_authorization(tmp_pat
         lambda: {"skills": [{"name": "wiki-deepquery", "status": "available"}]},
     )
 
-    response = TestClient(app).get("/api/v1/knowledge-bases/demo/deepquery-status")
+    from test_auth_helpers import authenticated_client
+    client = authenticated_client(tmp_path)
+    response = client.get("/api/v1/knowledge-bases/demo/deepquery-status")
 
     assert response.status_code == 200
     body = response.json()
@@ -488,7 +509,9 @@ def test_deepquery_status_endpoint_rejects_unknown_knowledge_base(tmp_path, monk
         encoding="utf-8",
     )
 
-    response = TestClient(app).get("/api/v1/knowledge-bases/missing/deepquery-status")
+    from test_auth_helpers import authenticated_client
+    client = authenticated_client(tmp_path)
+    response = client.get("/api/v1/knowledge-bases/missing/deepquery-status")
 
     assert response.status_code == 404
 
@@ -521,8 +544,8 @@ def test_create_deepquery_run_requires_explicit_authorization_and_worker_isolati
         "discover_skills",
         lambda: {"skills": [{"name": "wiki-deepquery", "status": "available"}]},
     )
-    client = TestClient(app, base_url='https://testserver')
-    assert client.get('/api/v1/session').status_code == 200
+    from test_auth_helpers import authenticated_client
+    client = authenticated_client(tmp_path)
     payload = {
         "contract_version": "1",
         "idempotency_key": "deepquery-api-001",
@@ -542,8 +565,75 @@ def test_create_deepquery_run_requires_explicit_authorization_and_worker_isolati
     assert body["request"]["input"]["question"] == "分析启动流程"
     assert len(body["request"]["input"]["snapshot_id"]) == 64
     store = RunStore.for_workspace(tmp_path)
+    config_snapshot = store.get_run_config_snapshot(
+        body["run_id"], owner_id=client._test_principal.principal_id
+    )
+    assert config_snapshot["_authorization"] == {
+        "principal_id": client._test_principal.principal_id,
+        "raw_source_ids": ["source-code"],
+    }
     assert store.claim_next_run("query-worker", operation="query") is None
     assert store.claim_next_run("deepquery-worker", operation="deepquery")["run_id"] == body["run_id"]
+
+
+
+
+
+def test_deepquery_run_rejects_result_references_outside_pinned_raw_sources(tmp_path, monkeypatch):
+    import json
+    import yaml
+    import engineer_wiki_web.deepquery as deepquery_module
+    from engineer_wiki_web.run_store import RunStore
+
+    _use_test_workspace(tmp_path, monkeypatch)
+    (tmp_path / "knowledge/wiki").mkdir(parents=True)
+    (tmp_path / "source-code").mkdir()
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump({
+        "schema_version": 1,
+        "workspace_root": ".",
+        "knowledge_bases": [{
+            "knowledge_base_id": "demo",
+            "display_name": "Demo",
+            "path": "knowledge/wiki",
+            "raw_sources": [{
+                "id": "source-code",
+                "adapter": "filesystem",
+                "location": "source-code",
+            }],
+        }],
+    }), encoding="utf-8")
+    monkeypatch.setattr(
+        deepquery_module,
+        "discover_skills",
+        lambda: {"skills": [{"name": "wiki-deepquery", "status": "available"}]},
+    )
+    from test_auth_helpers import authenticated_client
+    client = authenticated_client(tmp_path)
+    snapshot_id = client.get("/api/v1/knowledge-bases/demo/snapshot").json()["snapshot_id"]
+    created = client.post("/api/v1/runs", json={
+        "contract_version": "1",
+        "idempotency_key": "deepquery-unpinned-result-001",
+        "knowledge_base_id": "demo",
+        "operation": "deepquery",
+        "input": {"question": "check pinned source", "snapshot_id": snapshot_id},
+    })
+    assert created.status_code == 202
+
+    store = RunStore.for_workspace(tmp_path)
+    with store._connection() as connection:
+        connection.execute(
+            "UPDATE runs SET execution_status='completed', outcome='PASS', query_result_json=? WHERE run_id=?",
+            (json.dumps({
+                "wiki_snapshot_id": snapshot_id,
+                "raw_sources": [{"source_id": "source-code"}],
+                "citations": [{"source_id": "ungranted-source", "evidence_id": "e" * 64}],
+                "answer": "untrusted stored result",
+            }), created.json()["run_id"]),
+        )
+
+    response = client.get("/api/v1/runs/" + created.json()["run_id"])
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "RAW_ACCESS_DENIED"
 
 
 def test_create_deepquery_run_fails_closed_without_raw_source_authorization(tmp_path, monkeypatch):
@@ -566,14 +656,14 @@ def test_create_deepquery_run_fails_closed_without_raw_source_authorization(tmp_
         "discover_skills",
         lambda: {"skills": [{"name": "wiki-deepquery", "status": "available"}]},
     )
-    client = TestClient(app, base_url="https://testserver")
-    assert client.get("/api/v1/session").status_code == 200
+    from test_auth_helpers import authenticated_client
+    client = authenticated_client(tmp_path)
     response = client.post("/api/v1/runs", json={
         "contract_version": "1",
         "idempotency_key": "deepquery-api-002",
         "knowledge_base_id": "demo",
         "operation": "deepquery",
-        "input": {"question": "分析启动流程", "snapshot_id": TestClient(app).get("/api/v1/knowledge-bases/demo/snapshot").json()["snapshot_id"]},
+        "input": {"question": "分析启动流程", "snapshot_id": client.get("/api/v1/knowledge-bases/demo/snapshot").json()["snapshot_id"]},
     })
 
     assert response.status_code == 409
@@ -583,7 +673,20 @@ def test_create_deepquery_run_fails_closed_without_raw_source_authorization(tmp_
 def test_deepquery_evidence_preview_returns_only_verified_stored_excerpt(tmp_path, monkeypatch):
     import engineer_wiki_web.main as main_module
 
+    import yaml
+    from test_auth_helpers import authenticated_client
+    from engineer_wiki_web.local_auth import LocalAuthStore
+
     _use_test_workspace(tmp_path, monkeypatch)
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump({
+        "schema_version": 1, "workspace_root": ".",
+        "knowledge_bases": [{
+            "knowledge_base_id": "demo", "display_name": "Demo",
+            "path": "knowledge/wiki",
+            "raw_sources": [{"id": "source-code", "adapter": "filesystem", "location": "source-code"}],
+        }],
+    }), encoding="utf-8")
+    client = authenticated_client(tmp_path)
     evidence_id = "e" * 64
     run = {
         "run_id": "run_deepquery_001",
@@ -609,16 +712,25 @@ def test_deepquery_evidence_preview_returns_only_verified_stored_excerpt(tmp_pat
     }
 
     class Store:
-        def browser_owner(self, token):
-            return "test-owner"
-
         def get_run(self, run_id, *, owner_id):
-            assert owner_id == "test-owner"
+            assert owner_id == client._test_principal.principal_id
             assert run_id == run["run_id"]
-            return run
+            return {**run, "knowledge_base_id": "demo"}
+
+        def get_run_config_snapshot(self, run_id, *, owner_id):
+            assert owner_id == client._test_principal.principal_id
+            _, kb = main_module._load_reader_knowledge_base("demo")
+            return {
+                "raw_sources": [source.model_dump(mode="json") for source in kb.raw_sources],
+                "_authorization": {
+                    "principal_id": client._test_principal.principal_id,
+                    "raw_source_ids": [source.id for source in kb.raw_sources],
+                },
+            }
 
     monkeypatch.setattr(main_module, "_load_run_store", lambda settings: Store())
-    client = TestClient(app, base_url="https://testserver")
+    monkeypatch.setattr(main_module, "_auth_store", lambda: LocalAuthStore(client._test_store))
+    monkeypatch.setattr(main_module, "_authorization_store", lambda: client._test_authorization)
 
     response = client.get(f"/api/v1/runs/{run['run_id']}/evidence/{evidence_id}")
 
@@ -643,18 +755,28 @@ def test_deepquery_evidence_preview_rejects_unavailable_or_unverified_evidence(
 ):
     import engineer_wiki_web.main as main_module
 
+    import yaml
+    from test_auth_helpers import authenticated_client
+    from engineer_wiki_web.local_auth import LocalAuthStore
+
     _use_test_workspace(tmp_path, monkeypatch)
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump({
+        "schema_version": 1, "workspace_root": ".",
+        "knowledge_bases": [{
+            "knowledge_base_id": "demo", "display_name": "Demo", "path": "knowledge/wiki",
+        }],
+    }), encoding="utf-8")
+    client = authenticated_client(tmp_path, raw_access=False)
 
     class Store:
-        def browser_owner(self, token):
-            return "test-owner"
-
         def get_run(self, run_id, *, owner_id):
-            assert owner_id == "test-owner"
-            return {"run_id": run_id, **run}
+            assert owner_id == client._test_principal.principal_id
+            return {"run_id": run_id, "knowledge_base_id": "demo", **run}
 
     monkeypatch.setattr(main_module, "_load_run_store", lambda settings: Store())
-    response = TestClient(app, base_url="https://testserver").get(
+    monkeypatch.setattr(main_module, "_auth_store", lambda: LocalAuthStore(client._test_store))
+    monkeypatch.setattr(main_module, "_authorization_store", lambda: client._test_authorization)
+    response = client.get(
         f"/api/v1/runs/run_deepquery_002/evidence/{'e' * 64}"
     )
 
@@ -666,7 +788,20 @@ def test_deepquery_evidence_preview_rejects_unavailable_or_unverified_evidence(
 def test_deepquery_evidence_preview_returns_document_locator_metadata(tmp_path, monkeypatch):
     import engineer_wiki_web.main as main_module
 
+    import yaml
+    from test_auth_helpers import authenticated_client
+    from engineer_wiki_web.local_auth import LocalAuthStore
+
     _use_test_workspace(tmp_path, monkeypatch)
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump({
+        "schema_version": 1, "workspace_root": ".",
+        "knowledge_bases": [{
+            "knowledge_base_id": "demo", "display_name": "Demo",
+            "path": "knowledge/wiki",
+            "raw_sources": [{"id": "design-docs", "adapter": "filesystem", "location": "design"}],
+        }],
+    }), encoding="utf-8")
+    client = authenticated_client(tmp_path)
     evidence_id = "d" * 64
     run = {
         "run_id": "run_deepquery_document",
@@ -695,16 +830,26 @@ def test_deepquery_evidence_preview_returns_document_locator_metadata(tmp_path, 
     }
 
     class Store:
-        def browser_owner(self, token):
-            return "test-owner"
-
         def get_run(self, run_id, *, owner_id):
-            assert owner_id == "test-owner"
+            assert owner_id == client._test_principal.principal_id
             assert run_id == run["run_id"]
-            return run
+            return {**run, "knowledge_base_id": "demo"}
+
+        def get_run_config_snapshot(self, run_id, *, owner_id):
+            assert owner_id == client._test_principal.principal_id
+            _, kb = main_module._load_reader_knowledge_base("demo")
+            return {
+                "raw_sources": [source.model_dump(mode="json") for source in kb.raw_sources],
+                "_authorization": {
+                    "principal_id": client._test_principal.principal_id,
+                    "raw_source_ids": [source.id for source in kb.raw_sources],
+                },
+            }
 
     monkeypatch.setattr(main_module, "_load_run_store", lambda settings: Store())
-    response = TestClient(app, base_url="https://testserver").get(
+    monkeypatch.setattr(main_module, "_auth_store", lambda: LocalAuthStore(client._test_store))
+    monkeypatch.setattr(main_module, "_authorization_store", lambda: client._test_authorization)
+    response = client.get(
         f"/api/v1/runs/{run['run_id']}/evidence/{evidence_id}"
     )
 
@@ -720,17 +865,248 @@ def test_deepquery_evidence_preview_returns_document_locator_metadata(tmp_path, 
 def test_deepquery_evidence_preview_rejects_invalid_evidence_id(tmp_path, monkeypatch):
     import engineer_wiki_web.main as main_module
 
+    import yaml
+    from test_auth_helpers import authenticated_client
+    from engineer_wiki_web.local_auth import LocalAuthStore
+
     _use_test_workspace(tmp_path, monkeypatch)
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump({
+        "schema_version": 1, "workspace_root": ".",
+        "knowledge_bases": [{
+            "knowledge_base_id": "demo", "display_name": "Demo", "path": "knowledge/wiki",
+        }],
+    }), encoding="utf-8")
+    client = authenticated_client(tmp_path, raw_access=False)
 
     class Store:
-        def browser_owner(self, token):
-            return "test-owner"
-
         def get_run(self, run_id, *, owner_id):
-            assert owner_id == "test-owner"
+            assert owner_id == client._test_principal.principal_id
             raise AssertionError("invalid evidence IDs must be rejected before Run lookup")
 
     monkeypatch.setattr(main_module, "_load_run_store", lambda settings: Store())
-    response = TestClient(app, base_url="https://testserver").get("/api/v1/runs/run_deepquery_003/evidence/not-a-sha")
+    monkeypatch.setattr(main_module, "_auth_store", lambda: LocalAuthStore(client._test_store))
+    monkeypatch.setattr(main_module, "_authorization_store", lambda: client._test_authorization)
+    response = client.get("/api/v1/runs/run_deepquery_003/evidence/not-a-sha")
 
     assert response.status_code == 404
+
+
+def test_reader_and_query_routes_require_kb_read(tmp_path, monkeypatch):
+    from test_auth_helpers import authenticated_client
+
+    _write_search_config(tmp_path, monkeypatch)
+    (tmp_path / "knowledge/wiki").mkdir(parents=True)
+    client = authenticated_client(tmp_path, username="wiki.unassigned", role=None, raw_access=False)
+
+    assert client.get("/api/v1/knowledge-bases").json()["knowledge_bases"] == []
+    assert client.get("/api/v1/knowledge-bases/demo").status_code == 403
+    assert client.get("/api/v1/knowledge-bases/demo/snapshot").status_code == 403
+    assert client.get(
+        "/api/v1/knowledge-bases/demo/search", params={"q": "startup"}
+    ).status_code == 403
+    assert client.get("/api/v1/knowledge-bases/demo/graph").status_code == 403
+    assert client.get("/api/v1/knowledge-bases/demo/pages/any-page").status_code == 403
+    assert client.get(
+        "/api/v1/knowledge-bases/demo/assets",
+        params={"page_id": "any-page", "path": "diagram.png", "snapshot_id": "a" * 64},
+    ).status_code == 403
+    assert client.get("/api/v1/knowledge-bases/demo/chat-status").status_code == 403
+
+
+def test_kb_reader_does_not_implicitly_receive_raw_source_access(tmp_path, monkeypatch):
+    import yaml
+    from test_auth_helpers import authenticated_client
+
+    _use_test_workspace(tmp_path, monkeypatch)
+    (tmp_path / "knowledge/wiki").mkdir(parents=True)
+    (tmp_path / "design").mkdir()
+    (tmp_path / "knowledge/wiki/index.md").write_text("# Wiki", encoding="utf-8")
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump({
+        "schema_version": 1,
+        "workspace_root": ".",
+        "knowledge_bases": [{
+            "knowledge_base_id": "demo",
+            "display_name": "Demo",
+            "path": "knowledge/wiki",
+            "raw_sources": [{
+                "id": "design-docs",
+                "adapter": "filesystem",
+                "location": "design",
+            }],
+        }],
+    }), encoding="utf-8")
+    client = authenticated_client(tmp_path, raw_access=False)
+
+    # kb.read is sufficient for the Wiki itself, but never implies raw.read.
+    snapshot = client.get("/api/v1/knowledge-bases/demo/snapshot")
+    assert snapshot.status_code == 200
+    snapshot_id = snapshot.json()["snapshot_id"]
+    status = client.get("/api/v1/knowledge-bases/demo/deepquery-status")
+    assert status.status_code == 403
+    assert status.json()["detail"]["permission"] == "raw.read"
+
+    response = client.post("/api/v1/runs", json={
+        "contract_version": "1",
+        "idempotency_key": "raw-denied",
+        "knowledge_base_id": "demo",
+        "operation": "deepquery",
+        "input": {"question": "读取设计文档", "snapshot_id": snapshot_id},
+    })
+    assert response.status_code == 403
+    assert response.json()["detail"]["permission"] == "raw.read"
+
+
+def test_deepquery_history_is_hidden_immediately_after_raw_grant_revocation(tmp_path, monkeypatch):
+    import yaml
+    import engineer_wiki_web.deepquery as deepquery_module
+    from test_auth_helpers import authenticated_client
+
+    _use_test_workspace(tmp_path, monkeypatch)
+    (tmp_path / "knowledge/wiki").mkdir(parents=True)
+    (tmp_path / "source-code").mkdir()
+    (tmp_path / "knowledge/wiki/index.md").write_text("# Wiki", encoding="utf-8")
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump({
+        "schema_version": 1,
+        "workspace_root": ".",
+        "knowledge_bases": [{
+            "knowledge_base_id": "demo",
+            "display_name": "Demo",
+            "path": "knowledge/wiki",
+            "raw_sources": [{
+                "id": "source-code",
+                "adapter": "filesystem",
+                "location": "source-code",
+            }],
+        }],
+    }), encoding="utf-8")
+    monkeypatch.setattr(
+        deepquery_module,
+        "discover_skills",
+        lambda: {"skills": [{"name": "wiki-deepquery", "status": "available"}]},
+    )
+    client = authenticated_client(tmp_path)
+    snapshot_id = client.get("/api/v1/knowledge-bases/demo/snapshot").json()["snapshot_id"]
+    created = client.post("/api/v1/runs", json={
+        "contract_version": "1",
+        "idempotency_key": "raw-revocation",
+        "knowledge_base_id": "demo",
+        "operation": "deepquery",
+        "input": {"question": "分析启动流程", "snapshot_id": snapshot_id},
+    })
+    assert created.status_code == 202
+    run_id = created.json()["run_id"]
+
+    principal = client._test_principal
+    assert client._test_authorization.revoke_raw_read(
+        principal, principal.user_id, "demo", "source-code",
+        "Raw access revoked during test",
+    )
+
+    assert client.get(f"/api/v1/runs/{run_id}").status_code == 403
+    assert client.get(f"/api/v1/runs/{run_id}/events").status_code == 403
+    assert client.get("/api/v1/knowledge-bases/demo/deepquery-sessions").status_code == 403
+    cancelled = client.post(f"/api/v1/runs/{run_id}/cancel")
+    assert cancelled.status_code == 200
+    assert cancelled.json()["execution_status"] == "cancelled"
+    assert "query_result" not in cancelled.json()
+
+
+
+def test_knowledge_base_catalog_hides_raw_sources_without_raw_grant(tmp_path, monkeypatch):
+    import yaml
+    from test_auth_helpers import authenticated_client
+
+    _use_test_workspace(tmp_path, monkeypatch)
+    (tmp_path / "knowledge/wiki").mkdir(parents=True)
+    (tmp_path / "source-code").mkdir()
+    (tmp_path / "knowledge/wiki/index.md").write_text("# Demo Wiki", encoding="utf-8")
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump({
+        "schema_version": 1,
+        "workspace_root": ".",
+        "knowledge_bases": [{
+            "knowledge_base_id": "demo",
+            "display_name": "Demo Wiki",
+            "path": "knowledge/wiki",
+            "raw_sources": [{
+                "id": "source-code",
+                "adapter": "filesystem",
+                "location": "source-code",
+            }],
+        }],
+    }), encoding="utf-8")
+
+    admin_client = authenticated_client(tmp_path)
+    reader_client = authenticated_client(
+        tmp_path, username="wiki.reader", raw_access=False,
+    )
+
+    admin_catalog = admin_client.get("/api/v1/knowledge-bases").json()
+    reader_catalog = reader_client.get("/api/v1/knowledge-bases").json()
+    assert admin_catalog["knowledge_bases"][0]["raw_sources"][0]["location"] == "source-code"
+    assert reader_catalog["knowledge_bases"][0]["raw_sources"] == []
+
+    reader_detail = reader_client.get("/api/v1/knowledge-bases/demo").json()
+    assert reader_detail["knowledge_base"]["raw_sources"] == []
+
+
+def test_system_admin_user_management_api_creates_resets_disables_and_protects_last_admin(
+    tmp_path, monkeypatch,
+):
+    from test_auth_helpers import authenticated_client
+
+    _use_test_workspace(tmp_path, monkeypatch)
+    admin = authenticated_client(tmp_path)
+    created = admin.post(
+        "/api/v1/admin/users",
+        json={
+            "username": "wiki.new",
+            "password": "new user password phrase",
+            "display_name": "New User",
+            "reason": "Provision engineer account",
+        },
+    )
+    assert created.status_code == 201
+    user = created.json()["user"]
+    assert user["username"] == "wiki.new"
+    assert user["is_admin"] is False
+    assert "password_hash" not in user
+
+    listed = admin.get("/api/v1/admin/users")
+    assert listed.status_code == 200
+    assert any(item["user_id"] == user["user_id"] for item in listed.json()["users"])
+
+    reader = authenticated_client(
+        tmp_path, username="wiki.new", password="new user password phrase",
+        role=None, raw_access=False,
+    )
+    reset = admin.post(
+        f"/api/v1/admin/users/{user['user_id']}/password-reset",
+        json={
+            "password": "replacement user password",
+            "reason": "User lost access to previous password",
+        },
+    )
+    assert reset.status_code == 200
+    assert reader.get("/api/v1/auth/principal").status_code == 401
+
+    replacement_reader = authenticated_client(
+        tmp_path, username="wiki.new", password="replacement user password",
+        role=None, raw_access=False,
+    )
+    disabled = admin.patch(
+        f"/api/v1/admin/users/{user['user_id']}",
+        json={"enabled": False, "reason": "Engineer left the project"},
+    )
+    assert disabled.status_code == 200
+    assert replacement_reader.get("/api/v1/auth/principal").status_code == 401
+
+    last_admin = admin.patch(
+        f"/api/v1/admin/users/{admin._test_user['user_id']}",
+        json={"enabled": False, "reason": "Attempt to disable final admin"},
+    )
+    assert last_admin.status_code == 422
+
+    audit = admin.get("/api/v1/admin/audit-events")
+    assert audit.status_code == 200
+    actions = {event["action"] for event in audit.json()["events"]}
+    assert {"user.create", "user.password.reset", "user.disable"}.issubset(actions)

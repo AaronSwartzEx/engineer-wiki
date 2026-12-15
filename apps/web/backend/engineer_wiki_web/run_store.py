@@ -689,6 +689,7 @@ class RunStore:
         now = _timestamp()
 
         with self._transaction() as connection:
+            self._ensure_principal_owner(connection, owner_id)
             existing = connection.execute(
                 """
                 SELECT * FROM runs
@@ -759,11 +760,100 @@ class RunStore:
         row = self._get_row(connection, parent_run_id, owner_id)
         if row["operation"] != "deepquery" or row["knowledge_base_id"] != knowledge_base_id:
             raise RunStateConflict("追问必须引用同一知识库的 DeepQuery 调查", "DEEPQUERY_PARENT_INVALID")
-        if row["execution_status"] != "completed" or not row["query_result_json"]:
-            raise RunStateConflict("只能基于已完成的 DeepQuery 结果继续追问", "DEEPQUERY_PARENT_NOT_READY")
-        result = json.loads(row["query_result_json"])
-        if result.get("wiki_snapshot_id") != snapshot_id:
-            raise RunStateConflict("追问必须沿用上轮 Wiki Snapshot；快照变化后请新建调查", "DEEPQUERY_PARENT_SNAPSHOT_CHANGED")
+
+        raw_source_ids: set[str] = set()
+
+        def collect_raw_sources(parent_row: sqlite3.Row) -> dict:
+            if parent_row["execution_status"] != "completed" or not parent_row["query_result_json"]:
+                raise RunStateConflict(
+                    "只能基于已完成的 DeepQuery 结果继续追问",
+                    "DEEPQUERY_PARENT_NOT_READY",
+                )
+            parent_result = json.loads(parent_row["query_result_json"])
+            if parent_result.get("wiki_snapshot_id") != snapshot_id:
+                raise RunStateConflict(
+                    "追问必须沿用整条调查链的 Wiki Snapshot；快照变化后请新建调查",
+                    "DEEPQUERY_PARENT_SNAPSHOT_CHANGED",
+                )
+
+            config = json.loads(parent_row["config_snapshot_json"])
+            configured_sources = config.get("raw_sources")
+            authorization = config.get("_authorization")
+            if not isinstance(configured_sources, list) or not configured_sources:
+                raise RunStateConflict(
+                    "上轮 DeepQuery 缺少固定的 Raw Source 配置",
+                    "DEEPQUERY_PARENT_AUTHORIZATION_MISSING",
+                )
+            configured_ids = []
+            for source in configured_sources:
+                source_id = source.get("id") if isinstance(source, dict) else None
+                if not isinstance(source_id, str) or not source_id:
+                    raise RunStateConflict(
+                        "上轮 DeepQuery Raw Source 配置无效",
+                        "DEEPQUERY_PARENT_AUTHORIZATION_INVALID",
+                    )
+                configured_ids.append(source_id)
+            if (
+                len(set(configured_ids)) != len(configured_ids)
+                or not isinstance(authorization, dict)
+                or authorization.get("principal_id") != parent_row["owner_id"]
+            ):
+                raise RunStateConflict(
+                    "上轮 DeepQuery 缺少有效的 Principal 授权快照",
+                    "DEEPQUERY_PARENT_AUTHORIZATION_MISSING",
+                )
+
+            pinned_ids = authorization.get("raw_source_ids")
+            if (
+                not isinstance(pinned_ids, list)
+                or not pinned_ids
+                or not all(isinstance(item, str) and item for item in pinned_ids)
+                or len(set(pinned_ids)) != len(pinned_ids)
+                or set(pinned_ids) != set(configured_ids)
+            ):
+                raise RunStateConflict(
+                    "上轮 DeepQuery Raw 授权快照无效",
+                    "DEEPQUERY_PARENT_AUTHORIZATION_INVALID",
+                )
+
+            result_sources = parent_result.get("raw_sources")
+            if not isinstance(result_sources, list) or not result_sources:
+                raise RunStateConflict(
+                    "上轮 DeepQuery 缺少 Raw 授权来源记录，不能继续追问",
+                    "DEEPQUERY_PARENT_AUTHORIZATION_MISSING",
+                )
+            result_ids = []
+            for source in result_sources:
+                source_id = source.get("source_id") if isinstance(source, dict) else None
+                if not isinstance(source_id, str) or not source_id:
+                    raise RunStateConflict(
+                        "上轮 DeepQuery Raw 授权来源记录无效",
+                        "DEEPQUERY_PARENT_AUTHORIZATION_INVALID",
+                    )
+                result_ids.append(source_id)
+            if len(set(result_ids)) != len(result_ids) or set(result_ids) != set(pinned_ids):
+                raise RunStateConflict(
+                    "上轮 DeepQuery 结果与固定 Raw Source 授权不一致",
+                    "DEEPQUERY_PARENT_AUTHORIZATION_INVALID",
+                )
+
+            citations = parent_result.get("citations", [])
+            if not isinstance(citations, list):
+                raise RunStateConflict(
+                    "上轮 DeepQuery 引用列表无效",
+                    "DEEPQUERY_PARENT_AUTHORIZATION_INVALID",
+                )
+            for citation in citations:
+                source_id = citation.get("source_id") if isinstance(citation, dict) else None
+                if not isinstance(source_id, str) or source_id not in pinned_ids:
+                    raise RunStateConflict(
+                        "上轮 DeepQuery 引用了授权快照之外的 Raw Source",
+                        "DEEPQUERY_PARENT_AUTHORIZATION_INVALID",
+                    )
+            raw_source_ids.update(result_ids)
+            return parent_result
+
+        result = collect_raw_sources(row)
         depth = 1
         current = json.loads(row["request_json"]).get("input", {}).get("parent_run_id")
         while current:
@@ -773,20 +863,23 @@ class RunStore:
             ancestor = self._get_row(connection, current, row["owner_id"])
             if ancestor["operation"] != "deepquery" or ancestor["knowledge_base_id"] != knowledge_base_id:
                 raise RunStateConflict("DeepQuery 调查链包含无效的上轮记录", "DEEPQUERY_PARENT_INVALID")
+            collect_raw_sources(ancestor)
             current = json.loads(ancestor["request_json"]).get("input", {}).get("parent_run_id")
         return {
             "run_id": row["run_id"],
             "question": json.loads(row["request_json"])["input"]["question"],
             "outcome": row["outcome"],
             "result": result,
+            "raw_source_ids": sorted(raw_source_ids),
         }
 
     def get_deepquery_parent_context(
         self, parent_run_id: str, knowledge_base_id: str, snapshot_id: str,
+        *, owner_id: str,
     ) -> dict:
         with self._connection() as connection:
             return self._validate_deepquery_parent(
-                connection, parent_run_id, knowledge_base_id, snapshot_id,
+                connection, parent_run_id, knowledge_base_id, snapshot_id, owner_id,
             )
 
     def create_deepquery_run(
@@ -803,6 +896,7 @@ class RunStore:
         config_json = json.dumps(config_snapshot, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         now = _timestamp()
         with self._transaction() as connection:
+            self._ensure_principal_owner(connection, owner_id)
             if request.input.parent_run_id:
                 self._validate_deepquery_parent(
                     connection, request.input.parent_run_id,
@@ -859,6 +953,12 @@ class RunStore:
         with self._connection() as connection:
             row = self._get_row(connection, run_id, owner_id)
             return self._public_run(row)
+
+    def get_run_config_snapshot(self, run_id: str, *, owner_id: str | None = None) -> dict:
+        """Read the server-persisted configuration bound to a Run."""
+        with self._connection() as connection:
+            row = self._get_row(connection, run_id, owner_id)
+            return json.loads(row["config_snapshot_json"])
 
     @staticmethod
     def _deepquery_session_rows(connection, knowledge_base_id: str, owner_id: str):
@@ -1268,6 +1368,20 @@ class RunStore:
             row = self._require_worker_lease(connection, run_id, worker_id, {"starting"})
             return json.loads(row["request_json"]), json.loads(row["config_snapshot_json"])
 
+    def run_principal_id(self, run_id: str, worker_id: str) -> str | None:
+        """Return the authenticated Principal bound to a claimed Run, if any."""
+        with self._transaction() as connection:
+            row = self._require_worker_lease(connection, run_id, worker_id, {"starting"})
+            owner_id = row["owner_id"]
+        if (
+            isinstance(owner_id, str)
+            and len(owner_id) == 42
+            and owner_id.startswith("principal_")
+            and all(char in "0123456789abcdef" for char in owner_id[10:])
+        ):
+            return owner_id
+        return None
+
     def announce_query_worker(self, worker_id: str) -> None:
         if not _WORKER_ID_RE.fullmatch(worker_id):
             raise ValueError("worker_id 格式无效")
@@ -1349,9 +1463,39 @@ class RunStore:
             FROM chat_turns t JOIN runs r ON r.run_id=t.run_id
             WHERE t.chat_id=? ORDER BY t.turn DESC LIMIT 1""", (chat_id,)).fetchone()
 
+    @staticmethod
+    def _ensure_principal_owner(connection: sqlite3.Connection, owner_id: str) -> None:
+        """Register a Principal-backed owner in the legacy owner FK namespace.
+
+        The row has no browser token hash, so it cannot be resolved from a browser
+        identity cookie. It exists only to preserve owner-scoped Run / Chat FKs.
+        """
+        if not (
+            isinstance(owner_id, str)
+            and len(owner_id) == 42
+            and owner_id.startswith("principal_")
+            and all(char in "0123456789abcdef" for char in owner_id[10:])
+        ):
+            return
+        user_id = "user_" + owner_id[10:]
+        user = connection.execute(
+            "SELECT 1 FROM users WHERE user_id=? AND enabled=1", (user_id,)
+        ).fetchone()
+        if user is None:
+            raise RunStoreError("Run Owner 对应的本地账号不存在或已禁用")
+        now = _timestamp()
+        connection.execute(
+            """INSERT INTO browser_identities
+               (owner_id,token_hash,created_at,last_seen_at,expires_at,revoked_at)
+               VALUES (?,NULL,?,?,?,NULL)
+               ON CONFLICT(owner_id) DO NOTHING""",
+            (owner_id, now, now, "9999-12-31T23:59:59.999Z"),
+        )
+
     def create_chat(self, knowledge_base_id: str, snapshot_id: str, *, owner_id: str = _LEGACY_OWNER) -> dict:
         chat_id = "chat_" + uuid.uuid4().hex
         with self._transaction() as connection:
+            self._ensure_principal_owner(connection, owner_id)
             connection.execute("INSERT INTO chat_sessions (chat_id,knowledge_base_id,snapshot_id,created_at,owner_id) VALUES (?,?,?,?,?)",
                                (chat_id, knowledge_base_id, snapshot_id, _timestamp(), owner_id))
         return self.get_chat(chat_id, owner_id=owner_id)
