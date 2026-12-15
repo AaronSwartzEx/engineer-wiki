@@ -605,7 +605,7 @@ Rollback 创建新的 Release Event，action=rollback，记录 from / to、操�
 | knowledge_base_heads | knowledge_base_id、current_snapshot_id、current_visibility_manifest_id、release_sequence、status、updated_by、updated_at | SQLite | Import / Publish Service |
 | snapshots | knowledge_base_id、snapshot_id、snapshot_scheme、manifest_path、file_count、total_bytes、source_path、created_by、created_at | SQLite + Artifact Store | Snapshot Service |
 | initial_import_requests | knowledge_base_id、idempotency_key、request_digest、snapshot_id、dependency_manifest_id、visibility_manifest_id、result_json、created_by、created_at | SQLite | Import Service |
-| snapshot_dependency_manifests | dependency_manifest_id、snapshot_id、path_dependencies、revision_set、source_config_digests、file_lineage、dependency_reduction_approval_ids | SQLite + Artifact Store | Snapshot / Import Service |
+| snapshot_dependency_manifests | dependency_manifest_id、snapshot_id、path_dependencies、unknown_paths、raw_source_ids、revision_set、source_config_digests、file_lineage、dependency_reduction_approval_ids | SQLite + Artifact Store | Snapshot / Import Service |
 | snapshot_visibility_manifests | visibility_manifest_id、dependency_manifest_id、visibility_mode、classification_status、target_scope、policy_version | SQLite + Artifact Store | Snapshot Service |
 | production_jobs | job_id、owner、operation、base_snapshot、base_release_sequence、job_input_revision_set、active_attempt_id、attempt_generation、request_digest、status | SQLite | API / Job Service |
 | job_attempts | attempt_id、job_id、attempt_generation、worker、lease_generation、workspace、status | SQLite + jobs/ | Worker / Job Service |
