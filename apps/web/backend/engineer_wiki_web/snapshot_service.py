@@ -400,7 +400,7 @@ class SnapshotService:
 
         classification_status = "unclassified" if counts["unknown"] else "complete"
         visibility_mode = (
-            "quarantined" if classification_status == "unknown"
+            "quarantined" if classification_status == "unclassified"
             else "source_intersection" if all_dependencies
             else "kb_readers"
         )
@@ -884,6 +884,12 @@ class SnapshotService:
             or (visibility_mode == "source_intersection" and not source_ids)
             or (visibility_mode == "kb_readers" and source_ids)
             or visibility_mode not in {"kb_readers", "source_intersection", "quarantined"}
+            or visibility.get("target_scope") != (
+                "quarantined" if visibility_mode == "quarantined"
+                else "kb_readers_with_all_raw_grants" if visibility_mode == "source_intersection"
+                else "all_kb_readers"
+            )
+            or visibility.get("policy_version") != self.POLICY_VERSION
         ):
             raise SnapshotError("Published Head 与 Visibility / Dependency Manifest 不一致。", "HEAD_CORRUPT", 503)
         return {
