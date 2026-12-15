@@ -1002,6 +1002,7 @@ def test_system_admin_user_management_api_creates_resets_disables_and_protects_l
             "username": "wiki.new",
             "password": "new user password phrase",
             "display_name": "New User",
+            "reason": "Provision engineer account",
         },
     )
     assert created.status_code == 201
@@ -1019,8 +1020,11 @@ def test_system_admin_user_management_api_creates_resets_disables_and_protects_l
         role=None, raw_access=False,
     )
     reset = admin.post(
-        f"/api/v1/admin/users/{user['user_id']}/password",
-        json={"password": "replacement user password"},
+        f"/api/v1/admin/users/{user['user_id']}/password-reset",
+        json={
+            "password": "replacement user password",
+            "reason": "User lost access to previous password",
+        },
     )
     assert reset.status_code == 200
     assert reader.get("/api/v1/auth/principal").status_code == 401
@@ -1031,13 +1035,18 @@ def test_system_admin_user_management_api_creates_resets_disables_and_protects_l
     )
     disabled = admin.patch(
         f"/api/v1/admin/users/{user['user_id']}",
-        json={"enabled": False},
+        json={"enabled": False, "reason": "Engineer left the project"},
     )
     assert disabled.status_code == 200
     assert replacement_reader.get("/api/v1/auth/principal").status_code == 401
 
     last_admin = admin.patch(
         f"/api/v1/admin/users/{admin._test_user['user_id']}",
-        json={"enabled": False},
+        json={"enabled": False, "reason": "Attempt to disable final admin"},
     )
-    assert last_admin.status_code == 409
+    assert last_admin.status_code == 422
+
+    audit = admin.get("/api/v1/admin/audit-events")
+    assert audit.status_code == 200
+    actions = {event["action"] for event in audit.json()["events"]}
+    assert {"user.create", "user.password.reset", "user.disable"}.issubset(actions)
