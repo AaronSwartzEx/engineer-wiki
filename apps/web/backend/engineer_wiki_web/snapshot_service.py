@@ -693,6 +693,25 @@ class SnapshotService:
                 "visibility": visibility_path.relative_to(self.workspace_root).as_posix(),
                 "wiki": (paths["snapshot"] / "wiki").relative_to(self.workspace_root).as_posix(),
             }
+            # The Search index is a required read artifact. Build it from the
+            # immutable copy before publishing the initial Head; a failed build
+            # must leave the configured source and published pointer untouched.
+            if head_status == "published":
+                from .reader import load_snapshot_data
+                from .search import prepare_search_index
+
+                indexed_kb = knowledge_base.model_copy(update={"path": relative_paths["wiki"]})
+                indexed_snapshot = load_snapshot_data(
+                    indexed_kb, self.workspace_root, use_cache=False
+                )
+                if indexed_snapshot["snapshot_id"] != snapshot_id:
+                    raise SnapshotError(
+                        "Initial Import Reader Snapshot 与 Artifact Store 不一致。",
+                        "SNAPSHOT_INDEX_MISMATCH",
+                        503,
+                    )
+                prepare_search_index(indexed_kb, self.workspace_root, indexed_snapshot)
+
             request_payload = {
                 "knowledge_base_id": knowledge_base.knowledge_base_id,
                 "snapshot_id": snapshot_id,
