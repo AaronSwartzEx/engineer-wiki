@@ -455,6 +455,9 @@ def test_review_publish_and_rollback_are_idempotent_and_release_sequence_is_mono
     assert published["head"]["current_snapshot_id"] == created["snapshot_id"]
     assert published["head"]["release_sequence"] == 2
     assert created["candidate"]["status"] == "pending_review"
+    assert snapshot_service.get_head("demo")["current_visibility_manifest_id"] == (
+        created["candidate"]["visibility_manifest_id"]
+    )
     with pytest.raises(sqlite3.IntegrityError):
         with store._transaction() as connection:
             connection.execute(
@@ -494,6 +497,9 @@ def test_review_publish_and_rollback_are_idempotent_and_release_sequence_is_mono
     assert rolled_back["created"] is True
     assert rolled_back["head"]["current_snapshot_id"] == initial["snapshot_id"]
     assert rolled_back["head"]["release_sequence"] == 3
+    assert snapshot_service.get_head("demo")["current_visibility_manifest_id"] == (
+        initial["visibility_manifest_id"]
+    )
 
     repeated_rollback = service.rollback(actor, rollback_request)
     assert repeated_rollback["created"] is False
@@ -717,3 +723,117 @@ def test_base_raw_visibility_is_enforced_and_dependency_reduction_fails_closed(t
     )
     detail = service.get_candidate(preserved["candidate"]["candidate_id"], reviewer)
     assert detail["diff"]["summary"]["modified"] == 1
+
+
+def test_kb_readers_head_rejects_publish_release_with_wrong_approval_binding(tmp_path):
+    store, kb, actor, _, _, snapshot_service, initial = _setup(tmp_path)
+    created = _make_candidate(
+        tmp_path, store, kb, actor, snapshot_service,
+        key="forged-visibility-approval", content_text="Approved public candidate.",
+    )
+    service = PublicationService(store, tmp_path, kb)
+    approval = _approve(service, created["candidate"]["candidate_id"], actor, key="approve-forged-test")
+    published = service.publish(
+        created["candidate"]["candidate_id"],
+        actor,
+        PublishRequest(
+            contract_version="1",
+            idempotency_key="publish-forged-test",
+            approval_id=approval["approval_id"],
+            expected_current_snapshot_id=initial["snapshot_id"],
+            expected_current_release_sequence=1,
+            reason="Publish the correctly approved candidate",
+        ),
+    )
+    assert snapshot_service.get_head("demo") is not None
+
+    with store._transaction() as connection:
+        connection.execute(
+            """INSERT INTO release_events (
+                release_id,knowledge_base_id,sequence,action,from_snapshot_id,to_snapshot_id,
+                target_visibility_manifest_id,rollback_target_release_id,base_release_sequence,
+                candidate_id,approval_id,idempotency_key,actor_principal_id,reason,created_at
+            ) VALUES (?,?,3,'publish',?,?,?,NULL,2,?,'approval_missing','forged-release-key',?,?,?)""",
+            (
+                "release_forged_visibility_approval",
+                "demo",
+                initial["snapshot_id"],
+                published["release"]["to_snapshot_id"],
+                published["release"]["target_visibility_manifest_id"],
+                created["candidate"]["candidate_id"],
+                actor.principal_id,
+                "Forged approval binding",
+                published["release"]["created_at"],
+            ),
+        )
+        connection.execute(
+            """UPDATE knowledge_base_heads SET release_sequence=3,updated_by=?
+               WHERE knowledge_base_id='demo'""",
+            (actor.principal_id,),
+        )
+
+    with pytest.raises(SnapshotError) as error:
+        snapshot_service.get_head("demo")
+
+    assert error.value.code == "VISIBILITY_APPROVAL_INVALID"
+
+
+def test_kb_readers_rollback_traces_the_target_publish_approval(tmp_path):
+    store, kb, actor, _, _, snapshot_service, initial = _setup(tmp_path)
+    service = PublicationService(store, tmp_path, kb)
+    first = _make_candidate(
+        tmp_path, store, kb, actor, snapshot_service,
+        key="rollback-approved-first", content_text="First approved public version.",
+    )
+    first_approval = _approve(
+        service, first["candidate"]["candidate_id"], actor, key="approve-first-public",
+    )
+    first_release = service.publish(
+        first["candidate"]["candidate_id"],
+        actor,
+        PublishRequest(
+            contract_version="1",
+            idempotency_key="publish-first-public",
+            approval_id=first_approval["approval_id"],
+            expected_current_snapshot_id=initial["snapshot_id"],
+            expected_current_release_sequence=1,
+            reason="Publish first public version",
+        ),
+    )["release"]
+
+    second = _make_candidate(
+        tmp_path, store, kb, actor, snapshot_service,
+        key="rollback-approved-second", content_text="Second approved public version.",
+    )
+    second_approval = _approve(
+        service, second["candidate"]["candidate_id"], actor, key="approve-second-public",
+    )
+    service.publish(
+        second["candidate"]["candidate_id"],
+        actor,
+        PublishRequest(
+            contract_version="1",
+            idempotency_key="publish-second-public",
+            approval_id=second_approval["approval_id"],
+            expected_current_snapshot_id=first["snapshot_id"],
+            expected_current_release_sequence=2,
+            reason="Publish second public version",
+        ),
+    )
+
+    rolled_back = service.rollback(
+        actor,
+        RollbackRequest(
+            contract_version="1",
+            idempotency_key="rollback-to-first-public",
+            rollback_target_release_id=first_release["release_id"],
+            expected_current_snapshot_id=second["snapshot_id"],
+            expected_current_release_sequence=3,
+            reason="Restore the first approved public version",
+        ),
+    )
+
+    assert rolled_back["head"]["release_sequence"] == 4
+    assert snapshot_service.get_head("demo")["current_visibility_manifest_id"] == (
+        first["candidate"]["visibility_manifest_id"]
+    )
