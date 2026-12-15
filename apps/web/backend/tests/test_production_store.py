@@ -39,7 +39,7 @@ def _store(tmp_path, *, stop_verifier=lambda job_id, attempt_id: True):
                 created_by,created_at)
                VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
             ("b" * 64, "demo", "a" * 64, "c" * 64, "runtime/artifacts/demo/visibility.json",
-             "kb_readers", "complete", "kb_readers", "snapshot-visibility-v1",
+             "kb_readers", "complete", "all_kb_readers", "visibility-v1",
              "principal_test", "2026-12-14T00:00:00Z"),
         )
         connection.execute(
