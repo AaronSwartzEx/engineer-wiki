@@ -655,5 +655,16 @@ def freeze_candidate_snapshot(
 
 
 def write_report(service: SnapshotService, path: Path, report: dict) -> str:
-    service._write_json(path, report)
-    return path.relative_to(service.workspace_root).as_posix()
+    report_id = report.get("report_id")
+    if report_id is None:
+        report_id = f"report_{uuid.uuid4().hex}"
+        report["report_id"] = report_id
+    if not isinstance(report_id, str) or not re.fullmatch(r"report_[0-9a-f]{32}", report_id):
+        raise ValueError("Report ID 格式无效")
+    report.setdefault("report_version", 1)
+    report.setdefault("created_at", _timestamp())
+    immutable_path = path.with_name(f"{path.stem}-{report_id}{path.suffix}")
+    if immutable_path.exists() or immutable_path.is_symlink():
+        raise SnapshotError("Validation Report 已存在，拒绝覆盖不可变报告。", "REPORT_ALREADY_EXISTS", 409)
+    service._write_json(immutable_path, report)
+    return immutable_path.relative_to(service.workspace_root).as_posix()

@@ -834,6 +834,7 @@ class ProductionWorker:
         for name, payload in report_payloads.items():
             report_path = write_report(service, report_root / f"{name}.json", payload)
             reports.append({
+                "report_id": payload["report_id"],
                 "report_type": payload["report_type"],
                 "status": payload["status"],
                 "report_path": report_path,

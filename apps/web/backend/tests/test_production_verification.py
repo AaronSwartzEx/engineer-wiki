@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import subprocess
 from pathlib import Path
 
@@ -9,7 +10,12 @@ from docx import Document
 from engineer_wiki_web.authorization import AuthorizationDenied
 from engineer_wiki_web.deepquery_snapshot import build_raw_catalog, cleanup_raw_snapshot
 from engineer_wiki_web.models import KnowledgeBase
-from engineer_wiki_web.production_artifacts import _canonical, _sha256, _source_catalog_digest
+from engineer_wiki_web.production_artifacts import (
+    _canonical,
+    _sha256,
+    _source_catalog_digest,
+    write_report,
+)
 from engineer_wiki_web.production_verification import verify_source_evidence
 from engineer_wiki_web.snapshot_service import SnapshotService
 
@@ -303,3 +309,27 @@ def test_out_of_range_locator_is_contradicted(tmp_path):
     assert report["status"] == "FAIL"
     assert report["findings"][0]["failure_code"] == "CONTRADICTED"
     assert report["findings"][0]["status"] == "contradicted"
+
+
+def test_validation_reports_are_immutable_and_carry_the_database_report_id(tmp_path):
+    class _ReportService:
+        workspace_root = tmp_path
+
+        @staticmethod
+        def _write_json(path, payload):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    service = _ReportService()
+    base_path = tmp_path / "candidates" / "candidate-a" / "reports" / "source-verification.json"
+    first_path = write_report(service, base_path, {"report_type": "source_verification", "status": "PASS"})
+    first = json.loads((tmp_path / first_path).read_text(encoding="utf-8"))
+    second_path = write_report(service, base_path, {"report_type": "source_verification", "status": "BLOCKED"})
+    second = json.loads((tmp_path / second_path).read_text(encoding="utf-8"))
+
+    assert first_path != second_path
+    assert first["report_id"].startswith("report_")
+    assert second["report_id"].startswith("report_")
+    assert first["report_id"] != second["report_id"]
+    assert first["report_version"] == 1
+    assert first["created_at"]
