@@ -73,6 +73,40 @@ def authenticated_client(
                         "Automated test fixture Raw access",
                     )
 
+    # Protected API tests use the same publication boundary as production:
+    # create one explicit, immutable initial Head for each valid test KB.
+    from engineer_wiki_web.models import KnowledgeBase
+    from engineer_wiki_web.snapshot_service import (
+        InitialImportRequest, SnapshotError, SnapshotService,
+    )
+    import uuid
+
+    snapshot_service = SnapshotService(store, workspace)
+    for kb_config in config.get("knowledge_bases", []) if isinstance(config, dict) else []:
+        try:
+            knowledge_base = KnowledgeBase.model_validate(kb_config)
+            source_root = workspace / knowledge_base.path
+            if not source_root.is_dir():
+                continue
+            classifications = {
+                item.relative_to(source_root).as_posix(): []
+                for item in source_root.rglob("*")
+                if item.is_file() and ".git" not in item.relative_to(source_root).parts
+            }
+            snapshot_service.import_initial(
+                knowledge_base,
+                admin,
+                InitialImportRequest(
+                    contract_version="1",
+                    idempotency_key="test-import-" + knowledge_base.knowledge_base_id + "-" + uuid.uuid4().hex,
+                    reason="Create immutable Head for API test fixture",
+                    file_classifications=classifications,
+                ),
+            )
+        except SnapshotError as error:
+            if error.code not in {"KB_ALREADY_IMPORTED", "IMPORT_LINT_BLOCKED", "IMPORT_EMPTY_WIKI"}:
+                raise
+
     client = TestClient(__import__("engineer_wiki_web.main", fromlist=["app"]).app, base_url=base_url)
     response = client.post(
         "/api/v1/auth/login",
