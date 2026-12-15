@@ -141,7 +141,7 @@ class RunStore:
                 version = int(connection.execute("PRAGMA user_version").fetchone()[0])
                 if version not in {0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}:
                     raise RunStoreError(f"Run Store schema {version} 不支持直接升级；请先备份并使用 v3 版本升级")
-                if version not in {4, 5, 6, 7, 8, 9, 10, 11, 12}:
+                if version not in {4, 5, 6, 7, 8, 9, 10, 11, 12, 13}:
                     table = "runs_v4" if version == 3 else "runs"
                     connection.execute(f"""CREATE TABLE {table} (
                         run_id TEXT PRIMARY KEY, knowledge_base_id TEXT NOT NULL,
@@ -1261,8 +1261,12 @@ class RunStore:
             row = self._require_worker_lease(connection, run_id, worker_id, {"running"})
             if row["operation"] != "deepquery":
                 raise RunStateConflict("不能使用 DeepQuery 结果完成其他操作")
-            if not row["wiki_snapshot_id"] or result.get("wiki_snapshot_id") != row["wiki_snapshot_id"]:
+            if (
+                not row["wiki_snapshot_id"]
+                or result.get("wiki_snapshot_id") not in {None, row["wiki_snapshot_id"]}
+            ):
                 raise RunStateConflict("DeepQuery 结果未绑定准确的 Wiki Snapshot")
+            result["wiki_snapshot_id"] = row["wiki_snapshot_id"]
             if row["visibility_manifest_id"]:
                 if result.get("visibility_manifest_id") not in {None, row["visibility_manifest_id"]}:
                     raise RunStateConflict("DeepQuery 结果的 Visibility Manifest 与 Run 不一致")
