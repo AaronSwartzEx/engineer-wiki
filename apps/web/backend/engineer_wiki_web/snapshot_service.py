@@ -545,12 +545,22 @@ class SnapshotService:
                 snapshot_exists = False
             if snapshot_exists:
                 try:
-                    existing_manifest = json.loads((paths["snapshot"] / "manifest.json").read_text(encoding="utf-8"))
+                    manifest_path = paths["snapshot"] / "manifest.json"
+                    self._assert_safe_artifact_path(manifest_path, expect_directory=False)
+                    existing_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
                     _, _, existing_snapshot, _, _ = self._inventory(paths["snapshot"] / "wiki")
                 except (OSError, ValueError, KeyError, SnapshotError) as error:
                     raise SnapshotError("Artifact Store 中存在损坏的同名 Snapshot。", "ARTIFACT_CORRUPT", 503) from error
-                if existing_manifest.get("snapshot_id") != snapshot_id or existing_snapshot != snapshot_id:
-                    raise SnapshotError("Artifact Store Snapshot 摘要不匹配。", "ARTIFACT_CORRUPT", 503)
+                expected_manifest = frozen["manifest"]
+                if (
+                    existing_manifest.get("snapshot_id") != snapshot_id
+                    or existing_snapshot != snapshot_id
+                    or existing_manifest.get("snapshot_scheme") != "wiki-inventory-v1"
+                    or existing_manifest.get("file_count") != expected_manifest["file_count"]
+                    or existing_manifest.get("total_bytes") != expected_manifest["total_bytes"]
+                    or existing_manifest.get("files") != expected_manifest["files"]
+                ):
+                    raise SnapshotError("Artifact Store Snapshot Manifest 与内容摘要不匹配。", "ARTIFACT_CORRUPT", 503)
                 shutil.rmtree(staging_root, ignore_errors=True)
             else:
                 os.replace(staged_snapshot, paths["snapshot"])
