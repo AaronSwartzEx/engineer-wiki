@@ -596,7 +596,7 @@ def find_dependency_reductions(
             # Older Candidate manifests may not carry file_lineage. Keep the
             # conservative same-path behavior for those records.
             descendants = {base_path} if base_path in candidate_paths else set()
-        if not all(
+        if not descendants or not all(
             required_sources.issubset(candidate_paths.get(path, set()))
             for path in descendants
         ):
