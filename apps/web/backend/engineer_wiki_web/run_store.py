@@ -139,7 +139,7 @@ class RunStore:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 version = int(connection.execute("PRAGMA user_version").fetchone()[0])
-                if version not in {0, 3, 4, 5, 6, 7, 8, 9, 10}:
+                if version not in {0, 3, 4, 5, 6, 7, 8, 9, 10, 11}:
                     raise RunStoreError(f"Run Store schema {version} 不支持直接升级；请先备份并使用 v3 版本升级")
                 if version not in {4, 5, 6, 7, 8, 9, 10}:
                     table = "runs_v4" if version == 3 else "runs"
@@ -224,10 +224,13 @@ class RunStore:
                 if version < 10:
                     self._upgrade_snapshot_publication(connection)
                     connection.execute("PRAGMA user_version=10")
+                if version < 11:
+                    self._upgrade_production_workers(connection)
+                    connection.execute("PRAGMA user_version=11")
                 required = {
                     "runs", "run_events", "query_workers", "deepquery_workers",
                     "chat_sessions", "chat_turns", "browser_identities",
-                    "production_jobs", "job_attempts", "job_events",
+                    "production_jobs", "job_attempts", "job_events", "production_workers",
                     "freeze_intents", "candidates", "validation_reports",
                     "users", "auth_sessions", "auth_login_attempts",
                     "principal_kb_roles", "raw_source_grants",
@@ -390,6 +393,15 @@ class RunStore:
         )""")
         connection.execute("CREATE INDEX idx_audit_events_created ON audit_events(created_at,event_id)")
         connection.execute("CREATE INDEX idx_audit_events_actor ON audit_events(actor_principal_id,created_at)")
+
+
+    @staticmethod
+    def _upgrade_production_workers(connection: sqlite3.Connection) -> None:
+        """Track live Production Worker processes independently from Job leases."""
+        connection.execute("""CREATE TABLE IF NOT EXISTS production_workers (
+            worker_id TEXT PRIMARY KEY,
+            expires_at TEXT NOT NULL
+        )""")
 
     @staticmethod
     def _upgrade_snapshot_publication(connection: sqlite3.Connection) -> None:
