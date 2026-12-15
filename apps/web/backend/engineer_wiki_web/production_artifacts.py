@@ -64,9 +64,22 @@ def _read_snapshot_manifest(service: SnapshotService, knowledge_base_id: str, sn
     manifest = service._read_artifact_json(relative)
     if manifest.get("snapshot_id") != snapshot_id or manifest.get("snapshot_scheme") != "wiki-inventory-v1":
         raise SnapshotError("Snapshot Manifest 与请求的内容版本不匹配。", "ARTIFACT_CORRUPT", 503)
-    _, _, actual_snapshot, _, _ = service._inventory(paths["snapshot"] / "wiki")
-    if actual_snapshot != snapshot_id:
-        raise SnapshotError("Artifact Store Snapshot 内容摘要不匹配。", "ARTIFACT_CORRUPT", 503)
+    _, actual_inventory, actual_snapshot, _, actual_bytes = service._inventory(paths["snapshot"] / "wiki")
+    actual_files = [
+        {
+            "path": relative,
+            "size": source.stat().st_size,
+            "sha256": digest,
+        }
+        for relative, (source, digest) in sorted(actual_inventory.items())
+    ]
+    if (
+        actual_snapshot != snapshot_id
+        or manifest.get("files") != actual_files
+        or manifest.get("file_count") != len(actual_files)
+        or manifest.get("total_bytes") != actual_bytes
+    ):
+        raise SnapshotError("Artifact Store Snapshot 内容摘要或文件清单不匹配。", "ARTIFACT_CORRUPT", 503)
     return manifest
 
 
@@ -322,6 +335,8 @@ def freeze_candidate_snapshot(
     _, inventory, snapshot_id, _, total_bytes = service._inventory(candidate_wiki)
     if not any(path.lower().endswith(".md") for path in inventory):
         raise SnapshotError("候选 Wiki 至少需要一个 Markdown 页面。", "CANDIDATE_EMPTY_WIKI", 422)
+    if snapshot_id == base_dependency.get("snapshot_id"):
+        raise SnapshotError("Candidate 与固定 Published 基线完全相同，无需交付。", "CANDIDATE_NO_CHANGES", 422)
 
     dependency_manifest, visibility_manifest, evidence_set_id = build_candidate_manifests(
         service, knowledge_base, base_dependency, base_snapshot_manifest,
