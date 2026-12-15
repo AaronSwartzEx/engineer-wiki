@@ -193,7 +193,8 @@ def run(args: argparse.Namespace) -> None:
                 )
         mode = "普通与深度对话及生产任务" if production_enabled else (
             "普通与深度对话" if deepquery_enabled else (
-            "普通对话" if store is not None else "仅 Web"
+                "普通对话" if store is not None else "仅 Web"
+            )
         )
         print(f"工作台已就绪（{mode}） {url}。按 Ctrl+C 停止。", flush=True)
         while True:
