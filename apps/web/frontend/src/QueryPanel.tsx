@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUp, ArrowUpRight, BookOpen, MessageCircle, SearchCode } from 'lucide-react';
-import { cancelQueryRun, createChat, createQueryRun, fetchChat, fetchChatAvailability, fetchSkillStatus } from './api';
+import { cancelQueryRun, createChat, createQueryRun, fetchChat, fetchChatAvailability, fetchHistoricalRunCitation, fetchSkillStatus } from './api';
 import type { ChatSession, QueryOutcome, QueryRun, SkillDiscovery } from './api';
 import type { WikiPageSummary } from './types';
 import { applyRun, createChatRequestGate, mergeChatDelta, terminalPrefix } from './chat-state';
@@ -30,6 +30,13 @@ export default function QueryPanel({ knowledgeBaseId, snapshotId, pages, onNavig
   navigationBusy: boolean;
 }) {
   const [chat, setChat] = useState<ChatSession | null>(null);
+  const [historicalCitation, setHistoricalCitation] = useState<{
+    runId: string;
+    pageId: string;
+    title: string;
+    path: string;
+    markdown: string;
+  } | null>(null);
   const [selected, setSelected] = useState(initialSessionId);
   const selectedRef = useRef(initialSessionId);
   const serverChat = useRef<ChatSession | null>(null);
@@ -283,12 +290,45 @@ export default function QueryPanel({ knowledgeBaseId, snapshotId, pages, onNavig
                   <ul className="reader-query-citations">
                     {result.citations.map(citation => (
                       <li key={citation.page_id}>
-                        <button type="button" disabled={result.snapshot_id !== snapshotId}
-                          onClick={() => onNavigate(citation.page_id)}><BookOpen size={14} aria-hidden="true" />
-                          {pages.find(page => page.page_id === citation.page_id)?.title ?? citation.page_id}</button>
+                        <button type="button" disabled={navigationBusy}
+                          onClick={async () => {
+                            if (result.snapshot_id === snapshotId) {
+                              onNavigate(citation.page_id);
+                              return;
+                            }
+                            try {
+                              const historical = await fetchHistoricalRunCitation(turn.run_id, citation.page_id);
+                              const page = historical.page;
+                              setHistoricalCitation({
+                                runId: turn.run_id,
+                                pageId: citation.page_id,
+                                title: typeof page.title === 'string' ? page.title : citation.page_id,
+                                path: typeof page.path === 'string' ? page.path : '',
+                                markdown: typeof page.markdown === 'string' ? page.markdown : '',
+                              });
+                            } catch (cause) {
+                              setError(cause instanceof Error ? cause.message : '无法读取历史 Wiki 引用');
+                            }
+                          }}><BookOpen size={14} aria-hidden="true" />
+                          {pages.find(page => page.page_id === citation.page_id)?.title
+                            ?? (historicalCitation?.runId === turn.run_id && historicalCitation.pageId === citation.page_id
+                              ? historicalCitation.title : citation.page_id)}
+                          {result.snapshot_id !== snapshotId ? ' · 历史版本' : ''}
+                        </button>
                       </li>
                     ))}
                   </ul>
+                </section>}
+                {historicalCitation?.runId === turn.run_id && <section className="reader-query-citation-section"
+                  aria-label="历史 Wiki 页面内容">
+                  <div className="reader-query-citation-heading">
+                    {historicalCitation.title}
+                    {historicalCitation.path && <small> · {historicalCitation.path}</small>}
+                  </div>
+                  <div className="markdown-body chat-markdown">
+                    <SafeMarkdown markdown={historicalCitation.markdown} />
+                  </div>
+                  <button type="button" onClick={() => setHistoricalCitation(null)}>关闭历史页面</button>
                 </section>}
                 <button type="button" className="chat-verify" disabled={navigationBusy}
                   onClick={() => onVerify(turn.run_id, turn.request.input.question)}>

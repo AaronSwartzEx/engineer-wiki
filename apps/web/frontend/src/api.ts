@@ -249,12 +249,16 @@ async function sessionFetch(url: string, options?: RequestInit): Promise<Respons
 
 export interface QueryCitation {
   page_id: string;
+  snapshot_id?: string;
+  visibility_manifest_id?: string;
 }
 
 export type QueryOutcome = 'PASS' | 'PARTIAL' | 'BLOCKED' | 'FAIL';
 
 export interface QueryRun {
   run_id: string;
+  wiki_snapshot_id?: string | null;
+  visibility_manifest_id?: string | null;
   created_at?: string;
   request: { input: { question: string; snapshot_id: string; chat_id: string } };
   execution_status: 'queued' | 'starting' | 'running' | 'cancel_requested' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
@@ -266,6 +270,7 @@ export interface QueryRun {
     outcome: QueryOutcome;
     answer: string;
     snapshot_id: string;
+    visibility_manifest_id?: string;
     citations: QueryCitation[];
   } | null;
 }
@@ -289,8 +294,35 @@ export async function cancelQueryRun(runId: string): Promise<QueryRun> {
   return await response.json() as QueryRun;
 }
 
+export async function fetchHistoricalRunCitation(
+  runId: string,
+  pageId: string,
+  signal?: AbortSignal,
+): Promise<{
+  run_id: string;
+  knowledge_base_id: string;
+  snapshot_id: string;
+  visibility_manifest_id: string;
+  page: Record<string, unknown>;
+}> {
+  const response = await sessionFetch(
+    '/api/v1/runs/' + encodeURIComponent(runId) + '/citations/' + encodeURIComponent(pageId),
+    { signal, cache: 'no-store' },
+  );
+  if (!response.ok) throw await readApiError(response);
+  return await response.json() as {
+    run_id: string;
+    knowledge_base_id: string;
+    snapshot_id: string;
+    visibility_manifest_id: string;
+    page: Record<string, unknown>;
+  };
+}
+
 export interface DeepQueryCitation {
   evidence_id: string;
+  wiki_snapshot_id?: string;
+  visibility_manifest_id?: string;
   source_id: string;
   revision: string;
   path: string;
@@ -307,6 +339,7 @@ export interface DeepQueryCitation {
 
 export interface DeepQueryResult {
   outcome: QueryOutcome;
+  visibility_manifest_id?: string;
   answer: string;
   citations: DeepQueryCitation[];
   evidence_contract_version: number;
@@ -329,6 +362,8 @@ export interface DeepQueryResult {
 
 export interface DeepQueryRun {
   run_id: string;
+  wiki_snapshot_id?: string | null;
+  visibility_manifest_id?: string | null;
   operation: 'deepquery';
   request: { input: { question: string; snapshot_id: string; parent_run_id?: string | null } };
   created_at?: string;

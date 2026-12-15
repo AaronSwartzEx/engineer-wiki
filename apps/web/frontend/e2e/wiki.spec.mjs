@@ -160,6 +160,22 @@ async function fixture(page, { authenticated = true } = {}) {
       const index = state.deepRuns.findIndex(item => item.run_id === id);
       return send({ run_id: id, events: state.deepEvents[index] ?? [], next_cursor: 0, has_more: false });
     }
+    if (path.includes('/citations/')) {
+      const parts = path.split('/');
+      const runId = parts.at(-3);
+      const pageId = parts.at(-1);
+      const run = state.runs.find(item => item.run_id === runId);
+      if (!run) return route.fulfill({ status: 404, json: { detail: 'run not found' } });
+      return send({
+        run_id: runId, knowledge_base_id: kb,
+        snapshot_id: run.query_result.snapshot_id,
+        visibility_manifest_id: 'e'.repeat(64),
+        page: {
+          page_id: pageId, title: '核心模块（历史版本）',
+          path: 'docs/core.md', markdown: '# 核心模块（历史版本）\\n历史正文',
+        },
+      });
+    }
     if (path.includes('/evidence/')) {
       const parts = path.split('/');
       const runId = parts.at(-3);
@@ -274,7 +290,12 @@ test('Chat renders Markdown, retains history, cancels follow-up and rejects stal
   state.snapshot = 'b'.repeat(64);
   await page.getByRole('button', { name: '重新验证快照' }).click();
   await expect(page.getByText('Wiki 快照已变化，历史回答仅供参考，请新建会话。')).toBeVisible();
-  await expect(page.locator('.reader-query-citations').getByRole('button', { name: '核心模块' })).toBeDisabled();
+  const historicalCitation = page.locator('.reader-query-citations').getByRole('button', { name: /核心模块/ });
+  await expect(historicalCitation).toBeEnabled();
+  await historicalCitation.click();
+  await expect(page.getByRole('heading', { name: '核心模块（历史版本）' })).toBeVisible();
+  await expect(page.getByText('历史正文')).toBeVisible();
+  await page.getByRole('button', { name: '关闭历史页面' }).click();
   await page.getByRole('button', { name: '新建会话' }).click();
   await expect(input).toBeEnabled();
   const history = page.getByRole('complementary', { name: '历史会话' });

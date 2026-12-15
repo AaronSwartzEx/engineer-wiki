@@ -201,3 +201,43 @@ def test_chat_delta_api_validates_cursor(tmp_path, monkeypatch):
     assert response["after_turn"] == 0
     assert response["turn_count"] == 0
     assert response["turns"] == []
+
+
+
+def test_chat_and_query_run_keep_immutable_visibility_binding(tmp_path):
+    import sqlite3
+
+    kb, store = _setup(tmp_path)
+    snapshot = load_snapshot_data(kb, tmp_path)
+    owner_id = store.test_principal_id
+    visibility_id = "c" * 64
+    chat = store.create_chat(
+        kb.knowledge_base_id,
+        snapshot["snapshot_id"],
+        visibility_manifest_id=visibility_id,
+        owner_id=owner_id,
+    )
+    run, created = store.create_run(
+        _request(kb, chat, "visibility-bound"),
+        kb.model_dump(mode="json"),
+        owner_id=owner_id,
+    )
+
+    assert created
+    assert chat["visibility_manifest_id"] == visibility_id
+    assert run["wiki_snapshot_id"] == snapshot["snapshot_id"]
+    assert run["visibility_manifest_id"] == visibility_id
+
+    with pytest.raises(sqlite3.IntegrityError, match="visibility bindings are immutable"):
+        with store._transaction() as connection:
+            connection.execute(
+                "UPDATE chat_sessions SET visibility_manifest_id=? WHERE chat_id=?",
+                ("d" * 64, chat["chat_id"]),
+            )
+
+    with pytest.raises(sqlite3.IntegrityError, match="visibility bindings are immutable"):
+        with store._transaction() as connection:
+            connection.execute(
+                "UPDATE runs SET visibility_manifest_id=? WHERE run_id=?",
+                ("d" * 64, run["run_id"]),
+            )
