@@ -165,9 +165,11 @@ export async function fetchWikiPage(
   pageId: string,
   signal?: AbortSignal,
   snapshotId?: string,
+  visibilityManifestId?: string,
 ): Promise<WikiPage> {
   const params = new URLSearchParams();
   if (snapshotId) params.set('snapshot_id', snapshotId);
+  if (visibilityManifestId) params.set('visibility_manifest_id', visibilityManifestId);
   const queryString = params.toString();
   const query = queryString ? '?' + queryString : '';
   const response = await fetch(
