@@ -357,6 +357,8 @@ class PublicationService:
                 not isinstance(item, dict)
                 or not isinstance(item.get("path"), str)
                 or not isinstance(item.get("raw_source_ids", []), list)
+                or not isinstance(item.get("evidence_refs", []), list)
+                or not isinstance(item.get("revision_refs", []), list)
                 or any(not isinstance(source_id, str) or not source_id for source_id in item.get("raw_source_ids", []))
                 or item.get("raw_source_ids", []) != sorted(set(item.get("raw_source_ids", [])))
                 or item.get("classification") not in {"raw_derived", "declared_non_raw", "unknown"}
@@ -839,6 +841,8 @@ class PublicationService:
         findings = source_report.get("findings")
         if not isinstance(findings, list):
             raise RunStateConflict("Source Verification 缺少逐条 Evidence 结果。", "REVIEW_BLOCKED")
+        if source_report.get("unknown_paths", []) != dependency.get("unknown_paths", []):
+            raise RunStateConflict("Source Verification 与 Dependency Manifest 的 unknown_paths 不一致。", "REVIEW_BLOCKED")
         expected_evidence = set()
         for path_item in dependency.get("path_dependencies", []):
             raw_ids = set(path_item.get("raw_source_ids", []))
