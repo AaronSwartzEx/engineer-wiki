@@ -41,6 +41,30 @@ class LoginRequest(BaseModel):
         return normalized
 
 
+class UserCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    username: str = Field(min_length=3, max_length=64)
+    password: str = Field(min_length=_MIN_PASSWORD_LENGTH, max_length=_MAX_PASSWORD_LENGTH)
+    display_name: str | None = Field(default=None, min_length=1, max_length=100)
+
+    @field_validator("username")
+    @classmethod
+    def validate_username(cls, value: str) -> str:
+        if not _USERNAME_RE.fullmatch(value):
+            raise ValueError("用户名必须为 3–64 位字母、数字、点、下划线或连字符")
+        return value
+
+
+class UserPasswordResetRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    password: str = Field(min_length=_MIN_PASSWORD_LENGTH, max_length=_MAX_PASSWORD_LENGTH)
+
+
+class UserEnabledRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool
+
+
 @dataclass(frozen=True)
 class AuthenticatedSession:
     session_token: str
@@ -109,6 +133,9 @@ class LocalAuthStore:
                 (user_id, request.username, username_key, display_name or request.username,
                  password_hash, now, now),
             )
+            RunStore._ensure_principal_owner(
+                connection, "principal_" + user_id.removeprefix("user_")
+            )
             row = connection.execute("SELECT * FROM users WHERE user_id=?", (user_id,)).fetchone()
             return self._public_user(row)
 
@@ -119,28 +146,95 @@ class LocalAuthStore:
         request = LoginRequest(username=username, password=password)
         if len(password) < _MIN_PASSWORD_LENGTH:
             raise ValueError(f"密码至少需要 {_MIN_PASSWORD_LENGTH} 个字符")
+        name = (display_name or request.username).strip()
+        if not name or len(name) > 100:
+            raise ValueError("显示名称不能为空且不能超过 100 个字符")
         username_key = self._username_key(request.username)
         password_hash = _PASSWORDS.hash(password)
         now = _timestamp()
+        user_id = "user_" + uuid.uuid4().hex
         with self.run_store._transaction() as connection:
             duplicate = connection.execute(
                 "SELECT 1 FROM users WHERE username_key=?", (username_key,)
             ).fetchone()
             if duplicate:
                 raise AuthenticationError("用户名已存在")
-            user_id = "user_" + uuid.uuid4().hex
             connection.execute(
                 """INSERT INTO users
                    (user_id,username,username_key,display_name,password_hash,is_admin,enabled,
                     created_at,updated_at)
                    VALUES (?,?,?,?,?,0,1,?,?)""",
-                (user_id, request.username, username_key, display_name or request.username,
-                 password_hash, now, now),
+                (user_id, request.username, username_key, name, password_hash, now, now),
+            )
+            RunStore._ensure_principal_owner(
+                connection, "principal_" + user_id.removeprefix("user_")
             )
             row = connection.execute(
                 "SELECT * FROM users WHERE user_id=?", (user_id,)
             ).fetchone()
             return self._public_user(row)
+
+    def list_users(self) -> list[dict[str, Any]]:
+        with self.run_store._connection() as connection:
+            rows = connection.execute(
+                "SELECT * FROM users ORDER BY username_key,user_id"
+            ).fetchall()
+        return [self._public_user(row) for row in rows]
+
+    def set_user_enabled(self, user_id: str, enabled: bool) -> dict[str, Any]:
+        now = _timestamp()
+        with self.run_store._transaction() as connection:
+            row = connection.execute(
+                "SELECT * FROM users WHERE user_id=?", (user_id,)
+            ).fetchone()
+            if row is None:
+                raise AuthenticationError("用户不存在")
+            if not enabled and row["is_admin"] and row["enabled"]:
+                remaining = connection.execute(
+                    "SELECT COUNT(*) FROM users WHERE is_admin=1 AND enabled=1 AND user_id<>?",
+                    (user_id,),
+                ).fetchone()[0]
+                if remaining == 0:
+                    raise AuthenticationError("不能停用最后一个启用的系统管理员")
+            connection.execute(
+                "UPDATE users SET enabled=?,updated_at=? WHERE user_id=?",
+                (int(enabled), now, user_id),
+            )
+            if not enabled:
+                connection.execute(
+                    "UPDATE auth_sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL",
+                    (now, user_id),
+                )
+            updated = connection.execute(
+                "SELECT * FROM users WHERE user_id=?", (user_id,)
+            ).fetchone()
+            return self._public_user(updated)
+
+    def reset_user_password(self, user_id: str, password: str) -> dict[str, Any]:
+        if len(password) < _MIN_PASSWORD_LENGTH:
+            raise ValueError(f"密码至少需要 {_MIN_PASSWORD_LENGTH} 个字符")
+        if len(password) > _MAX_PASSWORD_LENGTH:
+            raise ValueError(f"密码不能超过 {_MAX_PASSWORD_LENGTH} 个字符")
+        password_hash = _PASSWORDS.hash(password)
+        now = _timestamp()
+        with self.run_store._transaction() as connection:
+            row = connection.execute(
+                "SELECT * FROM users WHERE user_id=?", (user_id,)
+            ).fetchone()
+            if row is None:
+                raise AuthenticationError("用户不存在")
+            connection.execute(
+                "UPDATE users SET password_hash=?,updated_at=? WHERE user_id=?",
+                (password_hash, now, user_id),
+            )
+            connection.execute(
+                "UPDATE auth_sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL",
+                (now, user_id),
+            )
+            updated = connection.execute(
+                "SELECT * FROM users WHERE user_id=?", (user_id,)
+            ).fetchone()
+            return self._public_user(updated)
 
     def _check_throttle(self, connection: sqlite3.Connection, username_key: str, client_key: str, now: datetime) -> None:
         row = connection.execute(
