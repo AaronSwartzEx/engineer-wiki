@@ -559,7 +559,7 @@ class SnapshotService:
                     if previous_request["request_digest"] != request_digest:
                         raise IdempotencyConflict("Initial Import 幂等键已用于不同请求。")
                     result = json.loads(previous_request["result_json"])
-                    return {**result, "created": False}
+                    return {**result, "created": False, "no_op": True}
 
                 head = connection.execute(
                     "SELECT * FROM knowledge_base_heads WHERE knowledge_base_id=?",
