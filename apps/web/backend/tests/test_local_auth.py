@@ -4,6 +4,7 @@ import sqlite3
 import pytest
 from fastapi.testclient import TestClient
 
+from engineer_wiki_web.authorization import Principal
 from engineer_wiki_web.local_auth import (
     AuthenticationError,
     LocalAuthStore,
@@ -71,9 +72,14 @@ def test_schema_v7_upgrade_adds_auth_and_authz_tables_and_preserves_jobs(tmp_pat
 
 
 def test_create_user_creates_regular_account_without_implicit_access(tmp_path):
-    auth, _ = _admin(tmp_path)
+    auth, admin_user = _admin(tmp_path)
+    admin = Principal.from_user(admin_user)
     user = auth.create_user(
-        "wiki.reader", "reader account password", display_name="Wiki Reader"
+        "wiki.reader",
+        "reader account password",
+        actor_principal_id=admin.principal_id,
+        reason="Create reader test account",
+        display_name="Wiki Reader",
     )
 
     assert user["username"] == "wiki.reader"
@@ -92,6 +98,12 @@ def test_create_user_creates_regular_account_without_implicit_access(tmp_path):
         ).fetchone()[0]
     assert roles == 0
     assert raw_grants == 0
+    with sqlite3.connect(auth.run_store.database_path) as connection:
+        audit = connection.execute(
+            "SELECT action,actor_principal_id FROM audit_events WHERE target_id=?",
+            (user["user_id"],),
+        ).fetchone()
+    assert audit == ("user.create", admin.principal_id)
 
 
 def test_bootstrap_creates_only_one_admin_and_stores_argon2id_hash(tmp_path):
