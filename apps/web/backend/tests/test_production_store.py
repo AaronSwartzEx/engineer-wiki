@@ -499,3 +499,45 @@ def test_job_creation_requires_expected_head_fields_as_a_pair(tmp_path):
             skill_fingerprint="d" * 64,
             expected_base_snapshot_id="a" * 64,
         )
+
+
+def test_production_worker_heartbeat_registration_and_withdrawal(tmp_path):
+    _, jobs = _store(tmp_path)
+
+    assert jobs.worker_available() is False
+    jobs.announce_worker("production-test", ttl_seconds=5)
+    assert jobs.worker_available() is True
+    assert jobs.worker_available("production-test") is True
+
+    jobs.withdraw_worker("production-test")
+    assert jobs.worker_available("production-test") is False
+
+
+def test_claimed_job_includes_trusted_owner_context_for_worker(tmp_path):
+    _, jobs = _store(tmp_path)
+    _create(jobs, owner="principal-worker")
+    claimed = jobs.claim_next_job("production-test")
+
+    assert claimed is not None
+    assert claimed["owner_id"] == "principal-worker"
+    assert claimed["active_attempt"]["worker_id"] == "production-test"
+
+
+def test_worker_can_fail_job_before_a_frozen_intent_is_committed(tmp_path):
+    _, jobs = _store(tmp_path)
+    _create(jobs)
+    claimed = jobs.claim_next_job("worker-1")
+    lease = _lease(claimed)
+    jobs.mark_running(**lease)
+    jobs.set_phase(**lease, phase="validating", message="准备冻结")
+    jobs.begin_freeze(**lease)
+
+    failed = jobs.fail_job(**lease, message="候选冻结失败")
+
+    assert failed["status"] == "failed"
+    with jobs.run_store._connection() as connection:
+        state = connection.execute(
+            "SELECT state FROM freeze_intents WHERE job_id=?",
+            (claimed["job_id"],),
+        ).fetchone()["state"]
+    assert state == "ABORTED"
