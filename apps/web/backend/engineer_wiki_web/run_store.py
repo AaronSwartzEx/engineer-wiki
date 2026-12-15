@@ -1212,6 +1212,10 @@ class RunStore:
             self._ensure_principal_owner(connection, owner_id)
             if request.input.parent_run_id:
                 parent = self._get_row(connection, request.input.parent_run_id, owner_id)
+                self._validate_deepquery_parent(
+                    connection, request.input.parent_run_id,
+                    request.knowledge_base_id, request.input.snapshot_id, owner_id,
+                )
                 if (
                     parent["wiki_snapshot_id"] != request.input.snapshot_id
                     or parent["visibility_manifest_id"] != visibility_manifest_id
@@ -1220,10 +1224,6 @@ class RunStore:
                         "追问必须沿用父 Run 固定的 Wiki Snapshot 与 Visibility Manifest",
                         "DEEPQUERY_PARENT_VISIBILITY_CHANGED",
                     )
-                self._validate_deepquery_parent(
-                    connection, request.input.parent_run_id,
-                    request.knowledge_base_id, request.input.snapshot_id, owner_id,
-                )
             existing = connection.execute(
                 "SELECT * FROM runs WHERE owner_id=? AND knowledge_base_id=? AND idempotency_key=?",
                 (owner_id, request.knowledge_base_id, request.idempotency_key),
