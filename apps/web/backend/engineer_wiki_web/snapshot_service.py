@@ -698,7 +698,7 @@ class SnapshotService:
                         "release_sequence": result["release_sequence"],
                     },
                 )
-            return {**result, "artifact_paths": relative_paths}
+            return result
         except (SnapshotError, IdempotencyConflict):
             raise
         except (OSError, sqlite3.Error, ValueError) as error:
