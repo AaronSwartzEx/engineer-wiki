@@ -154,7 +154,7 @@ export async function fetchWikiSnapshot(
 ): Promise<WikiSnapshot> {
   const response = await fetch(
     '/api/v1/knowledge-bases/' + encodeURIComponent(knowledgeBaseId) + '/snapshot',
-    { signal },
+    { signal, cache: 'no-store' },
   );
   if (!response.ok) throw await readApiError(response);
   return (await response.json()) as WikiSnapshot;
@@ -204,7 +204,7 @@ export async function fetchWikiSearch(
 
   const response = await fetch(
     '/api/v1/knowledge-bases/' + encodeURIComponent(knowledgeBaseId) + '/search?' + params.toString(),
-    { signal },
+    { signal, cache: 'no-store' },
   );
   if (!response.ok) throw await readApiError(response);
   return (await response.json()) as SearchResponse;
@@ -227,7 +227,7 @@ export async function fetchWikiGraph(
 
   const response = await fetch(
     '/api/v1/knowledge-bases/' + encodeURIComponent(knowledgeBaseId) + '/graph?' + params.toString(),
-    { signal },
+    { signal, cache: 'no-store' },
   );
   if (!response.ok) throw await readApiError(response);
   return (await response.json()) as GraphResponse;
