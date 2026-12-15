@@ -390,3 +390,26 @@ def test_modified_moved_page_inherits_raw_dependencies_from_retained_evidence(tm
     assert dependency["file_lineage"][0]["base_path"] == "old/overview.md"
     assert dependency["file_lineage"][0]["relation"] == "moved"
     assert find_dependency_reductions(base_dependency, dependency) == []
+
+
+def test_every_copy_of_a_raw_derived_page_must_keep_its_dependencies():
+    base = {
+        "raw_source_ids": ["source-a"],
+        "path_dependencies": [{
+            "path": "overview.md",
+            "raw_source_ids": ["source-a"],
+        }],
+    }
+    candidate = {
+        "raw_source_ids": ["source-a"],
+        "path_dependencies": [
+            {"path": "overview.md", "raw_source_ids": ["source-a"]},
+            {"path": "copies/overview.md", "raw_source_ids": []},
+        ],
+        "file_lineage": [
+            {"path": "overview.md", "base_path": "overview.md", "relation": "same_path_unchanged"},
+            {"path": "copies/overview.md", "base_path": "overview.md", "relation": "copied"},
+        ],
+    }
+
+    assert find_dependency_reductions(base, candidate) == ["overview.md"]
