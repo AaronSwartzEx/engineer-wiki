@@ -81,7 +81,7 @@ class ReimportRequest(ProductionJobModel):
             if (
                 not path_value
                 or path_value in {".", ".."}
-                or "\\x00" in path_value
+                or "\x00" in path_value
                 or "\\" in path_value
                 or path.is_absolute()
                 or windows_path.is_absolute()

@@ -6,6 +6,7 @@ import re
 import sqlite3
 import secrets
 import tempfile
+import time
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
@@ -880,6 +881,7 @@ def reimport_knowledge_base(
     _check_auth_csrf(request, csrf_cookie_name)
     settings, knowledge_base = _load_configured_knowledge_base(knowledge_base_id)
     _require_kb_permission(principal, knowledge_base_id, "kb.import")
+    _require_raw_source_grants(principal, knowledge_base)
     run_store = _load_run_store(settings)
     snapshot_service = SnapshotService(run_store, settings.workspace_root)
     jobs = ProductionJobStore(run_store)
@@ -1125,6 +1127,21 @@ def reimport_knowledge_base(
                         "message": "相同 Re-import 已在处理中；不会并发覆盖或重复冻结。",
                     }
 
+                last_heartbeat = 0.0
+
+                def import_checkpoint():
+                    nonlocal last_heartbeat
+                    now = time.monotonic()
+                    if now - last_heartbeat >= 5:
+                        jobs.heartbeat_import_freeze(
+                            intent["intent_id"],
+                            principal,
+                            begun["worker_id"],
+                            raw_source_ids=raw_source_ids,
+                            lease_seconds=3600,
+                        )
+                        last_heartbeat = time.monotonic()
+
                 try:
                     frozen = freeze_candidate_snapshot(
                         snapshot_service,
@@ -1138,6 +1155,7 @@ def reimport_knowledge_base(
                         base_manifest,
                         catalog,
                         file_classifications=payload.file_classifications,
+                        checkpoint=import_checkpoint,
                     )
                     if frozen["snapshot_id"] != source_snapshot_id:
                         raise SnapshotError(
@@ -1160,6 +1178,7 @@ def reimport_knowledge_base(
                         intent["intent_id"],
                         principal,
                         raw_source_ids=raw_source_ids,
+                        worker_id=begun["worker_id"],
                         snapshot_id=frozen["snapshot_id"],
                         candidate_evidence_revision_set_id=frozen["candidate_evidence_revision_set_id"],
                         dependency_manifest_id=frozen["dependency_manifest"]["dependency_manifest_id"],

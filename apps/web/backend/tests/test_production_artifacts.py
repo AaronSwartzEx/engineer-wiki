@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 from engineer_wiki_web.models import KnowledgeBase
 from engineer_wiki_web.production_artifacts import build_candidate_manifests
+from engineer_wiki_web.snapshot_service import SnapshotError
 
 
 class _Service:
@@ -274,3 +275,25 @@ def test_explicit_non_raw_declaration_cannot_clear_an_unknown_base_page(tmp_path
 
     assert dependency["unknown_paths"] == ["unknown.md"]
     assert visibility["visibility_mode"] == "quarantined"
+
+
+def test_explicit_raw_classification_requires_evidence_for_each_declared_source(tmp_path):
+    page = tmp_path / "new.md"
+    page.write_text("# Declared Raw but missing Evidence\n", encoding="utf-8")
+    base_dependency = {
+        "snapshot_id": "sha256:" + "a" * 64,
+        "path_dependencies": [],
+    }
+    base_manifest = {"files": []}
+
+    try:
+        build_candidate_manifests(
+            _Service(), _kb(), base_dependency, base_manifest,
+            {"new.md": (page, "b" * 64)},
+            "sha256:" + "d" * 64, _raw_catalog(),
+            file_classifications={"new.md": ["source-a"]},
+        )
+    except SnapshotError as error:
+        assert error.code == "CANDIDATE_CLASSIFICATION_INVALID"
+    else:
+        raise AssertionError("Raw classification without per-page Evidence must be rejected")

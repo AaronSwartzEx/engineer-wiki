@@ -425,7 +425,10 @@ class ProductionJobStore:
         if not all(isinstance(item, str) and _SOURCE_ID_RE.fullmatch(item) for item in source_ids):
             raise ValueError("raw_source_ids 包含无效 Source ID")
         source_ids.sort()
-        now = _timestamp()
+        now_dt = _now()
+        now = _timestamp(now_dt)
+        lease_expires_at = _timestamp(now_dt + timedelta(seconds=3600))
+        worker_id = f"import-{uuid.uuid4().hex[:16]}"
         intent_id = f"freeze_{uuid.uuid4().hex}"
         with self.run_store._transaction() as connection:
             job = self._get_job_row(connection, job_id)
@@ -453,7 +456,12 @@ class ProductionJobStore:
                     and existing["candidate_id"] == candidate_id
                     and existing["snapshot_id"] == snapshot
                 ):
-                    return {"intent": dict(existing), "created": False}
+                    existing_attempt = self._get_attempt_row(connection, existing["attempt_id"])
+                    return {
+                        "intent": dict(existing),
+                        "worker_id": existing_attempt["worker_id"],
+                        "created": False,
+                    }
                 raise RunStateConflict(
                     "该 Import Job 已有终态或不同绑定的 Freeze Intent；请使用新的幂等键重新导入。",
                     "IMPORT_INTENT_EXISTS",
@@ -481,6 +489,7 @@ class ProductionJobStore:
                 or attempt["lease_generation"] != job["lease_generation"]
             ):
                 raise RunStateConflict("Import Attempt 已失效。", "IMPORT_ATTEMPT_STALE")
+            lease_generation = int(job["lease_generation"]) + 1
             connection.execute(
                 """INSERT INTO freeze_intents (
                     intent_id,job_id,attempt_id,attempt_generation,lease_generation,
@@ -488,17 +497,18 @@ class ProductionJobStore:
                 ) VALUES (?,?,?,?,?,?,?,'PREPARING',?,?)""",
                 (
                     intent_id, job_id, attempt["attempt_id"],
-                    job["attempt_generation"], job["lease_generation"],
+                    job["attempt_generation"], lease_generation,
                     candidate_id, snapshot, now, now,
                 ),
             )
             connection.execute(
-                "UPDATE production_jobs SET status='freezing',updated_at=? WHERE job_id=?",
-                (now, job_id),
+                "UPDATE production_jobs SET status='freezing',lease_generation=?,updated_at=? WHERE job_id=?",
+                (lease_generation, now, job_id),
             )
             connection.execute(
-                "UPDATE job_attempts SET status='freezing',updated_at=? WHERE attempt_id=?",
-                (now, attempt["attempt_id"]),
+                """UPDATE job_attempts SET status='freezing',worker_id=?,
+                   lease_expires_at=?,lease_generation=?,updated_at=? WHERE attempt_id=?""",
+                (worker_id, lease_expires_at, lease_generation, now, attempt["attempt_id"]),
             )
             self._append_event(
                 connection,
@@ -512,7 +522,63 @@ class ProductionJobStore:
                 "SELECT * FROM freeze_intents WHERE intent_id=?",
                 (intent_id,),
             ).fetchone()
-            return {"intent": dict(row), "created": True}
+            return {"intent": dict(row), "worker_id": worker_id, "created": True}
+
+    def heartbeat_import_freeze(
+        self,
+        intent_id: str,
+        actor: Principal,
+        worker_id: str,
+        *,
+        raw_source_ids: Iterable[str],
+        lease_seconds: int = 3600,
+    ) -> bool:
+        if not _WORKER_ID_RE.fullmatch(worker_id):
+            raise ValueError("worker_id 格式无效")
+        if not 5 <= lease_seconds <= 3600:
+            raise ValueError("lease_seconds 必须在 5 到 3600 秒之间")
+        source_ids = list(raw_source_ids)
+        if len(source_ids) != len(set(source_ids)):
+            raise ValueError("raw_source_ids 不能包含重复 ID")
+        source_ids.sort()
+        now_dt = _now()
+        now = _timestamp(now_dt)
+        expires = _timestamp(now_dt + timedelta(seconds=lease_seconds))
+        with self.run_store._transaction() as connection:
+            intent = connection.execute(
+                "SELECT * FROM freeze_intents WHERE intent_id=?",
+                (intent_id,),
+            ).fetchone()
+            if intent is None or intent["state"] != "PREPARING":
+                raise RunStateConflict("Import Freeze Intent 已不处于 PREPARING。", "FREEZE_INTENT_STALE")
+            job = self._get_job_row(connection, intent["job_id"])
+            if job["owner_id"] != actor.principal_id or job["operation"] != "import":
+                raise RunNotFound("Import Job 不存在")
+            self._require_import_access(
+                connection, actor, job["knowledge_base_id"], source_ids,
+            )
+            attempt = self._get_attempt_row(connection, intent["attempt_id"])
+            if (
+                job["status"] != "freezing"
+                or job["active_attempt_id"] != intent["attempt_id"]
+                or job["attempt_generation"] != intent["attempt_generation"]
+                or job["lease_generation"] != intent["lease_generation"]
+                or attempt["status"] != "freezing"
+                or attempt["worker_id"] != worker_id
+                or attempt["lease_generation"] != intent["lease_generation"]
+                or attempt["lease_expires_at"] is None
+                or attempt["lease_expires_at"] <= now
+            ):
+                raise RunStateConflict("Import Freeze Lease 已过期或失效。", "IMPORT_LEASE_EXPIRED")
+            connection.execute(
+                "UPDATE job_attempts SET lease_expires_at=?,updated_at=? WHERE attempt_id=?",
+                (expires, now, attempt["attempt_id"]),
+            )
+            connection.execute(
+                "UPDATE production_jobs SET updated_at=? WHERE job_id=?",
+                (now, job["job_id"]),
+            )
+            return True
 
     def mark_import_frozen(
         self,
@@ -520,6 +586,7 @@ class ProductionJobStore:
         actor: Principal,
         *,
         raw_source_ids: Iterable[str],
+        worker_id: str,
         snapshot_id: str,
         candidate_evidence_revision_set_id: str,
         dependency_manifest_id: str,
@@ -571,6 +638,9 @@ class ProductionJobStore:
                 or job["attempt_generation"] != intent["attempt_generation"]
                 or job["lease_generation"] != intent["lease_generation"]
                 or attempt["status"] != "freezing"
+                or attempt["worker_id"] != worker_id
+                or attempt["lease_expires_at"] is None
+                or attempt["lease_expires_at"] <= now
                 or attempt["attempt_generation"] != intent["attempt_generation"]
                 or attempt["lease_generation"] != intent["lease_generation"]
                 or intent["snapshot_id"] != snapshot
@@ -607,6 +677,45 @@ class ProductionJobStore:
             ).fetchone()
             return dict(row)
 
+
+    def abort_interrupted_import_preparing(self) -> int:
+        """Fence and abort Import snapshots whose API-side freeze lease expired."""
+        now = _timestamp()
+        with self.run_store._transaction() as connection:
+            rows = connection.execute(
+                """SELECT i.intent_id,i.job_id,i.attempt_id
+                   FROM freeze_intents i
+                   JOIN production_jobs j ON j.job_id=i.job_id
+                   JOIN job_attempts a ON a.attempt_id=i.attempt_id
+                   WHERE i.state='PREPARING' AND j.operation='import'
+                     AND j.status='interrupted' AND a.status='interrupted'"""
+            ).fetchall()
+            for row in rows:
+                connection.execute(
+                    "UPDATE freeze_intents SET state='ABORTED',updated_at=? WHERE intent_id=?",
+                    (now, row["intent_id"]),
+                )
+                connection.execute(
+                    "UPDATE production_jobs SET status='failed',updated_at=? WHERE job_id=?",
+                    (now, row["job_id"]),
+                )
+                connection.execute(
+                    """UPDATE job_attempts SET status='failed',completed_at=?,updated_at=?,
+                       lease_expires_at=NULL,error_message=? WHERE attempt_id=?""",
+                    (now, now, "Re-import API Freeze Lease expired before Snapshot became FROZEN.",
+                     row["attempt_id"]),
+                )
+                self._append_event(
+                    connection,
+                    job_id=row["job_id"],
+                    event_type="import.freeze_aborted",
+                    status="failed",
+                    level="error",
+                    message="Re-import Freeze Lease 已过期；PREPARING Intent 已安全终止，原 Published Head 未改变。",
+                    created_at=now,
+                )
+            return len(rows)
+
     def abort_import_freeze(self, intent_id: str, reason: str) -> bool:
         now = _timestamp()
         with self.run_store._transaction() as connection:
@@ -622,15 +731,15 @@ class ProductionJobStore:
                 "UPDATE freeze_intents SET state='ABORTED',updated_at=? WHERE intent_id=?",
                 (now, intent_id),
             )
-            if job["status"] == "freezing" and job["active_attempt_id"] == intent["attempt_id"]:
+            if job["status"] in {"freezing", "interrupted"} and job["active_attempt_id"] == intent["attempt_id"]:
                 connection.execute(
                     "UPDATE production_jobs SET status='failed',updated_at=? WHERE job_id=?",
                     (now, job["job_id"]),
                 )
-            if attempt["status"] == "freezing":
+            if attempt["status"] in {"freezing", "interrupted"}:
                 connection.execute(
                     """UPDATE job_attempts SET status='failed',completed_at=?,updated_at=?,
-                       error_message=? WHERE attempt_id=?""",
+                       lease_expires_at=NULL,error_message=? WHERE attempt_id=?""",
                     (now, now, reason[:500], attempt["attempt_id"]),
                 )
             self._append_event(

@@ -879,6 +879,7 @@ class ProductionWorker:
     def run_once(self) -> dict | None:
         self.jobs.announce_worker(self.worker_id)
         self.jobs.interrupt_expired_leases()
+        self.jobs.abort_interrupted_import_preparing()
         self.reconcile_frozen_intents()
         job = self.jobs.claim_next_job(self.worker_id, lease_seconds=300)
         if job is None:

@@ -395,6 +395,14 @@ def build_candidate_manifests(
                 elif not old_value and new_value:
                     previous[field] = new_value
         evidence_list = [merged_evidence[key] for key in sorted(merged_evidence)]
+        if declared_sources is not None:
+            evidence_sources = {item["source_id"] for item in evidence_list}
+            if set(declared_sources) - evidence_sources:
+                raise SnapshotError(
+                    f"Raw Source 声明必须由该页面的 Evidence 支持：{relative}",
+                    "CANDIDATE_CLASSIFICATION_INVALID",
+                    422,
+                )
         dependencies = set((inherited or {}).get("raw_source_ids", []))
         dependencies.update(item["source_id"] for item in evidence_list)
         if declared_sources is not None:

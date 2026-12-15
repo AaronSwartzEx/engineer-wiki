@@ -307,7 +307,7 @@ Re-import 要求 \`kb.import\`，并要求调用者对所有配置的 Raw Source
 
 Re-import 创建 \`operation=import\` Job 和 FROZEN Freeze Intent，不进入 Ingest / Update Production Worker 的 Job Claim 队列，也不启动用于改写 Wiki 的 ACP Agent。Worker Reconciler 对冻结快照生成 Lint、Source Verification、AI Review 和 Agent Runtime 报告，再交付为 \`pending_review\` Candidate。只有现有 Review / Approval / Publish 流程可以改变读者可见的 Published Head。相同幂等请求返回原 Job / Candidate；内容相同的 Snapshot 由 Artifact Store 复用；内容与 Published Head 相同则返回 no-op。
 
-若进程在 Candidate Freeze 前失败，PREPARING Intent 会被标记 ABORTED，原 Head 和原始 Wiki 文件保持不变。FROZEN 之后由 Reconciler 完成同一交付事务，不能重新生成或覆盖 Candidate。
+若 Re-import API 在 Candidate Freeze 前异常退出，Worker 会在 Import Freeze Lease 过期后将 Job / Attempt 标记为 interrupted，再把 PREPARING Intent 标记 ABORTED；仍在运行的旧 API 请求因 fencing 校验失败，不能继续交付。原 Head 和原始 Wiki 文件保持不变。FROZEN 之后由 Reconciler 完成同一交付事务，不能重新生成或覆盖 Candidate。
 
 
 ### 5.2 Job 与 Attempt 分离
