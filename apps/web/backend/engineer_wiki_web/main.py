@@ -909,6 +909,7 @@ def create_production_job(
                 revision_set_id = job_input_revision_set_id(
                     knowledge_base,
                     catalog.manifest,
+                    settings.workspace_root,
                 )
             finally:
                 if catalog is not None:
