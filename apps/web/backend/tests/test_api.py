@@ -576,6 +576,65 @@ def test_create_deepquery_run_requires_explicit_authorization_and_worker_isolati
     assert store.claim_next_run("deepquery-worker", operation="deepquery")["run_id"] == body["run_id"]
 
 
+
+
+
+def test_deepquery_run_rejects_result_references_outside_pinned_raw_sources(tmp_path, monkeypatch):
+    import yaml
+    import engineer_wiki_web.deepquery as deepquery_module
+    from engineer_wiki_web.run_store import RunStore
+
+    _use_test_workspace(tmp_path, monkeypatch)
+    (tmp_path / "knowledge/wiki").mkdir(parents=True)
+    (tmp_path / "source-code").mkdir()
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump({
+        "schema_version": 1,
+        "workspace_root": ".",
+        "knowledge_bases": [{
+            "knowledge_base_id": "demo",
+            "display_name": "Demo",
+            "path": "knowledge/wiki",
+            "raw_sources": [{
+                "id": "source-code",
+                "adapter": "filesystem",
+                "location": "source-code",
+            }],
+        }],
+    }), encoding="utf-8")
+    monkeypatch.setattr(
+        deepquery_module,
+        "discover_skills",
+        lambda: {"skills": [{"name": "wiki-deepquery", "status": "available"}]},
+    )
+    from test_auth_helpers import authenticated_client
+    client = authenticated_client(tmp_path)
+    snapshot_id = client.get("/api/v1/knowledge-bases/demo/snapshot").json()["snapshot_id"]
+    created = client.post("/api/v1/runs", json={
+        "contract_version": "1",
+        "idempotency_key": "deepquery-unpinned-result-001",
+        "knowledge_base_id": "demo",
+        "operation": "deepquery",
+        "input": {"question": "check pinned source", "snapshot_id": snapshot_id},
+    })
+    assert created.status_code == 202
+
+    store = RunStore.for_workspace(tmp_path)
+    with store._connection() as connection:
+        connection.execute(
+            "UPDATE runs SET execution_status='completed', outcome='PASS', query_result_json=? WHERE run_id=?",
+            (json.dumps({
+                "wiki_snapshot_id": snapshot_id,
+                "raw_sources": [{"source_id": "source-code"}],
+                "citations": [{"source_id": "ungranted-source", "evidence_id": "e" * 64}],
+                "answer": "untrusted stored result",
+            }), created.json()["run_id"]),
+        )
+
+    response = client.get("/api/v1/runs/" + created.json()["run_id"])
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "RAW_ACCESS_DENIED"
+
+
 def test_create_deepquery_run_fails_closed_without_raw_source_authorization(tmp_path, monkeypatch):
     import yaml
     import engineer_wiki_web.deepquery as deepquery_module
