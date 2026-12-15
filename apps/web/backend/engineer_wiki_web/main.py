@@ -2295,11 +2295,12 @@ def get_deepquery_evidence_preview(
         run = store.get_run(run_id, owner_id=principal.principal_id)
     except (RunStoreError, OSError, sqlite3.Error) as error:
         raise _run_store_http_error(error) from error
-    _require_run_access(principal, store, run)
+    _require_kb_permission(principal, run["knowledge_base_id"])
     if run["operation"] != "deepquery":
         raise HTTPException(status_code=404, detail={"code": "EVIDENCE_NOT_FOUND"})
     if run["execution_status"] != "completed" or not isinstance(run.get("query_result"), dict):
         raise HTTPException(status_code=409, detail={"code": "EVIDENCE_NOT_READY"})
+    _require_run_access(principal, store, run)
     citations = run["query_result"].get("citations", [])
     citation = next(
         (item for item in citations
