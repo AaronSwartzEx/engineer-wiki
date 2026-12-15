@@ -196,6 +196,7 @@ export async function fetchWikiSearch(
   const params = new URLSearchParams({
     q: request.query,
     snapshot_id: request.snapshotId,
+    ...(request.visibilityManifestId ? { visibility_manifest_id: request.visibilityManifestId } : {}),
     limit: String(request.limit ?? 20),
     offset: String(request.offset ?? 0),
   });
@@ -220,6 +221,7 @@ export async function fetchWikiGraph(
     limit: String(request.limit ?? 100),
     snapshot_id: request.snapshotId,
   });
+  if (request.visibilityManifestId) params.set('visibility_manifest_id', request.visibilityManifestId);
   if (request.pageId) params.set('page_id', request.pageId);
 
   const response = await fetch(
