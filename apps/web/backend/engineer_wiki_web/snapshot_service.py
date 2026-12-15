@@ -10,7 +10,7 @@ import sqlite3
 import stat
 import uuid
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Callable
 
 from pydantic import BaseModel, ConfigDict, Field
 from .authorization import AuthorizationStore, Principal
@@ -214,7 +214,7 @@ class SnapshotService:
         return validator, inventory, snapshot_id, directories, total_bytes
 
     @staticmethod
-    def _copy_verified(source: Path, destination: Path, expected_digest: str) -> tuple[str, int]:
+    def _copy_verified(source: Path, destination: Path, expected_digest: str, checkpoint: Callable[[], None] | None = None) -> tuple[str, int]:
         try:
             if source.resolve(strict=True) != source.absolute():
                 raise SnapshotError("Wiki 文件路径包含链接目录。", "IMPORT_PATH_UNSAFE", 422)
@@ -237,6 +237,8 @@ class SnapshotService:
             destination.parent.mkdir(parents=True, exist_ok=True)
             with os.fdopen(fd, "rb", closefd=False) as reader, destination.open("xb") as writer:
                 while True:
+                    if checkpoint is not None:
+                        checkpoint()
                     chunk = reader.read(1024 * 1024)
                     if not chunk:
                         break

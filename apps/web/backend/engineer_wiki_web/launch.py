@@ -22,6 +22,7 @@ from .acp_probe import probe
 from .acp_process import SessionPersistenceError
 from .config import load_config
 from .query_worker import QueryFailure, TraeAcpHost
+from .production_store import ProductionJobStore
 from .run_store import RunStoreError, web_run_store
 from .settings import Settings
 
@@ -135,7 +136,9 @@ def run(args: argparse.Namespace) -> None:
     store = None
     worker_id = None
     deepquery_worker_id = None
+    production_worker_id = None
     deepquery_enabled = False
+    production_enabled = False
     if not args.web_only:
         _find_trae()
         print("正在验证 TRAE ACP。诊断使用合成 Wiki，包含两轮问答。", flush=True)
@@ -146,8 +149,11 @@ def run(args: argparse.Namespace) -> None:
         store = web_run_store(settings.workspace_root)
         worker_id = "acp-" + uuid.uuid4().hex
         deepquery_enabled = any(item.raw_sources for item in config.config.knowledge_bases)
+        production_enabled = deepquery_enabled
         if deepquery_enabled:
             deepquery_worker_id = "deepquery-" + uuid.uuid4().hex
+        if production_enabled:
+            production_worker_id = "production-" + uuid.uuid4().hex
 
     url = f"http://{HOST}:{args.frontend_port}"
     processes: dict[str, subprocess.Popen] = {}
@@ -175,8 +181,20 @@ def run(args: argparse.Namespace) -> None:
                     lambda: store.deepquery_worker_available(deepquery_worker_id),
                     "DeepQuery Worker 心跳", processes,
                 )
-        mode = "普通与深度对话" if deepquery_enabled else (
-            "普通对话" if store is not None else "仅 Web"
+            if production_enabled and production_worker_id is not None:
+                processes["TRAE Production Worker"] = _start([
+                    sys.executable, "-m", "engineer_wiki_web.production_worker",
+                    "--worker-id", production_worker_id,
+                ], project, cleanup)
+                production_jobs = ProductionJobStore(store)
+                _wait_for(
+                    lambda: production_jobs.worker_available(production_worker_id),
+                    "Production Worker 心跳", processes,
+                )
+        mode = "普通与深度对话及生产任务" if production_enabled else (
+            "普通与深度对话" if deepquery_enabled else (
+                "普通对话" if store is not None else "仅 Web"
+            )
         )
         print(f"工作台已就绪（{mode}） {url}。按 Ctrl+C 停止。", flush=True)
         while True:

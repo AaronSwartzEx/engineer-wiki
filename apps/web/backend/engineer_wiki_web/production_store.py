@@ -400,6 +400,42 @@ class ProductionJobStore:
                 "has_more": has_more,
             }
 
+    def announce_worker(self, worker_id: str, *, ttl_seconds: int = 20) -> None:
+        if not _WORKER_ID_RE.fullmatch(worker_id):
+            raise ValueError("worker_id 格式无效")
+        if not 5 <= ttl_seconds <= 300:
+            raise ValueError("ttl_seconds 必须在 5 到 300 秒之间")
+        expires = _timestamp(_now() + timedelta(seconds=ttl_seconds))
+        with self.run_store._connection() as connection:
+            connection.execute(
+                """INSERT INTO production_workers (worker_id,expires_at)
+                   VALUES (?,?)
+                   ON CONFLICT(worker_id) DO UPDATE SET expires_at=excluded.expires_at""",
+                (worker_id, expires),
+            )
+
+    def withdraw_worker(self, worker_id: str) -> None:
+        with self.run_store._connection() as connection:
+            connection.execute(
+                "DELETE FROM production_workers WHERE worker_id=?",
+                (worker_id,),
+            )
+
+    def worker_available(self, worker_id: str | None = None) -> bool:
+        now = _timestamp()
+        with self.run_store._connection() as connection:
+            if worker_id is None:
+                row = connection.execute(
+                    "SELECT 1 FROM production_workers WHERE expires_at>? LIMIT 1",
+                    (now,),
+                ).fetchone()
+            else:
+                row = connection.execute(
+                    "SELECT 1 FROM production_workers WHERE worker_id=? AND expires_at>?",
+                    (worker_id, now),
+                ).fetchone()
+        return row is not None
+
     def claim_next_job(self, worker_id: str, *, lease_seconds: int = 120) -> dict | None:
         if not _WORKER_ID_RE.fullmatch(worker_id):
             raise ValueError("worker_id 格式无效")
@@ -439,9 +475,11 @@ class ProductionJobStore:
                 message=f"Production Worker {worker_id} 已领取 Attempt。",
                 created_at=now,
             )
-            return self._job_with_attempt(
+            claimed = self._job_with_attempt(
                 connection, self._get_job_row(connection, row["job_id"])
             )
+            claimed["owner_id"] = row["owner_id"]
+            return claimed
 
     def _require_lease(
         self,
@@ -674,7 +712,7 @@ class ProductionJobStore:
                 worker_id=worker_id,
                 attempt_generation=attempt_generation,
                 lease_generation=lease_generation,
-                allowed_statuses={"claimed", "running", "validating"},
+                allowed_statuses={"claimed", "running", "validating", "freezing"},
             )
             active_intent = connection.execute(
                 """SELECT 1 FROM freeze_intents
@@ -1306,6 +1344,24 @@ class ProductionJobStore:
                 (candidate_id,),
             ).fetchone()
             return dict(candidate)
+
+    def list_frozen_intents(self, *, limit: int = 100) -> list[dict]:
+        if not 1 <= limit <= 500:
+            raise ValueError("limit 必须在 1 到 500 之间")
+        with self.run_store._connection() as connection:
+            rows = connection.execute(
+                """SELECT i.*,j.owner_id,j.knowledge_base_id,j.operation,j.request_json,
+                          j.base_snapshot_id,j.base_release_sequence,
+                          j.raw_source_ids_json,j.job_input_revision_set_id,
+                          j.skill_fingerprint,j.status AS job_status,
+                          j.cancel_requested_at
+                   FROM freeze_intents i
+                   JOIN production_jobs j ON j.job_id=i.job_id
+                   WHERE i.state='FROZEN'
+                   ORDER BY i.created_at,i.intent_id LIMIT ?""",
+                (limit,),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def get_candidate(self, candidate_id: str, *, owner_id: str) -> dict:
         with self.run_store._connection() as connection:

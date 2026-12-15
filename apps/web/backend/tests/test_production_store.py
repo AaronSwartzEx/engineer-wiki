@@ -3,6 +3,7 @@ import sqlite3
 
 import pytest
 
+from engineer_wiki_web.local_auth import LocalAuthStore
 from engineer_wiki_web.production_models import ProductionJobCreateRequest
 from engineer_wiki_web.production_store import ProductionJobStore
 from engineer_wiki_web.run_store import (
@@ -164,7 +165,7 @@ def test_schema_v6_upgrade_adds_job_tables_without_rewriting_chat_data(tmp_path)
 
     assert upgraded.get_chat(chat["chat_id"])["snapshot_id"] == "a" * 64
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 11
         tables = {
             row[0] for row in connection.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'"
@@ -499,3 +500,49 @@ def test_job_creation_requires_expected_head_fields_as_a_pair(tmp_path):
             skill_fingerprint="d" * 64,
             expected_base_snapshot_id="a" * 64,
         )
+
+
+def test_production_worker_heartbeat_registration_and_withdrawal(tmp_path):
+    _, jobs = _store(tmp_path)
+
+    assert jobs.worker_available() is False
+    jobs.announce_worker("production-test", ttl_seconds=5)
+    assert jobs.worker_available() is True
+    assert jobs.worker_available("production-test") is True
+
+    jobs.withdraw_worker("production-test")
+    assert jobs.worker_available("production-test") is False
+
+
+def test_claimed_job_includes_trusted_owner_context_for_worker(tmp_path):
+    run_store, jobs = _store(tmp_path)
+    user = LocalAuthStore(run_store).create_initial_admin(
+        "wiki.worker", "correct horse battery staple"
+    )
+    owner_id = "principal_" + user["user_id"].removeprefix("user_")
+    _create(jobs, owner=owner_id)
+    claimed = jobs.claim_next_job("production-test")
+
+    assert claimed is not None
+    assert claimed["owner_id"] == owner_id
+    assert claimed["active_attempt"]["worker_id"] == "production-test"
+
+
+def test_worker_can_fail_job_before_a_frozen_intent_is_committed(tmp_path):
+    _, jobs = _store(tmp_path)
+    _create(jobs)
+    claimed = jobs.claim_next_job("worker-1")
+    lease = _lease(claimed)
+    jobs.mark_running(**lease)
+    jobs.set_phase(**lease, phase="validating", message="准备冻结")
+    jobs.begin_freeze(**lease)
+
+    failed = jobs.fail_job(**lease, message="候选冻结失败")
+
+    assert failed["status"] == "failed"
+    with jobs.run_store._connection() as connection:
+        state = connection.execute(
+            "SELECT state FROM freeze_intents WHERE job_id=?",
+            (claimed["job_id"],),
+        ).fetchone()["state"]
+    assert state == "ABORTED"

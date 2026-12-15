@@ -1,0 +1,509 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+import stat
+import uuid
+from pathlib import Path, PurePosixPath
+from typing import Any, Callable
+
+from .models import KnowledgeBase
+from .snapshot_service import SnapshotError, SnapshotService, _json_digest
+from .run_store import RunStore, _timestamp
+
+
+def _canonical(value: Any) -> bytes:
+    return json.dumps(
+        value, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+
+
+def _sha256(value: bytes) -> str:
+    return "sha256:" + hashlib.sha256(value).hexdigest()
+
+
+def _source_catalog_digest(source_catalog) -> str:
+    files = [
+        {
+            "path": item.path,
+            "size": item.size,
+            "blob_sha": item.blob_sha,
+            "sha256": item.sha256,
+            "repository_prefix": item.repository_prefix,
+        }
+        for _, item in sorted(source_catalog.files.items())
+    ]
+    payload = {
+        "source_id": source_catalog.source_id,
+        "adapter": source_catalog.adapter,
+        "revision": source_catalog.revision,
+        "files": files,
+        "repositories": [
+            {
+                "path": item.prefix,
+                "revision": item.revision,
+                "object_format": item.object_format,
+            }
+            for item in sorted(
+                source_catalog.git_repositories.values(),
+                key=lambda item: (item.prefix.count("/"), item.prefix),
+            )
+        ],
+    }
+    return _sha256(_canonical(payload))
+
+
+def _read_snapshot_manifest(service: SnapshotService, knowledge_base_id: str, snapshot_id: str) -> dict:
+    paths = service._artifact_paths(knowledge_base_id, snapshot_id)
+    service._assert_safe_artifact_path(paths["snapshot"], expect_directory=True)
+    manifest_path = paths["snapshot"] / "manifest.json"
+    relative = manifest_path.relative_to(service.workspace_root).as_posix()
+    manifest = service._read_artifact_json(relative)
+    if manifest.get("snapshot_id") != snapshot_id or manifest.get("snapshot_scheme") != "wiki-inventory-v1":
+        raise SnapshotError("Snapshot Manifest 与请求的内容版本不匹配。", "ARTIFACT_CORRUPT", 503)
+    _, actual_inventory, actual_snapshot, _, actual_bytes = service._inventory(paths["snapshot"] / "wiki")
+    actual_files = [
+        {
+            "path": relative,
+            "size": source.stat().st_size,
+            "sha256": digest,
+        }
+        for relative, (source, digest) in sorted(actual_inventory.items())
+    ]
+    if (
+        actual_snapshot != snapshot_id
+        or manifest.get("files") != actual_files
+        or manifest.get("file_count") != len(actual_files)
+        or manifest.get("total_bytes") != actual_bytes
+    ):
+        raise SnapshotError("Artifact Store Snapshot 内容摘要或文件清单不匹配。", "ARTIFACT_CORRUPT", 503)
+    return manifest
+
+
+def _evidence_for_file(path: Path) -> list[dict]:
+    evidence = SnapshotService._evidence_sources(path)
+    result = []
+    for source_id, revisions in evidence.items():
+        for revision_id, locators in revisions.items():
+            for locator in locators:
+                result.append({
+                    "source_id": source_id,
+                    "revision_id": revision_id,
+                    "locator": locator,
+                })
+    return sorted(
+        result,
+        key=lambda item: (
+            item["source_id"], item["revision_id"], item["locator"]
+        ),
+    )
+
+
+def build_candidate_manifests(
+    service: SnapshotService,
+    knowledge_base: KnowledgeBase,
+    base_dependency: dict,
+    base_snapshot_manifest: dict,
+    candidate_inventory: dict,
+    candidate_snapshot_id: str,
+    raw_catalog,
+) -> tuple[dict, dict, str]:
+    """Build conservative dependency / visibility manifests.
+
+    Existing same-path content keeps its full Raw dependency. Unique byte-identical
+    moves inherit the original dependency. Ambiguous, modified non-Raw, and new
+    unreferenced files are quarantined rather than implicitly declassified.
+    """
+    configured = {item.id: item for item in knowledge_base.raw_sources}
+    base_dependencies = {
+        item["path"]: item for item in base_dependency.get("path_dependencies", [])
+        if isinstance(item, dict) and isinstance(item.get("path"), str)
+    }
+    base_files = {
+        item["path"]: item for item in base_snapshot_manifest.get("files", [])
+        if isinstance(item, dict) and isinstance(item.get("path"), str)
+    }
+    base_by_digest: dict[str, list[str]] = {}
+    for path, item in base_files.items():
+        digest = item.get("sha256")
+        if isinstance(digest, str):
+            base_by_digest.setdefault(digest, []).append(path)
+
+    path_dependencies = []
+    file_lineage = []
+    all_dependencies: set[str] = set()
+    all_evidence: dict[tuple[str, str, str], dict] = {}
+    counts = {"raw_derived": 0, "declared_non_raw": 0, "unknown": 0}
+
+    for relative, (_, digest) in sorted(candidate_inventory.items()):
+        same_path = base_dependencies.get(relative)
+        base_file = base_files.get(relative)
+        lineage_path = relative if same_path is not None else None
+        relation = None
+        inherited = same_path
+        if same_path is not None:
+            relation = (
+                "same_path_unchanged"
+                if base_file and base_file.get("sha256") == digest
+                else "same_path_modified"
+            )
+        else:
+            matches = base_by_digest.get(digest, [])
+            if len(matches) == 1:
+                lineage_path = matches[0]
+                inherited = base_dependencies.get(lineage_path)
+                relation = "copied" if lineage_path in candidate_inventory else "moved"
+            elif len(matches) > 1:
+                inherited_items = [base_dependencies.get(item) for item in matches]
+                inherited_items = [item for item in inherited_items if item]
+                relation = "copied"
+                if inherited_items:
+                    inherited = {
+                        "classification": "unknown",
+                        "raw_source_ids": sorted({
+                            source_id for item in inherited_items
+                            for source_id in item.get("raw_source_ids", [])
+                        }),
+                        "evidence_refs": [
+                            ref for item in inherited_items
+                            for ref in item.get("evidence_refs", [])
+                        ],
+                        "revision_refs": [
+                            ref for item in inherited_items
+                            for ref in item.get("revision_refs", [])
+                        ],
+                    }
+
+        evidence_refs = _evidence_for_file(candidate_inventory[relative][0]) if relative.lower().endswith(".md") else []
+        inherited_evidence = list((inherited or {}).get("evidence_refs", []))
+        merged_evidence = {
+            (item.get("source_id"), item.get("revision_id"), item.get("locator")): item
+            for item in inherited_evidence + evidence_refs
+            if isinstance(item, dict)
+        }
+        evidence_list = [
+            {"source_id": key[0], "revision_id": key[1], "locator": key[2]}
+            for key in sorted(merged_evidence)
+            if all(isinstance(value, str) and value for value in key)
+        ]
+        dependencies = set((inherited or {}).get("raw_source_ids", []))
+        dependencies.update(item["source_id"] for item in evidence_list)
+        invalid_sources = dependencies - set(configured)
+
+        previous_classification = (inherited or {}).get("classification")
+        if invalid_sources:
+            classification = "unknown"
+        elif previous_classification == "unknown":
+            classification = "unknown"
+        elif previous_classification == "raw_derived":
+            classification = "raw_derived"
+        elif evidence_list:
+            classification = "raw_derived"
+        elif previous_classification == "declared_non_raw" and relation == "same_path_unchanged":
+            classification = "declared_non_raw"
+        else:
+            classification = "unknown"
+
+        all_dependencies.update(dependencies)
+        counts[classification] += 1
+        revision_refs = sorted({
+            (item["source_id"], item["revision_id"])
+            for item in evidence_list
+        })
+        for source_id, revision_id in revision_refs:
+            catalog_source = raw_catalog.sources.get(source_id)
+            source_config = configured.get(source_id)
+            catalog_digest = (
+                _source_catalog_digest(catalog_source)
+                if catalog_source is not None and catalog_source.revision == revision_id
+                else None
+            )
+            key = (source_id, source_config.adapter if source_config else "unknown", revision_id)
+            record = {
+                "source_id": source_id,
+                "adapter": source_config.adapter if source_config else "unknown",
+                "revision": revision_id,
+                "catalog_manifest_sha256": catalog_digest,
+            }
+            previous = all_evidence.get(key)
+            if previous is not None and previous["catalog_manifest_sha256"] != catalog_digest:
+                record["catalog_manifest_sha256"] = None
+            all_evidence[key] = record
+
+        path_dependencies.append({
+            "path": relative,
+            "classification": classification,
+            "raw_source_ids": sorted(dependencies),
+            "evidence_source_ids": sorted({item["source_id"] for item in evidence_list}),
+            "evidence_refs": evidence_list,
+            "revision_refs": [
+                {"source_id": source_id, "revision_id": revision_id}
+                for source_id, revision_id in revision_refs
+            ],
+        })
+        if relation and lineage_path:
+            file_lineage.append({
+                "path": relative,
+                "base_snapshot_id": base_dependency.get("snapshot_id"),
+                "base_path": lineage_path,
+                "relation": relation,
+            })
+
+    evidence_payload = [
+        all_evidence[key]
+        for key in sorted(all_evidence)
+    ]
+    evidence_set_id = _sha256(_canonical(evidence_payload))
+    classification_status = "unclassified" if counts["unknown"] else "complete"
+    visibility_mode = (
+        "quarantined" if classification_status == "unclassified"
+        else "source_intersection" if all_dependencies
+        else "kb_readers"
+    )
+    dependency_payload = {
+        "manifest_version": 1,
+        "snapshot_id": candidate_snapshot_id,
+        "path_dependencies": path_dependencies,
+        "unknown_paths": [
+            item["path"] for item in path_dependencies
+            if item["classification"] == "unknown"
+        ],
+        "revision_set": [
+            {"source_id": source_id, "revision_id": revision_id}
+            for source_id, revision_id in sorted({
+                (item["source_id"], item["revision"])
+                for item in evidence_payload
+            })
+        ],
+        "source_config_digests": {
+            source_id: service._raw_source_config_digest(configured[source_id])
+            for source_id in sorted(all_dependencies)
+            if source_id in configured
+        },
+        "file_lineage": file_lineage,
+        "dependency_reduction_approval_ids": [],
+        "candidate_evidence_revision_set_id": evidence_set_id,
+        "raw_source_ids": sorted(all_dependencies),
+        "classification_status": classification_status,
+        "counts": counts,
+    }
+    dependency_id = _json_digest(dependency_payload)
+    dependency_manifest = {
+        **dependency_payload,
+        "dependency_manifest_id": dependency_id,
+    }
+    visibility_payload = {
+        "manifest_version": 1,
+        "visibility_mode": visibility_mode,
+        "classification_status": classification_status,
+        "target_scope": (
+            "quarantined" if visibility_mode == "quarantined"
+            else "kb_readers_with_all_raw_grants" if visibility_mode == "source_intersection"
+            else "all_kb_readers"
+        ),
+        "policy_version": service.POLICY_VERSION,
+        "dependency_manifest_id": dependency_id,
+        "snapshot_id": candidate_snapshot_id,
+    }
+    visibility_id = _json_digest(visibility_payload)
+    visibility_manifest = {
+        **visibility_payload,
+        "visibility_manifest_id": visibility_id,
+    }
+    return dependency_manifest, visibility_manifest, evidence_set_id
+
+
+def freeze_candidate_snapshot(
+    service: SnapshotService,
+    run_store: RunStore,
+    knowledge_base: KnowledgeBase,
+    actor_id: str,
+    base_release_sequence: int,
+    candidate_wiki: Path,
+    candidate_id: str,
+    base_dependency: dict,
+    base_snapshot_manifest: dict,
+    raw_catalog,
+    *,
+    checkpoint: Callable[[], None] | None = None,
+) -> dict:
+    if checkpoint is not None:
+        checkpoint()
+    _, inventory, snapshot_id, _, total_bytes = service._inventory(candidate_wiki)
+    if not any(path.lower().endswith(".md") for path in inventory):
+        raise SnapshotError("候选 Wiki 至少需要一个 Markdown 页面。", "CANDIDATE_EMPTY_WIKI", 422)
+    if snapshot_id == base_dependency.get("snapshot_id"):
+        raise SnapshotError("Candidate 与固定 Published 基线完全相同，无需交付。", "CANDIDATE_NO_CHANGES", 422)
+
+    dependency_manifest, visibility_manifest, evidence_set_id = build_candidate_manifests(
+        service, knowledge_base, base_dependency, base_snapshot_manifest,
+        inventory, snapshot_id, raw_catalog,
+    )
+    dependency_id = dependency_manifest["dependency_manifest_id"]
+    visibility_id = visibility_manifest["visibility_manifest_id"]
+    paths = service._artifact_paths(knowledge_base.knowledge_base_id, snapshot_id)
+    for directory in (
+        paths["snapshot"].parent,
+        paths["dependency_dir"],
+        paths["visibility_dir"],
+        paths["kb_root"] / "candidates" / candidate_id / "reports",
+    ):
+        service._ensure_directory(directory)
+
+    staging_parent = service._ensure_directory(service.artifact_root / ".staging")
+    staging_root = staging_parent / ("candidate-" + uuid.uuid4().hex)
+    staging_root.mkdir()
+    try:
+        staged_snapshot = staging_root / "snapshot"
+        staged_wiki = staged_snapshot / "wiki"
+        staged_wiki.mkdir(parents=True)
+        files = []
+        for relative, (source, expected_digest) in sorted(inventory.items()):
+            if checkpoint is not None:
+                checkpoint()
+            digest, size = service._copy_verified(
+                source,
+                staged_wiki.joinpath(*PurePosixPath(relative).parts),
+                expected_digest,
+                checkpoint=checkpoint,
+            )
+            files.append({"path": relative, "size": size, "sha256": digest})
+
+        if checkpoint is not None:
+            checkpoint()
+        _, _, source_after, _, _ = service._inventory(candidate_wiki)
+        _, _, copied_snapshot, _, copied_bytes = service._inventory(staged_wiki)
+        if source_after != snapshot_id or copied_snapshot != snapshot_id or copied_bytes != total_bytes:
+            raise SnapshotError(
+                "候选 Wiki 在冻结期间发生变化，拒绝创建 Candidate。",
+                "CANDIDATE_SOURCE_CHANGED",
+                409,
+            )
+        snapshot_manifest = {
+            "manifest_version": 1,
+            "snapshot_scheme": "wiki-inventory-v1",
+            "snapshot_id": snapshot_id,
+            "file_count": len(files),
+            "total_bytes": total_bytes,
+            "files": files,
+        }
+        service._write_json(staged_snapshot / "manifest.json", snapshot_manifest)
+
+        if paths["snapshot"].exists() or paths["snapshot"].is_symlink():
+            existing = _read_snapshot_manifest(service, knowledge_base.knowledge_base_id, snapshot_id)
+            if (
+                existing.get("files") != files
+                or existing.get("file_count") != len(files)
+                or existing.get("total_bytes") != total_bytes
+            ):
+                raise SnapshotError("Artifact Store 中存在冲突的 Candidate Snapshot。", "ARTIFACT_CORRUPT", 503)
+        else:
+            os.replace(staged_snapshot, paths["snapshot"])
+            service._make_read_only(paths["snapshot"])
+
+        dependency_path = paths["dependency_dir"] / f"{dependency_id.removeprefix('sha256:')}.json"
+        visibility_path = paths["visibility_dir"] / f"{visibility_id.removeprefix('sha256:')}.json"
+        for target, manifest, expected_id, id_field in (
+            (dependency_path, dependency_manifest, dependency_id, "dependency_manifest_id"),
+            (visibility_path, visibility_manifest, visibility_id, "visibility_manifest_id"),
+        ):
+            if target.exists():
+                relative = target.relative_to(service.workspace_root).as_posix()
+                existing = service._read_artifact_json(relative)
+                if existing != manifest or existing.get(id_field) != expected_id:
+                    raise SnapshotError("Candidate Manifest ID 与内容不匹配。", "ARTIFACT_CORRUPT", 503)
+            else:
+                service._write_json(target, manifest)
+
+        snapshot_relative = (paths["snapshot"] / "manifest.json").relative_to(service.workspace_root).as_posix()
+        dependency_relative = dependency_path.relative_to(service.workspace_root).as_posix()
+        visibility_relative = visibility_path.relative_to(service.workspace_root).as_posix()
+        created_at = _timestamp()
+        with run_store._transaction() as connection:
+            existing_snapshot = connection.execute(
+                "SELECT * FROM snapshots WHERE knowledge_base_id=? AND snapshot_id=?",
+                (knowledge_base.knowledge_base_id, snapshot_id),
+            ).fetchone()
+            if existing_snapshot is None:
+                connection.execute(
+                    """INSERT INTO snapshots
+                       (knowledge_base_id,snapshot_id,snapshot_scheme,manifest_path,
+                        file_count,total_bytes,created_by,created_at,source_path)
+                       VALUES (?,?,?,?,?,?,?,?,?)""",
+                    (
+                        knowledge_base.knowledge_base_id, snapshot_id, "wiki-inventory-v1",
+                        snapshot_relative, len(files), total_bytes, actor_id, created_at,
+                        knowledge_base.path,
+                    ),
+                )
+            elif (
+                existing_snapshot["manifest_path"] != snapshot_relative
+                or existing_snapshot["file_count"] != len(files)
+                or existing_snapshot["total_bytes"] != total_bytes
+            ):
+                raise SnapshotError("Candidate Snapshot 元数据与现有记录冲突。", "ARTIFACT_CORRUPT", 503)
+
+            connection.execute(
+                """INSERT OR IGNORE INTO snapshot_dependency_manifests
+                   (dependency_manifest_id,knowledge_base_id,snapshot_id,manifest_path,
+                    classification_status,created_by,created_at)
+                   VALUES (?,?,?,?,?,?,?)""",
+                (
+                    dependency_id, knowledge_base.knowledge_base_id, snapshot_id,
+                    dependency_relative, dependency_manifest["classification_status"],
+                    actor_id, created_at,
+                ),
+            )
+            connection.execute(
+                """INSERT OR IGNORE INTO snapshot_visibility_manifests
+                   (visibility_manifest_id,knowledge_base_id,snapshot_id,
+                    dependency_manifest_id,manifest_path,visibility_mode,
+                    classification_status,target_scope,policy_version,created_by,created_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    visibility_id, knowledge_base.knowledge_base_id, snapshot_id,
+                    dependency_id, visibility_relative, visibility_manifest["visibility_mode"],
+                    visibility_manifest["classification_status"], visibility_manifest["target_scope"],
+                    visibility_manifest["policy_version"], actor_id, created_at,
+                ),
+            )
+            dependency_row = connection.execute(
+                "SELECT manifest_path,snapshot_id FROM snapshot_dependency_manifests WHERE dependency_manifest_id=?",
+                (dependency_id,),
+            ).fetchone()
+            visibility_row = connection.execute(
+                "SELECT manifest_path,snapshot_id,dependency_manifest_id FROM snapshot_visibility_manifests WHERE visibility_manifest_id=?",
+                (visibility_id,),
+            ).fetchone()
+            if (
+                dependency_row is None or dependency_row["manifest_path"] != dependency_relative
+                or dependency_row["snapshot_id"] != snapshot_id
+                or visibility_row is None or visibility_row["manifest_path"] != visibility_relative
+                or visibility_row["snapshot_id"] != snapshot_id
+                or visibility_row["dependency_manifest_id"] != dependency_id
+            ):
+                raise SnapshotError("Candidate Manifest 数据库绑定不一致。", "ARTIFACT_CORRUPT", 503)
+
+        return {
+            "snapshot_id": snapshot_id,
+            "file_count": len(files),
+            "total_bytes": total_bytes,
+            "manifest": snapshot_manifest,
+            "dependency_manifest": dependency_manifest,
+            "visibility_manifest": visibility_manifest,
+            "candidate_evidence_revision_set_id": evidence_set_id,
+            "candidate_wiki": paths["snapshot"] / "wiki",
+            "base_release_sequence": base_release_sequence,
+            "report_root": paths["kb_root"] / "candidates" / candidate_id / "reports",
+        }
+    finally:
+        if staging_root.exists():
+            shutil.rmtree(staging_root, ignore_errors=True)
+
+
+def write_report(service: SnapshotService, path: Path, report: dict) -> str:
+    service._write_json(path, report)
+    return path.relative_to(service.workspace_root).as_posix()

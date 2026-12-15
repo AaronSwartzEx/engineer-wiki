@@ -130,6 +130,14 @@ def test_production_job_api_pins_server_side_inputs_and_supports_status(tmp_path
     assert detail.status_code == 200
     assert detail.json()["base_snapshot_id"] == job["base_snapshot_id"]
 
+    from engineer_wiki_web.production_store import ProductionJobStore
+    from engineer_wiki_web.run_store import RunStore
+
+    production_jobs = ProductionJobStore(RunStore.for_workspace(tmp_path))
+    production_jobs.announce_worker("production-test")
+    detail_with_worker = client.get(f"/api/v1/production-jobs/{job_id}")
+    assert detail_with_worker.json()["runner_available"] is True
+
     events = client.get(f"/api/v1/production-jobs/{job_id}/events")
     assert events.status_code == 200
     assert events.json()["events"][0]["event_type"] == "job.queued"
