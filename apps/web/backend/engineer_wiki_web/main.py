@@ -602,6 +602,27 @@ def _require_run_access(principal: Principal, store: RunStore, run: dict) -> Non
             status_code=403,
             detail={"code": "RAW_ACCESS_DENIED", "permission": "raw.read"},
         )
+    result = run.get("query_result")
+    if result is not None:
+        if not isinstance(result, dict):
+            raise HTTPException(
+                status_code=403,
+                detail={"code": "RAW_ACCESS_DENIED", "permission": "raw.read"},
+            )
+        for collection_name in ("raw_sources", "citations"):
+            collection = result.get(collection_name, [])
+            if not isinstance(collection, list):
+                raise HTTPException(
+                    status_code=403,
+                    detail={"code": "RAW_ACCESS_DENIED", "permission": "raw.read"},
+                )
+            for item in collection:
+                source_id = item.get("source_id") if isinstance(item, dict) else None
+                if not isinstance(source_id, str) or source_id not in source_ids:
+                    raise HTTPException(
+                        status_code=403,
+                        detail={"code": "RAW_ACCESS_DENIED", "permission": "raw.read"},
+                    )
     _require_raw_source_grants(principal, current_kb, source_ids)
 
 
