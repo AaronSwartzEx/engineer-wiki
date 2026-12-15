@@ -29,9 +29,9 @@ from .local_auth import (
     LocalAuthStore,
     LoginRateLimited,
     LoginRequest,
-    UserCreateRequest,
+    CreateUserRequest,
+    PasswordResetRequest,
     UserEnabledRequest,
-    UserPasswordResetRequest,
 )
 from .authorization import (AuthorizationDenied, AuthorizationStore, Principal, RawGrantRequest, RoleAssignmentRequest, SpecialPermissionRequest)
 from .run_store import (
@@ -729,7 +729,7 @@ def _require_system_admin(principal: Principal) -> None:
 
 
 @app.get("/api/v1/admin/users")
-def list_local_users(
+def list_admin_users(
     actor: Principal = Depends(_authenticated_principal),
 ) -> dict:
     _require_system_admin(actor)
@@ -737,8 +737,8 @@ def list_local_users(
 
 
 @app.post("/api/v1/admin/users", status_code=201)
-def create_local_user(
-    payload: UserCreateRequest, request: Request,
+def create_admin_user(
+    payload: CreateUserRequest, request: Request,
     actor: Principal = Depends(_authenticated_principal),
 ) -> dict:
     _require_system_admin(actor)
@@ -746,9 +746,19 @@ def create_local_user(
     _check_auth_csrf(request, csrf_cookie_name)
     try:
         user = _auth_store().create_user(
-            payload.username, payload.password, payload.display_name,
+            payload.username,
+            payload.password,
+            actor_principal_id=actor.principal_id,
+            reason=payload.reason,
+            display_name=payload.display_name,
+            is_admin=payload.is_admin,
         )
-    except (AuthenticationError, ValueError) as error:
+    except AuthenticationError as error:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "USER_ALREADY_EXISTS", "message": str(error)},
+        ) from error
+    except ValueError as error:
         raise HTTPException(
             status_code=422,
             detail={"code": "INVALID_USER", "message": str(error)},
@@ -757,7 +767,7 @@ def create_local_user(
 
 
 @app.patch("/api/v1/admin/users/{user_id}")
-def set_local_user_enabled(
+def update_admin_user(
     user_id: str, payload: UserEnabledRequest, request: Request,
     actor: Principal = Depends(_authenticated_principal),
 ) -> dict:
@@ -767,18 +777,25 @@ def set_local_user_enabled(
     if not re.fullmatch(r"user_[0-9a-f]{32}", user_id):
         raise HTTPException(status_code=404, detail={"code": "USER_NOT_FOUND"})
     try:
-        user = _auth_store().set_user_enabled(user_id, payload.enabled)
+        user = _auth_store().set_user_enabled(
+            user_id,
+            payload.enabled,
+            actor_principal_id=actor.principal_id,
+            reason=payload.reason,
+        )
     except AuthenticationError as error:
+        raise HTTPException(status_code=404, detail={"code": "USER_NOT_FOUND"}) from error
+    except ValueError as error:
         raise HTTPException(
-            status_code=404 if "不存在" in str(error) else 409,
-            detail={"code": "USER_UPDATE_REJECTED", "message": str(error)},
+            status_code=422,
+            detail={"code": "INVALID_USER_STATE", "message": str(error)},
         ) from error
     return {"user": user}
 
 
-@app.post("/api/v1/admin/users/{user_id}/password")
-def reset_local_user_password(
-    user_id: str, payload: UserPasswordResetRequest, request: Request,
+@app.post("/api/v1/admin/users/{user_id}/password-reset")
+def reset_admin_user_password(
+    user_id: str, payload: PasswordResetRequest, request: Request,
     actor: Principal = Depends(_authenticated_principal),
 ) -> dict:
     _require_system_admin(actor)
@@ -787,7 +804,12 @@ def reset_local_user_password(
     if not re.fullmatch(r"user_[0-9a-f]{32}", user_id):
         raise HTTPException(status_code=404, detail={"code": "USER_NOT_FOUND"})
     try:
-        user = _auth_store().reset_user_password(user_id, payload.password)
+        user = _auth_store().reset_password(
+            user_id,
+            payload.password,
+            actor_principal_id=actor.principal_id,
+            reason=payload.reason,
+        )
     except AuthenticationError as error:
         raise HTTPException(status_code=404, detail={"code": "USER_NOT_FOUND"}) from error
     except ValueError as error:
@@ -795,7 +817,16 @@ def reset_local_user_password(
             status_code=422,
             detail={"code": "INVALID_PASSWORD", "message": str(error)},
         ) from error
-    return {"user": user}
+    return {"user": user, "sessions_revoked": True}
+
+
+@app.get("/api/v1/admin/audit-events")
+def get_authorization_audit_events(
+    limit: int = Query(default=100, ge=1, le=500),
+    actor: Principal = Depends(_authenticated_principal),
+) -> dict:
+    _require_system_admin(actor)
+    return {"events": _authorization_store().list_audit_events(limit)}
 
 
 @app.put("/api/v1/admin/knowledge-bases/{knowledge_base_id}/principals/{user_id}/roles")
