@@ -61,6 +61,7 @@ def _read_snapshot_manifest(service: SnapshotService, knowledge_base_id: str, sn
     manifest_path = paths["snapshot"] / "manifest.json"
     relative = manifest_path.relative_to(service.workspace_root).as_posix()
     manifest = service._read_artifact_json(relative)
+    service._assert_safe_artifact_path(paths["snapshot"], expect_directory=True)
     if manifest.get("snapshot_id") != snapshot_id or manifest.get("snapshot_scheme") != "wiki-inventory-v1":
         raise SnapshotError("Snapshot Manifest 与请求的内容版本不匹配。", "ARTIFACT_CORRUPT", 503)
     _, _, actual_snapshot, _, _ = service._inventory(paths["snapshot"] / "wiki")
@@ -314,7 +315,7 @@ def freeze_candidate_snapshot(
     base_snapshot_manifest: dict,
     raw_catalog,
 ) -> dict:
-    validator, inventory, snapshot_id, _, total_bytes = service._inventory(candidate_wiki)
+    _, inventory, snapshot_id, _, total_bytes = service._inventory(candidate_wiki)
     if not any(path.lower().endswith(".md") for path in inventory):
         raise SnapshotError("候选 Wiki 至少需要一个 Markdown 页面。", "CANDIDATE_EMPTY_WIKI", 422)
 
@@ -367,7 +368,7 @@ def freeze_candidate_snapshot(
         }
         service._write_json(staged_snapshot / "manifest.json", snapshot_manifest)
 
-        if paths["snapshot"].exists():
+        if paths["snapshot"].exists() or paths["snapshot"].is_symlink():
             existing = _read_snapshot_manifest(service, knowledge_base.knowledge_base_id, snapshot_id)
             if (
                 existing.get("files") != files
