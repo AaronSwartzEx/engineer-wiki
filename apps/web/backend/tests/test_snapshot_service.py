@@ -172,6 +172,42 @@ def test_lint_failure_does_not_create_a_head(tmp_path):
     assert service.get_head("demo") is None
 
 
+def test_source_change_during_copy_does_not_create_a_head(tmp_path, monkeypatch):
+    service, _, kb, admin, source = _service(tmp_path)
+    original_copy = SnapshotService._copy_verified
+
+    def copy_then_mutate(source_path, destination, expected_digest):
+        result = original_copy(source_path, destination, expected_digest)
+        source_path.write_text("# Changed during import\n", encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(service, "_copy_verified", copy_then_mutate)
+    with pytest.raises(SnapshotError) as error:
+        service.import_initial(kb, admin, _request("initial-import-race", {"index.md": []}))
+
+    assert error.value.code == "IMPORT_SOURCE_CHANGED"
+    assert service.get_head("demo") is None
+
+
+def test_symlinked_configured_import_root_is_rejected(tmp_path):
+    service, _, kb, admin, _ = _service(tmp_path)
+    outside = tmp_path / "outside-wiki"
+    outside.mkdir()
+    (outside / "index.md").write_text("# Outside\n", encoding="utf-8")
+    link = tmp_path / "knowledge" / "linked-wiki"
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlink creation is unavailable on this runner")
+    linked_kb = kb.model_copy(update={"path": "knowledge/linked-wiki"})
+
+    with pytest.raises(SnapshotError) as error:
+        service.import_initial(linked_kb, admin, _request("initial-import-root-link", {"index.md": []}))
+
+    assert error.value.code == "IMPORT_PATH_UNSAFE"
+    assert service.get_head("demo") is None
+
+
 def test_symlink_in_import_source_is_rejected(tmp_path):
     service, _, kb, admin, source = _service(tmp_path)
     target = tmp_path / "outside.txt"
