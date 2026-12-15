@@ -205,6 +205,8 @@ def _load_configured_knowledge_base(knowledge_base_id: str):
 def _load_reader_knowledge_base(
     knowledge_base_id: str,
     principal: Principal | None = None,
+    *,
+    include_head: bool = False,
 ):
     settings, configured = _load_configured_knowledge_base(knowledge_base_id)
     if principal is not None:
@@ -258,7 +260,10 @@ def _load_reader_knowledge_base(
             status_code=error.status_code,
             detail={"code": error.code, "message": str(error)},
         ) from error
-    return settings, configured.model_copy(update={"path": published_path})
+    knowledge_base = configured.model_copy(update={"path": published_path})
+    if include_head:
+        return settings, knowledge_base, head
+    return settings, knowledge_base
 
 
 def _reader_error(error: ReaderError) -> HTTPException:
@@ -286,7 +291,12 @@ def get_snapshot(
     settings, knowledge_base = _load_reader_knowledge_base(knowledge_base_id, principal)
     _require_kb_permission(principal, knowledge_base_id)
     try:
-        return read_snapshot(knowledge_base, settings.workspace_root)
+        snapshot = read_snapshot(knowledge_base, settings.workspace_root)
+        return {
+            **snapshot,
+            "visibility_manifest_id": head["current_visibility_manifest_id"],
+            "release_sequence": head["release_sequence"],
+        }
     except ReaderError as error:
         raise _reader_error(error) from error
 
@@ -311,7 +321,9 @@ def search_pages(
     snapshot_id: str | None = None,
     principal: Principal = Depends(_principal_dependency),
 ) -> dict:
-    settings, knowledge_base = _load_reader_knowledge_base(knowledge_base_id, principal)
+    settings, knowledge_base, head = _load_reader_knowledge_base(
+        knowledge_base_id, principal, include_head=True
+    )
     _require_kb_permission(principal, knowledge_base_id)
     try:
         if snapshot_id is not None and (
@@ -326,7 +338,7 @@ def search_pages(
                 "Wiki 快照已变化，请刷新后重新搜索",
                 "snapshot_changed",
             )
-        return search_snapshot(
+        result = search_snapshot(
             knowledge_base,
             settings.workspace_root,
             snapshot,
@@ -334,6 +346,11 @@ def search_pages(
             limit=limit,
             offset=offset,
         )
+        return {
+            **result,
+            "visibility_manifest_id": head["current_visibility_manifest_id"],
+            "release_sequence": head["release_sequence"],
+        }
     except ReaderError as error:
         raise _reader_error(error) from error
     except SearchError as error:
@@ -362,7 +379,9 @@ def graph_pages(
     snapshot_id: str | None = Query(None, max_length=128),
     principal: Principal = Depends(_principal_dependency),
 ) -> dict:
-    settings, knowledge_base = _load_reader_knowledge_base(knowledge_base_id, principal)
+    settings, knowledge_base, head = _load_reader_knowledge_base(
+        knowledge_base_id, principal, include_head=True
+    )
     _require_kb_permission(principal, knowledge_base_id)
     try:
         if snapshot_id is not None and (
@@ -377,7 +396,7 @@ def graph_pages(
                 "Wiki 快照 已变化，请刷新快照后重新获取图谱",
                 "snapshot_changed",
             )
-        return build_graph(
+        result = build_graph(
             knowledge_base,
             snapshot,
             page_id=page_id,
@@ -385,6 +404,11 @@ def graph_pages(
             depth=depth,
             limit=limit,
         )
+        return {
+            **result,
+            "visibility_manifest_id": head["current_visibility_manifest_id"],
+            "release_sequence": head["release_sequence"],
+        }
     except ReaderError as error:
         raise _reader_error(error) from error
     except GraphError as error:
