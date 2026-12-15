@@ -396,3 +396,76 @@ def test_explicit_reimport_rejects_unknown_modified_files_before_creating_job(tm
     assert response.json()["detail"]["code"] == "CANDIDATE_CLASSIFICATION_REQUIRED"
     jobs = ProductionJobStore(RunStore.for_workspace(tmp_path))
     assert jobs.list_jobs("demo", owner_id=client._test_principal.principal_id) == []
+
+
+def test_explicit_reimport_freeze_failure_aborts_intent_and_preserves_head(tmp_path, monkeypatch):
+    _configure_production_workspace(tmp_path, monkeypatch)
+
+    from test_auth_helpers import authenticated_client
+    from engineer_wiki_web.authorization import Principal
+    from engineer_wiki_web.run_store import RunStore
+    from engineer_wiki_web.snapshot_service import SnapshotError, SnapshotService
+
+    client = authenticated_client(
+        tmp_path,
+        username="wiki.importer-freeze-failure",
+        role="admin",
+        raw_access=True,
+    )
+    store = RunStore.for_workspace(tmp_path)
+    snapshots = SnapshotService(store, tmp_path)
+    before = snapshots.get_head("demo")
+    wiki_file = tmp_path / "knowledge" / "wiki" / "index.md"
+    manual_content = "# Manual edit that must survive a failed freeze\n"
+    wiki_file.write_text(manual_content, encoding="utf-8")
+
+    with store._connection() as connection:
+        admin_row = connection.execute(
+            "SELECT user_id,display_name,is_admin FROM users WHERE is_admin=1 AND enabled=1 "
+            "ORDER BY created_at LIMIT 1"
+        ).fetchone()
+    admin = Principal.from_user(dict(admin_row))
+    client._test_authorization.grant_special_permission(
+        admin,
+        client._test_user["user_id"],
+        "demo",
+        "kb.declassify",
+        "Authorize non-Raw classification for freeze failure test",
+    )
+
+    import engineer_wiki_web.main as main_module
+
+    def fail_freeze(*args, **kwargs):
+        raise SnapshotError("Injected freeze failure", "TEST_FREEZE_FAILURE", 422)
+
+    monkeypatch.setattr(main_module, "freeze_candidate_snapshot", fail_freeze)
+    response = client.post(
+        "/api/v1/knowledge-bases/demo/reimport",
+        json={
+            "contract_version": "1",
+            "idempotency_key": "manual-reimport-freeze-failure",
+            "reason": "Verify PREPARING Intent abort behavior",
+            "file_classifications": {"index.md": []},
+        },
+    )
+
+    assert response.status_code == 422
+    state = main_module.ProductionJobStore(store).get_import_state(
+        response.json().get("job_id", "") or _find_import_job_id(store),
+        owner_id=client._test_principal.principal_id,
+    )
+    assert state["job"]["status"] == "failed"
+    assert state["intent"]["state"] == "ABORTED"
+    assert wiki_file.read_text(encoding="utf-8") == manual_content
+    after = snapshots.get_head("demo")
+    assert after["current_snapshot_id"] == before["current_snapshot_id"]
+    assert after["release_sequence"] == before["release_sequence"]
+
+
+def _find_import_job_id(store):
+    with store._connection() as connection:
+        row = connection.execute(
+            "SELECT job_id FROM production_jobs WHERE operation='import' ORDER BY created_at DESC LIMIT 1"
+        ).fetchone()
+    assert row is not None
+    return row["job_id"]

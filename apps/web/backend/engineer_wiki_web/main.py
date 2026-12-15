@@ -1078,6 +1078,11 @@ def reimport_knowledge_base(
                         "message": "该幂等请求已交付 Candidate；没有重复创建候选。",
                     }
                 if state["intent"] is not None:
+                    if state["intent"]["state"] not in {"PREPARING", "FROZEN"}:
+                        raise RunStateConflict(
+                            "上一次 Re-import 已终止；请使用新的幂等键重新提交。",
+                            "IMPORT_JOB_NOT_RETRYABLE",
+                        )
                     return {
                         "knowledge_base_id": knowledge_base_id,
                         "job": state["job"],
