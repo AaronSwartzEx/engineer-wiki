@@ -2,7 +2,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from engineer_wiki_web.models import KnowledgeBase
-from engineer_wiki_web.production_artifacts import build_candidate_manifests
+from engineer_wiki_web.production_artifacts import (
+    build_candidate_manifests,
+    find_dependency_reductions,
+)
 from engineer_wiki_web.snapshot_service import SnapshotError
 
 
@@ -297,3 +300,51 @@ def test_explicit_raw_classification_requires_evidence_for_each_declared_source(
         assert error.code == "CANDIDATE_CLASSIFICATION_INVALID"
     else:
         raise AssertionError("Raw classification without per-page Evidence must be rejected")
+
+
+def test_raw_dependency_lineage_follows_a_moved_page():
+    base = {
+        "raw_source_ids": ["source-a"],
+        "path_dependencies": [{
+            "path": "old/overview.md",
+            "raw_source_ids": ["source-a"],
+        }],
+    }
+    candidate = {
+        "raw_source_ids": ["source-a"],
+        "path_dependencies": [{
+            "path": "new/overview.md",
+            "raw_source_ids": ["source-a"],
+        }],
+        "file_lineage": [{
+            "path": "new/overview.md",
+            "base_path": "old/overview.md",
+            "relation": "moved",
+        }],
+    }
+
+    assert find_dependency_reductions(base, candidate) == []
+
+
+def test_raw_dependency_lineage_does_not_hide_a_deleted_base_page():
+    base = {
+        "raw_source_ids": ["source-a"],
+        "path_dependencies": [{
+            "path": "old/overview.md",
+            "raw_source_ids": ["source-a"],
+        }],
+    }
+    candidate = {
+        "raw_source_ids": ["source-a"],
+        "path_dependencies": [{
+            "path": "unrelated.md",
+            "raw_source_ids": ["source-a"],
+        }],
+        "file_lineage": [{
+            "path": "unrelated.md",
+            "base_path": "another-page.md",
+            "relation": "copied",
+        }],
+    }
+
+    assert find_dependency_reductions(base, candidate) == ["old/overview.md"]

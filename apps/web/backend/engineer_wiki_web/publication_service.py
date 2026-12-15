@@ -10,6 +10,7 @@ from typing import Any
 
 from .authorization import AuthorizationDenied, AuthorizationStore, Principal
 from .publication_models import PublishRequest, ReviewDecisionRequest, RollbackRequest
+from .production_artifacts import find_dependency_reductions
 from .run_store import IdempotencyConflict, RunNotFound, RunStateConflict, RunStore, _timestamp
 from .snapshot_service import SnapshotError, SnapshotService, _json_digest
 
@@ -604,19 +605,9 @@ class PublicationService:
         candidate_dependency = artifact_bundle["dependency_manifest"]
         base_raw_ids = set(base_dependency.get("raw_source_ids", []))
         candidate_raw_ids = set(candidate_dependency.get("raw_source_ids", []))
-        base_path_dependencies = {
-            item["path"]: set(item.get("raw_source_ids", []))
-            for item in base_dependency.get("path_dependencies", [])
-            if item.get("raw_source_ids")
-        }
-        candidate_path_dependencies = {
-            item["path"]: set(item.get("raw_source_ids", []))
-            for item in candidate_dependency.get("path_dependencies", [])
-        }
-        path_reductions = [
-            path for path, required_sources in base_path_dependencies.items()
-            if not required_sources.issubset(candidate_path_dependencies.get(path, set()))
-        ]
+        path_reductions = find_dependency_reductions(
+            base_dependency, candidate_dependency,
+        )
         if base_raw_ids - candidate_raw_ids or path_reductions:
             raise SnapshotError(
                 "Candidate 试图删除或缩小 Base 页面 Raw 依赖范围，但尚无可验证的逐项 Dependency Reduction Approval。",

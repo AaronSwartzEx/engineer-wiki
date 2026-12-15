@@ -538,6 +538,48 @@ def build_candidate_manifests(
     return dependency_manifest, visibility_manifest, evidence_set_id
 
 
+
+
+def find_dependency_reductions(
+    base_dependency: dict,
+    candidate_dependency: dict,
+) -> list[str]:
+    """Return Base paths whose Raw dependencies are not retained by their descendants.
+
+    A content-identical rename or copy is represented by Candidate file_lineage.
+    Checking only equal path names would incorrectly treat a moved Raw-derived page
+    as a dependency reduction, even though its restrictions follow the content.
+    """
+    base_paths = {
+        item["path"]: set(item.get("raw_source_ids", []))
+        for item in base_dependency.get("path_dependencies", [])
+        if item.get("raw_source_ids")
+    }
+    candidate_paths = {
+        item["path"]: set(item.get("raw_source_ids", []))
+        for item in candidate_dependency.get("path_dependencies", [])
+    }
+    lineage_by_base: dict[str, set[str]] = {}
+    for item in candidate_dependency.get("file_lineage", []):
+        base_path = item.get("base_path")
+        candidate_path = item.get("path")
+        if isinstance(base_path, str) and isinstance(candidate_path, str):
+            lineage_by_base.setdefault(base_path, set()).add(candidate_path)
+
+    reductions = []
+    for base_path, required_sources in base_paths.items():
+        descendants = lineage_by_base.get(base_path)
+        if not descendants:
+            # Older Candidate manifests may not carry file_lineage. Keep the
+            # conservative same-path behavior for those records.
+            descendants = {base_path} if base_path in candidate_paths else set()
+        if not any(
+            required_sources.issubset(candidate_paths.get(path, set()))
+            for path in descendants
+        ):
+            reductions.append(base_path)
+    return sorted(reductions)
+
 def freeze_candidate_snapshot(
     service: SnapshotService,
     run_store: RunStore,
