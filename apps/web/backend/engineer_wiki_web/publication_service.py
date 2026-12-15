@@ -4,7 +4,7 @@ import hashlib
 import json
 import sqlite3
 import uuid
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 
 from .authorization import AuthorizationDenied, AuthorizationStore, Principal
@@ -54,6 +54,24 @@ def _ai_finding_id(report_id: str, index: int, finding: dict) -> str:
         "message": finding.get("message"),
     }
     return "ai_finding_" + _SHA256(_canonical(payload)).hexdigest()
+
+
+def _report_summary(bundle: dict) -> dict:
+    summaries = {}
+    for report_type, payload in bundle["reports"].items():
+        findings = payload.get("findings", [])
+        summaries[report_type] = {
+            "report_id": bundle["report_rows"][report_type]["report_id"],
+            "status": payload.get("status"),
+            "summary": payload.get("summary"),
+            "coverage": payload.get("coverage"),
+            "finding_count": len(findings) if isinstance(findings, list) else None,
+            "outcome": payload.get("outcome"),
+            "tool_version": payload.get("tool_version"),
+            "report_version": payload.get("report_version"),
+            "created_at": payload.get("created_at"),
+        }
+    return summaries
 
 
 class PublicationService:
@@ -154,9 +172,9 @@ class PublicationService:
             )
         configured = {source.id: source for source in self.knowledge_base.raw_sources}
         digests = dependency.get("source_config_digests")
-        if not isinstance(digests, dict):
+        if not isinstance(digests, dict) or set(digests) != set(source_ids):
             raise SnapshotError(
-                "Dependency Manifest 缺少 Raw Source 配置绑定。",
+                "Dependency Manifest 缺少或多出 Raw Source 配置绑定。",
                 "VISIBILITY_MANIFEST_INVALID",
                 503,
             )
@@ -297,6 +315,12 @@ class PublicationService:
                 503,
             )
 
+        if dependency.get("dependency_reduction_approval_ids"):
+            raise SnapshotError(
+                "Candidate 引用了尚未由 Review Runtime 实现的 Dependency Reduction Approval。",
+                "DEPENDENCY_REDUCTION_DENIED",
+                409,
+            )
         source_ids = dependency.get("raw_source_ids")
         unknown_paths = dependency.get("unknown_paths")
         path_dependencies = dependency.get("path_dependencies")
@@ -307,7 +331,17 @@ class PublicationService:
             or any(not isinstance(item, str) or not item for item in source_ids)
             or source_ids != sorted(set(source_ids))
             or not isinstance(unknown_paths, list)
+            or any(not isinstance(item, str) or not item for item in unknown_paths)
             or not isinstance(path_dependencies, list)
+            or any(
+                not isinstance(item, dict)
+                or not isinstance(item.get("path"), str)
+                or not isinstance(item.get("raw_source_ids", []), list)
+                or any(not isinstance(source_id, str) or not source_id for source_id in item.get("raw_source_ids", []))
+                or item.get("raw_source_ids", []) != sorted(set(item.get("raw_source_ids", [])))
+                or item.get("classification") not in {"raw_derived", "declared_non_raw", "unknown"}
+                for item in path_dependencies
+            )
             or (
                 evidence_set is not None
                 and (
@@ -536,8 +570,9 @@ class PublicationService:
             review_round = self._ensure_review_round(connection, bundle)
             decisions = connection.execute(
                 """SELECT decision_id,approval_id,decision,principal_id,
-                          target_visibility_scope,reason,evidence_classifications_json,
-                          waivers_json,ai_review_acknowledgements_json,created_at
+                          target_visibility_scope,reason,report_summary_json,
+                          evidence_classifications_json,waivers_json,
+                          ai_review_acknowledgements_json,dependency_reduction_approvals_json,created_at
                    FROM review_decisions WHERE candidate_id=?
                    ORDER BY created_at,decision_id""",
                 (candidate_id,),
@@ -576,15 +611,7 @@ class PublicationService:
             "visibility_manifest": bundle["visibility"],
             "review_round": review_round,
             "reports": public_reports,
-            "decisions": [
-                {
-                    **dict(row),
-                    "evidence_classifications": _json_value(row["evidence_classifications_json"], []),
-                    "waivers": _json_value(row["waivers_json"], []),
-                    "ai_review_acknowledgements": _json_value(row["ai_review_acknowledgements_json"], []),
-                }
-                for row in decisions
-            ],
+            "decisions": [self._public_decision(row) for row in decisions],
         }
 
     def list_candidates(
@@ -773,6 +800,7 @@ class PublicationService:
         request_payload = request.model_dump(mode="json")
         request_digest = _json_digest({
             "candidate_id": candidate_id,
+            "principal_id": actor.principal_id,
             "request": request_payload,
         })
         stale = False
@@ -789,8 +817,8 @@ class PublicationService:
                 (candidate_id, request.idempotency_key),
             ).fetchone()
             if existing is not None:
-                if existing["request_digest"] != request_digest:
-                    raise IdempotencyConflict("Review 幂等键已用于不同决策。")
+                if existing["request_digest"] != request_digest or existing["principal_id"] != actor.principal_id:
+                    raise IdempotencyConflict("Review 幂等键已用于不同 Principal 或不同决策。")
                 return self._public_decision(existing)
 
             current = connection.execute(
@@ -848,27 +876,30 @@ class PublicationService:
                 decision_id = "decision_" + uuid.uuid4().hex
                 now = _timestamp()
                 report_set_json = json.dumps(bundle["report_set"], ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                report_summary_json = json.dumps(
+                    _report_summary(bundle),ensure_ascii=False,sort_keys=True,separators=(",",":"),
+                )
                 connection.execute(
                     """INSERT INTO review_decisions (
                         decision_id,approval_id,review_round_id,candidate_id,decision,
                         principal_id,base_snapshot_id,base_release_sequence,candidate_snapshot_id,
                         job_input_revision_set_id,candidate_evidence_revision_set_id,
-                        dependency_manifest_id,visibility_manifest_id,report_set_json,
+                        dependency_manifest_id,visibility_manifest_id,report_set_json,report_summary_json,
                         target_visibility_scope,reason,evidence_classifications_json,
-                        waivers_json,ai_review_acknowledgements_json,idempotency_key,
-                        request_digest,created_at
-                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        waivers_json,ai_review_acknowledgements_json,dependency_reduction_approvals_json,
+                        idempotency_key,request_digest,created_at
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         decision_id,approval_id,review_round["review_round_id"],candidate_id,
                         request.decision,actor.principal_id,row["base_snapshot_id"],
                         row["base_release_sequence"],row["candidate_snapshot_id"],
                         row["job_input_revision_set_id"],row["candidate_evidence_revision_set_id"],
                         row["dependency_manifest_id"],row["visibility_manifest_id"],report_set_json,
-                        target_scope,request.reason,
+                        report_summary_json,target_scope,request.reason,
                         json.dumps(classifications,ensure_ascii=False,sort_keys=True),
                         json.dumps(waivers,ensure_ascii=False,sort_keys=True),
                         json.dumps(ai_acknowledgements,ensure_ascii=False,sort_keys=True),
-                        request.idempotency_key,request_digest,now,
+                        "[]",request.idempotency_key,request_digest,now,
                     ),
                 )
                 next_status = {
@@ -922,9 +953,11 @@ class PublicationService:
             "principal_id": row["principal_id"],
             "target_visibility_scope": row["target_visibility_scope"],
             "reason": row["reason"],
+            "report_summary": _json_value(row["report_summary_json"], {}),
             "evidence_classifications": _json_value(row["evidence_classifications_json"], []),
             "waivers": _json_value(row["waivers_json"], []),
             "ai_review_acknowledgements": _json_value(row["ai_review_acknowledgements_json"], []),
+            "dependency_reduction_approvals": _json_value(row["dependency_reduction_approvals_json"], []),
             "created_at": row["created_at"],
         }
 
@@ -945,8 +978,6 @@ class PublicationService:
     ) -> dict:
         bundle = self._load_candidate_bundle(candidate_id)
         candidate = bundle["candidate"]
-        if candidate["status"] != "approved":
-            raise RunStateConflict("只有 approved Candidate 可以发布。", "CANDIDATE_NOT_APPROVED")
         mode = bundle["visibility"]["visibility_mode"]
         if mode not in {"source_intersection", "kb_readers"}:
             raise RunStateConflict("隔离 Candidate 不能发布。", "VISIBILITY_MANIFEST_INVALID")
@@ -1043,10 +1074,24 @@ class PublicationService:
                         or approval["dependency_manifest_id"] != row["dependency_manifest_id"]
                         or approval["visibility_manifest_id"] != row["visibility_manifest_id"]
                         or approval["report_set_json"] != expected_report_set
+                        or approval["report_summary_json"] != json.dumps(
+                            _report_summary(bundle),ensure_ascii=False,sort_keys=True,separators=(",",":"),
+                        )
+                        or approval["dependency_reduction_approvals_json"] != "[]"
                         or approval["target_visibility_scope"] != (
                             "source_intersection" if mode == "source_intersection" else "kb_readers"
                         )
                         or round_row is None
+                        or round_row["review_round_id"] != approval["review_round_id"]
+                        or round_row["status"] != "approved"
+                        or round_row["base_snapshot_id"] != row["base_snapshot_id"]
+                        or int(round_row["base_release_sequence"]) != int(row["base_release_sequence"])
+                        or round_row["candidate_snapshot_id"] != row["candidate_snapshot_id"]
+                        or round_row["job_input_revision_set_id"] != row["job_input_revision_set_id"]
+                        or round_row["candidate_evidence_revision_set_id"] != row["candidate_evidence_revision_set_id"]
+                        or round_row["dependency_manifest_id"] != row["dependency_manifest_id"]
+                        or round_row["visibility_manifest_id"] != row["visibility_manifest_id"]
+                        or round_row["report_set_json"] != expected_report_set
                         or round_row["policy_version"] != self.POLICY_VERSION
                     ):
                         raise RunStateConflict("Approval / Report / Candidate 绑定已失效。", "APPROVAL_STALE")

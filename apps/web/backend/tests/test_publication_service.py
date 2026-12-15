@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import shutil
-import sqlite3
 from pathlib import Path
 
 import pytest
@@ -14,7 +13,6 @@ from engineer_wiki_web.production_artifacts import write_report
 from engineer_wiki_web.production_models import ProductionJobCreateRequest
 from engineer_wiki_web.production_store import ProductionJobStore
 from engineer_wiki_web.publication_models import (
-    EvidenceClassification,
     EvidenceWaiver,
     PublishRequest,
     ReviewDecisionRequest,
@@ -582,7 +580,7 @@ def test_noncritical_unavailable_evidence_requires_current_raw_grant_and_explici
 
 
 def test_review_and_publish_require_separate_explicit_roles(tmp_path):
-    store, kb, actor, admin_user, _, snapshot_service, _ = _setup(tmp_path)
+    store, kb, actor, _, _, snapshot_service, _ = _setup(tmp_path)
     created = _make_candidate(
         tmp_path, store, kb, actor, snapshot_service,
         key="roles", content_text="Role-gated Candidate.",
@@ -595,6 +593,9 @@ def test_review_and_publish_require_separate_explicit_roles(tmp_path):
     reviewer = Principal.from_user(reviewer_user)
     acl = AuthorizationStore(store)
     acl.grant_role(actor, reviewer_user["user_id"], "demo", "reviewer", "Publication role test")
+    acl.grant_special_permission(
+        actor, reviewer_user["user_id"], "demo", "kb.declassify", "Publication role test",
+    )
     publisher_user = auth.create_user(
         "wiki.publisher", "correct horse battery staple",
         actor_principal_id=actor.principal_id, reason="Publication role test",

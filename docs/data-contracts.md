@@ -487,7 +487,9 @@ ai_review_report_id
 policy_version
 ~~~
 
-审核记录追加保存，不覆盖旧意见。一个 Review Decision 包含：
+审核记录追加保存，不覆盖旧意见。Review Round 固定报告集合与策略版本；Decision / Approval 不可变追加，Waiver 逐条绑定 Finding 和原报告。后端接口包括 Candidate 列表 / 详情、Review Decision、Publish、Release History 和 Rollback；所有写接口要求登录态 CSRF 校验，并在 SQLite 写事务内重新检查当前角色和基线。
+
+一个 Review Decision 包含：
 
 - decision：approve / reject / request_changes
 - principal_id、created_at、reason
@@ -496,7 +498,7 @@ policy_version
 - 绑定的报告 ID 集合和报告摘要
 - target_visibility；若扩大到 kb_readers，还需 declassification 权限和理由
 
-Review Decision / Approval 必须不可变地复制 Review Round 的 `base_release_sequence`、Candidate、两个 Revision Set ID、Dependency Manifest ID、Visibility Manifest ID 和报告摘要，不能只保存一个 approve 状态。若 target_visibility 为 `kb_readers`，Approval 还必须绑定该次 declassification 的目标范围、授权人和理由。批准前服务端重新检查所有硬门禁、报告绑定、Base Snapshot 与 Base Release Sequence 是否仍有效、审核人权限和目标读者范围。审核人必须持有 Candidate Dependency Manifest 中全部 Raw Source 的当前 `raw.read` Grant；对可用的 Evidence Revision，Source Verification 必须已按精确 Revision 核验。若某条 non-critical Evidence 因 `REVISION_UNAVAILABLE` 无法读取，审核人可以在保有该 Source 当前 Grant 的前提下查看不可用诊断并逐项 Waiver，不要求其读取不存在的 Revision；这不适用于 `RAW_ACCESS_DENIED` 或 `RETRYABLE_ERROR`。Dependency Reduction 还必须具有 `kb.dependency.reduce`，并实际读取被移除依赖对应的精确历史 Revision 与最终 Candidate 文件；历史内容不可用时不得批准缩减。扩大到 `kb_readers` 时还必须有 `kb.declassify`，且相关 Evidence 不得依赖 Waiver。客户端展示的 PASS 不能替代服务端复核。
+Review Decision / Approval 必须不可变地复制 Review Round 的 `base_release_sequence`、Candidate、两个 Revision Set ID、Dependency Manifest ID、Visibility Manifest ID、报告 ID 集合及报告摘要，不能只保存一个 approve 状态。若 target_visibility 为 `kb_readers`，Approval 还必须绑定该次 declassification 的目标范围、授权人和理由。批准前服务端重新检查所有硬门禁、报告绑定、Base Snapshot 与 Base Release Sequence 是否仍有效、审核人权限和目标读者范围。审核人必须持有 Candidate Dependency Manifest 中全部 Raw Source 的当前 `raw.read` Grant；对可用的 Evidence Revision，Source Verification 必须已按精确 Revision 核验。若某条 non-critical Evidence 因 `REVISION_UNAVAILABLE` 无法读取，审核人可以在保有该 Source 当前 Grant 的前提下查看不可用诊断并逐项 Waiver，不要求其读取不存在的 Revision；这不适用于 `RAW_ACCESS_DENIED` 或 `RETRYABLE_ERROR`。Dependency Reduction 还必须具有 `kb.dependency.reduce`，并实际读取被移除依赖对应的精确历史 Revision 与最终 Candidate 文件；历史内容不可用时不得批准缩减。扩大到 `kb_readers` 时还必须有 `kb.declassify`，且相关 Evidence 不得依赖 Waiver。客户端展示的 PASS 不能替代服务端复核。
 
 
 
@@ -616,14 +618,14 @@ Rollback 创建新的 Release Event，action=rollback，记录 from / to、操�
 | candidates | candidate_id、job_id、base_snapshot、base_release_sequence、candidate_snapshot、job_input_revision_set、candidate_evidence_revision_set、dependency_manifest_id、visibility_manifest_id、status | SQLite | Candidate Service |
 | validation_reports | report_id、type、base、candidate、job_input_revision_set、candidate_evidence_revision_set、dependency_manifest_id、visibility_manifest_id、path、status | SQLite + artifacts/reports | Validator / Review Worker |
 | review_rounds | candidate_id、round、base_release_sequence、revision_set_ids、dependency_manifest_id、visibility_manifest_id、report_set、policy_version、status | SQLite | Review Service |
-| review_decisions | approval_id、decision、principal、base_release_sequence、candidate_id、revision_set_ids、dependency_manifest_id、visibility_manifest_id、target_visibility_scope、reason、waivers、dependency_reduction_approvals、created_at | SQLite | Review Service |
+| review_decisions | decision_id、approval_id、decision、principal、base_release_sequence、candidate_id、revision_set_ids、dependency_manifest_id、visibility_manifest_id、report_set、report_summary、target_visibility_scope、reason、evidence_classifications、waivers、dependency_reduction_approvals、idempotency_key、created_at | SQLite（append-only） | Review Service |
 | release_events | release_id、sequence、from、to、target_visibility_manifest_id、rollback_target_release_id、base_release_sequence、action、actor、reason | SQLite | Publish Service |
 | kb_principal_grants | principal、kb_id、role | SQLite | Admin Service |
 | raw_source_grants | principal、kb_id、source_id、permission | SQLite | Admin Service |
 | audit_events | actor、action、resource、reason、request_id、created_at | SQLite append-only | Control Plane |
 | snapshot_indexes | kb_id、snapshot_id、index_type、version、status、path | SQLite + indexes/ | Index Builder |
 
-既有 runs、run_events、chat_sessions、chat_turns、browser_identities 保留给 Query / DeepQuery 和历史会话。新 Job 表不复用 Run 的状态字段。所有新控制面元数据与旧 Run 表共用实例 SQLite，便于在一个事务内校验 Head、Candidate、Approval 和 Release。当前 RunStore schema 为 v10，迁移链支持既有 v3 / v4 / v5 / v6 / v7 / v8 / v9 数据升级；本 PR 新增 v9 → v10 的 Snapshot / Manifest / Head / initial_import 幂等记录迁移。迁移前停止 API / Worker、备份数据库，升级失败必须整体回滚，不能自动创建空库覆盖旧数据。
+既有 runs、run_events、chat_sessions、chat_turns、browser_identities 保留给 Query / DeepQuery 和历史会话。新 Job 表不复用 Run 的状态字段。所有新控制面元数据与旧 Run 表共用实例 SQLite，便于在一个事务内校验 Head、Candidate、Approval 和 Release。当前 RunStore schema 为 v12，迁移链支持既有 v3 / v4 / v5 / v6 / v7 / v8 / v9 / v10 / v11 数据升级；v9 → v10 新增 Snapshot / Manifest / Head / initial_import 幂等记录，v11 → v12 新增 Review Round / Decision，并为 Review Decision 与 Release Event 增加不可变保护。迁移前停止 API / Worker、备份数据库，升级失败必须整体回滚，不能自动创建空库覆盖旧数据。
 
 ## 11. Phase 0 场景走查
 

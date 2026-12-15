@@ -141,7 +141,7 @@ class RunStore:
                 version = int(connection.execute("PRAGMA user_version").fetchone()[0])
                 if version not in {0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}:
                     raise RunStoreError(f"Run Store schema {version} 不支持直接升级；请先备份并使用 v3 版本升级")
-                if version not in {4, 5, 6, 7, 8, 9, 10, 11}:
+                if version not in {4, 5, 6, 7, 8, 9, 10, 11, 12}:
                     table = "runs_v4" if version == 3 else "runs"
                     connection.execute(f"""CREATE TABLE {table} (
                         run_id TEXT PRIMARY KEY, knowledge_base_id TEXT NOT NULL,
@@ -446,6 +446,7 @@ class RunStore:
             dependency_manifest_id TEXT NOT NULL,
             visibility_manifest_id TEXT NOT NULL,
             report_set_json TEXT NOT NULL,
+            report_summary_json TEXT NOT NULL,
             target_visibility_scope TEXT NOT NULL CHECK (
                 target_visibility_scope IN ('source_intersection','kb_readers')
             ),
@@ -453,6 +454,7 @@ class RunStore:
             evidence_classifications_json TEXT NOT NULL,
             waivers_json TEXT NOT NULL,
             ai_review_acknowledgements_json TEXT NOT NULL,
+            dependency_reduction_approvals_json TEXT NOT NULL DEFAULT '[]',
             idempotency_key TEXT NOT NULL,
             request_digest TEXT NOT NULL,
             created_at TEXT NOT NULL,
