@@ -151,6 +151,7 @@ def test_schema_v6_upgrade_adds_job_tables_without_rewriting_chat_data(tmp_path)
 
     with sqlite3.connect(database) as connection:
         for table in (
+            "review_decisions", "review_rounds",
             "principal_permissions", "raw_source_grants", "principal_kb_roles", "audit_events",
             "auth_sessions", "auth_login_attempts", "users",
             "validation_reports", "candidates", "freeze_intents",
@@ -165,7 +166,7 @@ def test_schema_v6_upgrade_adds_job_tables_without_rewriting_chat_data(tmp_path)
 
     assert upgraded.get_chat(chat["chat_id"])["snapshot_id"] == "a" * 64
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 11
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 12
         tables = {
             row[0] for row in connection.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'"
@@ -176,7 +177,7 @@ def test_schema_v6_upgrade_adds_job_tables_without_rewriting_chat_data(tmp_path)
             "freeze_intents", "candidates", "validation_reports",
             "snapshots", "snapshot_dependency_manifests",
             "snapshot_visibility_manifests", "knowledge_base_heads",
-            "release_events", "initial_import_requests",
+            "release_events", "initial_import_requests", "review_rounds", "review_decisions",
         } <= tables
 
 

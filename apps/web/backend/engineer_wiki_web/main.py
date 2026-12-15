@@ -1061,6 +1061,11 @@ def list_review_candidates(
         return {"knowledge_base_id": knowledge_base_id, "candidates": candidates}
     except AuthorizationDenied as error:
         raise _authorization_error(error) from error
+    except SnapshotError as error:
+        raise HTTPException(
+            status_code=error.status_code,
+            detail={"code": error.code, "message": str(error)},
+        ) from error
     except (RunStoreError, OSError, sqlite3.Error) as error:
         raise _run_store_http_error(error) from error
 

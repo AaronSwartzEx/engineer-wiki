@@ -301,13 +301,21 @@ class PublicationService:
         unknown_paths = dependency.get("unknown_paths")
         path_dependencies = dependency.get("path_dependencies")
         evidence_set = dependency.get("candidate_evidence_revision_set")
+        evidence_set_id = dependency.get("candidate_evidence_revision_set_id")
         if (
             not isinstance(source_ids, list)
+            or any(not isinstance(item, str) or not item for item in source_ids)
             or source_ids != sorted(set(source_ids))
             or not isinstance(unknown_paths, list)
             or not isinstance(path_dependencies, list)
-            or not isinstance(evidence_set, list)
-            or dependency.get("candidate_evidence_revision_set_id") != _json_digest(evidence_set)
+            or (
+                evidence_set is not None
+                and (
+                    not isinstance(evidence_set, list)
+                    or evidence_set_id != _json_digest(evidence_set)
+                )
+            )
+            or (evidence_set is None and evidence_set_id is not None)
         ):
             raise SnapshotError(
                 "Dependency Manifest 内容结构或 Evidence Revision Set 无效。",
