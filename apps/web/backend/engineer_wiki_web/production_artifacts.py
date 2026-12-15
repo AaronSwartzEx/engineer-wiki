@@ -58,10 +58,10 @@ def _source_catalog_digest(source_catalog) -> str:
 
 def _read_snapshot_manifest(service: SnapshotService, knowledge_base_id: str, snapshot_id: str) -> dict:
     paths = service._artifact_paths(knowledge_base_id, snapshot_id)
+    service._assert_safe_artifact_path(paths["snapshot"], expect_directory=True)
     manifest_path = paths["snapshot"] / "manifest.json"
     relative = manifest_path.relative_to(service.workspace_root).as_posix()
     manifest = service._read_artifact_json(relative)
-    service._assert_safe_artifact_path(paths["snapshot"], expect_directory=True)
     if manifest.get("snapshot_id") != snapshot_id or manifest.get("snapshot_scheme") != "wiki-inventory-v1":
         raise SnapshotError("Snapshot Manifest 与请求的内容版本不匹配。", "ARTIFACT_CORRUPT", 503)
     _, _, actual_snapshot, _, _ = service._inventory(paths["snapshot"] / "wiki")
