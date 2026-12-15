@@ -2300,7 +2300,6 @@ def get_deepquery_evidence_preview(
         raise HTTPException(status_code=404, detail={"code": "EVIDENCE_NOT_FOUND"})
     if run["execution_status"] != "completed" or not isinstance(run.get("query_result"), dict):
         raise HTTPException(status_code=409, detail={"code": "EVIDENCE_NOT_READY"})
-    _require_run_access(principal, store, run)
     citations = run["query_result"].get("citations", [])
     citation = next(
         (item for item in citations
@@ -2310,6 +2309,7 @@ def get_deepquery_evidence_preview(
     )
     if citation is None:
         raise HTTPException(status_code=404, detail={"code": "EVIDENCE_NOT_FOUND"})
+    _require_run_access(principal, store, run)
     _, current_kb = _load_reader_knowledge_base(run["knowledge_base_id"], principal)
     config = store.get_run_config_snapshot(run_id, owner_id=principal.principal_id)
     raw_sources = config.get("raw_sources")
