@@ -48,7 +48,7 @@ def test_schema_v9_adds_authorization_tables_and_preserves_auth_data(tmp_path):
 
     reopened = RunStore(database)
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 9
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 10
         assert connection.execute(
             "SELECT COUNT(*) FROM users WHERE user_id=?", (admin["user_id"],)
         ).fetchone()[0] == 1
