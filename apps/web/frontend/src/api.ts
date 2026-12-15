@@ -257,6 +257,8 @@ export type QueryOutcome = 'PASS' | 'PARTIAL' | 'BLOCKED' | 'FAIL';
 
 export interface QueryRun {
   run_id: string;
+  wiki_snapshot_id?: string | null;
+  visibility_manifest_id?: string | null;
   created_at?: string;
   request: { input: { question: string; snapshot_id: string; chat_id: string } };
   execution_status: 'queued' | 'starting' | 'running' | 'cancel_requested' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
@@ -319,6 +321,8 @@ export async function fetchHistoricalRunCitation(
 
 export interface DeepQueryCitation {
   evidence_id: string;
+  wiki_snapshot_id?: string;
+  visibility_manifest_id?: string;
   source_id: string;
   revision: string;
   path: string;
@@ -335,6 +339,7 @@ export interface DeepQueryCitation {
 
 export interface DeepQueryResult {
   outcome: QueryOutcome;
+  visibility_manifest_id?: string;
   answer: string;
   citations: DeepQueryCitation[];
   evidence_contract_version: number;
@@ -357,6 +362,8 @@ export interface DeepQueryResult {
 
 export interface DeepQueryRun {
   run_id: string;
+  wiki_snapshot_id?: string | null;
+  visibility_manifest_id?: string | null;
   operation: 'deepquery';
   request: { input: { question: string; snapshot_id: string; parent_run_id?: string | null } };
   created_at?: string;
