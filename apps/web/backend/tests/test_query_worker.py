@@ -47,7 +47,12 @@ def _setup(tmp_path):
     auth = LocalAuthStore(store)
     admin_user = auth.create_initial_admin("wiki.admin", "correct horse battery staple")
     admin = Principal.from_user(admin_user)
-    user = auth.create_user("wiki.worker", "worker account password")
+    user = auth.create_user(
+        "wiki.worker",
+        "worker account password",
+        actor_principal_id=admin.principal_id,
+        reason="Automated worker test account",
+    )
     principal = Principal.from_user(user)
     AuthorizationStore(store).grant_role(
         admin, user["user_id"], kb.knowledge_base_id, "reader", "Query worker test"
