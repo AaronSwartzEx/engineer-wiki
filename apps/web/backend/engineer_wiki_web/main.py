@@ -928,11 +928,6 @@ def reimport_knowledge_base(
                     "CANDIDATE_CLASSIFICATION_INVALID",
                     422,
                 )
-        requires_declassification = bool(knowledge_base.raw_sources) and any(
-            not source_ids for source_ids in payload.file_classifications.values()
-        )
-        if requires_declassification:
-            _require_kb_permission(principal, knowledge_base_id, "kb.declassify")
         _require_raw_source_grants(principal, knowledge_base)
 
         catalog = None
@@ -990,6 +985,16 @@ def reimport_knowledge_base(
                         "CANDIDATE_CLASSIFICATION_REQUIRED",
                         422,
                     )
+                candidate_classifications = {
+                    item["path"]: item.get("classification")
+                    for item in candidate_dependency.get("path_dependencies", [])
+                }
+                requires_declassification = bool(knowledge_base.raw_sources) and any(
+                    not source_ids and candidate_classifications.get(path) == "declared_non_raw"
+                    for path, source_ids in payload.file_classifications.items()
+                )
+                if requires_declassification:
+                    _require_kb_permission(principal, knowledge_base_id, "kb.declassify")
                 base_raw_ids = set(head["dependency_manifest"].get("raw_source_ids", []))
                 candidate_raw_ids = set(candidate_dependency.get("raw_source_ids", []))
                 path_reductions = find_dependency_reductions(
@@ -1056,7 +1061,7 @@ def reimport_knowledge_base(
                 import_fingerprint = hashlib.sha256(
                     b"engineer-wiki-platform-snapshot-import-v1"
                 ).hexdigest()
-                job, job_created = jobs.create_job(
+                job, _ = jobs.create_job(
                     job_request,
                     owner_id=principal.principal_id,
                     raw_source_ids=raw_source_ids,
@@ -1108,6 +1113,7 @@ def reimport_knowledge_base(
                     raw_source_ids=raw_source_ids,
                     candidate_id=candidate_id,
                     snapshot_id=source_snapshot_id,
+                    requires_declassification=requires_declassification,
                 )
                 if begun.get("candidate") is not None:
                     return {
@@ -1142,6 +1148,7 @@ def reimport_knowledge_base(
                             begun["worker_id"],
                             raw_source_ids=raw_source_ids,
                             lease_seconds=3600,
+                            requires_declassification=requires_declassification,
                         )
                         last_heartbeat = time.monotonic()
 
@@ -1186,6 +1193,7 @@ def reimport_knowledge_base(
                         snapshot_id=frozen["snapshot_id"],
                         candidate_evidence_revision_set_id=frozen["candidate_evidence_revision_set_id"],
                         dependency_manifest_id=frozen["dependency_manifest"]["dependency_manifest_id"],
+                        requires_declassification=requires_declassification,
                         visibility_manifest_id=frozen["visibility_manifest"]["visibility_manifest_id"],
                     )
                 except Exception as error:
@@ -1204,7 +1212,7 @@ def reimport_knowledge_base(
                     "visibility_mode": frozen["visibility_manifest"]["visibility_mode"],
                     "classification": frozen["dependency_manifest"]["counts"],
                     "intent_state": "FROZEN",
-                    "created": bool(job_created and begun["created"]),
+                    "created": bool(begun["created"]),
                     "runner_available": jobs.worker_available(),
                     "message": (
                         "人工 Wiki 已冻结为不可变 Candidate Snapshot，等待 Worker Reconciler 完成 Lint、Evidence 和 AI Review 报告；不会启动 Ingest / Update 生产 Agent，也不会直接发布。"

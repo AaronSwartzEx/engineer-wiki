@@ -358,6 +358,8 @@ class ProductionJobStore:
         actor: Principal,
         knowledge_base_id: str,
         raw_source_ids: list[str],
+        *,
+        requires_declassification: bool = False,
     ) -> None:
         user = connection.execute(
             "SELECT enabled FROM users WHERE user_id=?",
@@ -375,6 +377,15 @@ class ProductionJobStore:
             for row in roles
         ):
             raise AuthorizationDenied("kb.import")
+        if requires_declassification:
+            grant = connection.execute(
+                """SELECT 1 FROM principal_permissions
+                   WHERE principal_id=? AND knowledge_base_id=?
+                     AND permission='kb.declassify' AND revoked_at IS NULL""",
+                (actor.principal_id, knowledge_base_id),
+            ).fetchone()
+            if grant is None:
+                raise AuthorizationDenied("kb.declassify")
         for source_id in raw_source_ids:
             grant = connection.execute(
                 """SELECT 1 FROM raw_source_grants
@@ -414,6 +425,7 @@ class ProductionJobStore:
         raw_source_ids: Iterable[str],
         candidate_id: str,
         snapshot_id: str,
+        requires_declassification: bool = False,
     ) -> dict:
         """Persist a PREPARING intent before copying a manually edited Wiki."""
         snapshot = _valid_hash(snapshot_id, "snapshot_id")
@@ -438,6 +450,7 @@ class ProductionJobStore:
                 raise RunStateConflict("Import Job Raw Source 绑定不一致。", "IMPORT_BINDING_MISMATCH")
             self._require_import_access(
                 connection, actor, job["knowledge_base_id"], source_ids,
+                requires_declassification=requires_declassification,
             )
             candidate = connection.execute(
                 "SELECT * FROM candidates WHERE job_id=?",
@@ -532,6 +545,7 @@ class ProductionJobStore:
         *,
         raw_source_ids: Iterable[str],
         lease_seconds: int = 3600,
+        requires_declassification: bool = False,
     ) -> bool:
         if not _WORKER_ID_RE.fullmatch(worker_id):
             raise ValueError("worker_id 格式无效")
@@ -556,6 +570,7 @@ class ProductionJobStore:
                 raise RunNotFound("Import Job 不存在")
             self._require_import_access(
                 connection, actor, job["knowledge_base_id"], source_ids,
+                requires_declassification=requires_declassification,
             )
             attempt = self._get_attempt_row(connection, intent["attempt_id"])
             if (
@@ -591,6 +606,7 @@ class ProductionJobStore:
         candidate_evidence_revision_set_id: str,
         dependency_manifest_id: str,
         visibility_manifest_id: str,
+        requires_declassification: bool = False,
     ) -> dict:
         snapshot = _valid_hash(snapshot_id, "snapshot_id")
         evidence_set = _valid_hash(
@@ -617,6 +633,7 @@ class ProductionJobStore:
                 raise RunStateConflict("Import Job Raw Source 绑定不一致。", "IMPORT_BINDING_MISMATCH")
             self._require_import_access(
                 connection, actor, job["knowledge_base_id"], source_ids,
+                requires_declassification=requires_declassification,
             )
             expected = {
                 "snapshot_id": snapshot,
