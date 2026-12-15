@@ -760,11 +760,86 @@ class RunStore:
         row = self._get_row(connection, parent_run_id, owner_id)
         if row["operation"] != "deepquery" or row["knowledge_base_id"] != knowledge_base_id:
             raise RunStateConflict("追问必须引用同一知识库的 DeepQuery 调查", "DEEPQUERY_PARENT_INVALID")
-        if row["execution_status"] != "completed" or not row["query_result_json"]:
-            raise RunStateConflict("只能基于已完成的 DeepQuery 结果继续追问", "DEEPQUERY_PARENT_NOT_READY")
-        result = json.loads(row["query_result_json"])
-        if result.get("wiki_snapshot_id") != snapshot_id:
-            raise RunStateConflict("追问必须沿用上轮 Wiki Snapshot；快照变化后请新建调查", "DEEPQUERY_PARENT_SNAPSHOT_CHANGED")
+
+        raw_source_ids: set[str] = set()
+
+        def collect_raw_sources(parent_row: sqlite3.Row) -> dict:
+            if parent_row["execution_status"] != "completed" or not parent_row["query_result_json"]:
+                raise RunStateConflict(
+                    "只能基于已完成的 DeepQuery 结果继续追问",
+                    "DEEPQUERY_PARENT_NOT_READY",
+                )
+            parent_result = json.loads(parent_row["query_result_json"])
+            if parent_result.get("wiki_snapshot_id") != snapshot_id:
+                raise RunStateConflict(
+                    "追问必须沿用整条调查链的 Wiki Snapshot；快照变化后请新建调查",
+                    "DEEPQUERY_PARENT_SNAPSHOT_CHANGED",
+                )
+
+            config = json.loads(parent_row["config_snapshot_json"])
+            configured_sources = config.get("raw_sources")
+            authorization = config.get("_authorization")
+            if not isinstance(configured_sources, list) or not configured_sources:
+                raise RunStateConflict(
+                    "上轮 DeepQuery 缺少固定的 Raw Source 配置",
+                    "DEEPQUERY_PARENT_AUTHORIZATION_MISSING",
+                )
+            configured_ids = []
+            for source in configured_sources:
+                source_id = source.get("id") if isinstance(source, dict) else None
+                if not isinstance(source_id, str) or not source_id:
+                    raise RunStateConflict(
+                        "上轮 DeepQuery Raw Source 配置无效",
+                        "DEEPQUERY_PARENT_AUTHORIZATION_INVALID",
+                    )
+                configured_ids.append(source_id)
+            if (
+                len(set(configured_ids)) != len(configured_ids)
+                or not isinstance(authorization, dict)
+                or authorization.get("principal_id") != parent_row["owner_id"]
+            ):
+                raise RunStateConflict(
+                    "上轮 DeepQuery 缺少有效的 Principal 授权快照",
+                    "DEEPQUERY_PARENT_AUTHORIZATION_MISSING",
+                )
+
+            pinned_ids = authorization.get("raw_source_ids")
+            if (
+                not isinstance(pinned_ids, list)
+                or not pinned_ids
+                or not all(isinstance(item, str) and item for item in pinned_ids)
+                or len(set(pinned_ids)) != len(pinned_ids)
+                or set(pinned_ids) != set(configured_ids)
+            ):
+                raise RunStateConflict(
+                    "上轮 DeepQuery Raw 授权快照无效",
+                    "DEEPQUERY_PARENT_AUTHORIZATION_INVALID",
+                )
+
+            result_sources = parent_result.get("raw_sources")
+            if not isinstance(result_sources, list) or not result_sources:
+                raise RunStateConflict(
+                    "上轮 DeepQuery 缺少 Raw 授权来源记录，不能继续追问",
+                    "DEEPQUERY_PARENT_AUTHORIZATION_MISSING",
+                )
+            result_ids = []
+            for source in result_sources:
+                source_id = source.get("source_id") if isinstance(source, dict) else None
+                if not isinstance(source_id, str) or not source_id:
+                    raise RunStateConflict(
+                        "上轮 DeepQuery Raw 授权来源记录无效",
+                        "DEEPQUERY_PARENT_AUTHORIZATION_INVALID",
+                    )
+                result_ids.append(source_id)
+            if len(set(result_ids)) != len(result_ids) or set(result_ids) != set(pinned_ids):
+                raise RunStateConflict(
+                    "上轮 DeepQuery 结果与固定 Raw Source 授权不一致",
+                    "DEEPQUERY_PARENT_AUTHORIZATION_INVALID",
+                )
+            raw_source_ids.update(result_ids)
+            return parent_result
+
+        result = collect_raw_sources(row)
         depth = 1
         current = json.loads(row["request_json"]).get("input", {}).get("parent_run_id")
         while current:
@@ -774,20 +849,23 @@ class RunStore:
             ancestor = self._get_row(connection, current, row["owner_id"])
             if ancestor["operation"] != "deepquery" or ancestor["knowledge_base_id"] != knowledge_base_id:
                 raise RunStateConflict("DeepQuery 调查链包含无效的上轮记录", "DEEPQUERY_PARENT_INVALID")
+            collect_raw_sources(ancestor)
             current = json.loads(ancestor["request_json"]).get("input", {}).get("parent_run_id")
         return {
             "run_id": row["run_id"],
             "question": json.loads(row["request_json"])["input"]["question"],
             "outcome": row["outcome"],
             "result": result,
+            "raw_source_ids": sorted(raw_source_ids),
         }
 
     def get_deepquery_parent_context(
         self, parent_run_id: str, knowledge_base_id: str, snapshot_id: str,
+        *, owner_id: str,
     ) -> dict:
         with self._connection() as connection:
             return self._validate_deepquery_parent(
-                connection, parent_run_id, knowledge_base_id, snapshot_id,
+                connection, parent_run_id, knowledge_base_id, snapshot_id, owner_id,
             )
 
     def create_deepquery_run(
