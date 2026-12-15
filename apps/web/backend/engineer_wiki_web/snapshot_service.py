@@ -1043,7 +1043,9 @@ class SnapshotService:
             raise SnapshotError("历史 Wiki 版本绑定缺失。", "HISTORICAL_VISIBILITY_UNAVAILABLE", 403)
         with self.run_store._connection() as connection:
             visibility_row = connection.execute(
-                """SELECT v.*,d.manifest_path AS dependency_manifest_path
+                """SELECT v.*,d.manifest_path AS dependency_manifest_path,
+                          d.dependency_manifest_id AS joined_dependency_manifest_id,
+                          d.classification_status AS dependency_classification_status
                    FROM snapshot_visibility_manifests v
                    JOIN snapshot_dependency_manifests d
                      ON d.knowledge_base_id=v.knowledge_base_id
@@ -1083,7 +1085,10 @@ class SnapshotService:
             or visibility.get("snapshot_id") != snapshot_id
             or dependency.get("snapshot_id") != snapshot_id
             or dependency.get("dependency_manifest_id") != visibility.get("dependency_manifest_id")
+            or visibility_row["joined_dependency_manifest_id"] != visibility.get("dependency_manifest_id")
             or _json_digest(dependency_payload) != visibility.get("dependency_manifest_id")
+            or visibility_row["classification_status"] != visibility.get("classification_status")
+            or visibility_row["dependency_classification_status"] != dependency.get("classification_status")
             or visibility.get("classification_status") != dependency.get("classification_status")
             or not isinstance(source_ids, list)
             or any(not isinstance(source_id, str) or not source_id for source_id in source_ids)
