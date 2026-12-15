@@ -324,3 +324,23 @@ def test_source_intersection_head_does_not_require_declassification_approval(tmp
     assert result["visibility_mode"] == "source_intersection"
     assert head is not None
     assert head["visibility_manifest"]["visibility_mode"] == "source_intersection"
+
+
+
+def test_historical_visibility_bundle_requires_exact_snapshot_pair(tmp_path):
+    service, _, kb, admin, _ = _service(tmp_path)
+    imported = service.import_initial(
+        kb, admin, _request("historical-binding-001", {"index.md": []})
+    )
+
+    bundle = service.get_visibility_bundle(
+        "demo", imported["snapshot_id"], imported["visibility_manifest_id"]
+    )
+    assert bundle["visibility_manifest"]["visibility_manifest_id"] == imported["visibility_manifest_id"]
+    assert bundle["dependency_manifest"]["snapshot_id"] == imported["snapshot_id"]
+
+    with pytest.raises(SnapshotError) as error:
+        service.get_visibility_bundle(
+            "demo", "f" * 64, imported["visibility_manifest_id"]
+        )
+    assert error.value.code == "HISTORICAL_VISIBILITY_INVALID"
