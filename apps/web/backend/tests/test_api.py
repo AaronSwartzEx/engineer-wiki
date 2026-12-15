@@ -344,7 +344,7 @@ def test_graph_endpoint_returns_404_for_unknown_knowledge_base(tmp_path, monkeyp
 def _prepare_run_api(tmp_path, monkeypatch):
     _write_search_config(tmp_path, monkeypatch)
     wiki = tmp_path / "knowledge/wiki"
-    wiki.mkdir(parents=True)
+    wiki.mkdir(parents=True, exist_ok=True)
     (wiki / "index.md").write_text("# Wiki", encoding="utf-8")
     from test_auth_helpers import authenticated_client
     return authenticated_client(tmp_path)
