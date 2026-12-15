@@ -145,6 +145,7 @@ def _make_candidate(
     ):
         snapshot_service._ensure_directory(directory)
     snapshot_root = paths["snapshot"]
+    snapshot_root.mkdir(parents=True, exist_ok=True)
     wiki_root = snapshot_root / "wiki"
     wiki_root.mkdir()
     shutil.copy2(candidate_source / "index.md", wiki_root / "index.md")

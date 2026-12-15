@@ -707,8 +707,6 @@ class RunStore:
             job_id TEXT NOT NULL UNIQUE REFERENCES production_jobs(job_id),
             base_snapshot_id TEXT NOT NULL,
             base_release_sequence INTEGER NOT NULL CHECK (base_release_sequence >= 1),
-            base_dependency_manifest_id TEXT NOT NULL,
-            base_visibility_manifest_id TEXT NOT NULL,
             candidate_snapshot_id TEXT NOT NULL,
             job_input_revision_set_id TEXT NOT NULL,
             candidate_evidence_revision_set_id TEXT NOT NULL,

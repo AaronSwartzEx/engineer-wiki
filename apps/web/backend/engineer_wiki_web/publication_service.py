@@ -1415,7 +1415,7 @@ class PublicationService:
             target["to_snapshot_id"],
             target["target_visibility_manifest_id"],
         )
-        if target_bundle["visibility"]["visibility_mode"] not in {"source_intersection", "kb_readers"}:
+        if target_bundle["visibility_manifest"]["visibility_mode"] not in {"source_intersection", "kb_readers"}:
             raise RunStateConflict("不能回滚到 quarantined Release。", "VISIBILITY_MANIFEST_INVALID")
 
         request_digest = _json_digest({
