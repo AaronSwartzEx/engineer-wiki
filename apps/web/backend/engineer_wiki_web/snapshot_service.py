@@ -571,6 +571,23 @@ class SnapshotService:
                 configured_sources,
                 request.file_classifications,
             )
+            visibility_mode = visibility_payload["visibility_mode"]
+            if visibility_mode == "kb_readers" and not acl.has_kb_permission(
+                actor, knowledge_base.knowledge_base_id, "kb.declassify"
+            ):
+                raise SnapshotError(
+                    "将初始知识库内容开放给全部 KB Reader 需要 kb.declassify 授权。",
+                    "KB_DECLASSIFY_REQUIRED",
+                    403,
+                )
+            if visibility_mode == "source_intersection":
+                for source_id in dependency_payload["raw_source_ids"]:
+                    if not acl.has_raw_read(actor, knowledge_base.knowledge_base_id, source_id):
+                        raise SnapshotError(
+                            f"导入者缺少 Raw Source 读取授权：{source_id}",
+                            "RAW_ACCESS_DENIED",
+                            403,
+                        )
             dependency_payload["snapshot_id"] = snapshot_id
             dependency_id = _json_digest(dependency_payload)
             dependency_manifest = {
