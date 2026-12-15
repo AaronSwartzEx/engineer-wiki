@@ -1358,6 +1358,7 @@ class PublicationService:
 
     def _prepare_snapshot_search_index(self, snapshot_id: str) -> dict:
         """Build the required immutable Search index before changing the Head."""
+        from .graph import build_graph
         from .reader import load_snapshot_data
         from .search import prepare_search_index
 
@@ -1372,9 +1373,17 @@ class PublicationService:
                 "SNAPSHOT_INDEX_MISMATCH",
                 503,
             )
-        return prepare_search_index(
+        search_index = prepare_search_index(
             indexed_kb, self.snapshot.workspace_root, indexed_snapshot
         )
+        graph_index = build_graph(indexed_kb, indexed_snapshot)
+        if graph_index.get("snapshot_id") != snapshot_id:
+            raise SnapshotError(
+                "待发布 Snapshot Graph Index 与 Head 版本不一致。",
+                "SNAPSHOT_INDEX_MISMATCH",
+                503,
+            )
+        return {"search": search_index, "graph": {"snapshot_id": snapshot_id}}
 
     def publish(
         self,
