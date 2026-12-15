@@ -14,7 +14,7 @@ import stat
 import tempfile
 import time
 import uuid
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Callable, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -79,7 +79,6 @@ class ProductionFailure(RuntimeError):
 
 def _safe_relative(value: str, field: str) -> str:
     path = PurePosixPath(value)
-    from pathlib import PureWindowsPath
     windows_path = PureWindowsPath(value)
     if (
         not value
@@ -119,6 +118,11 @@ class ProductionSearchRequest(BaseModel):
     query: str = Field(min_length=1, max_length=256)
     path_prefix: str = Field(default="", max_length=1024)
     max_results: int = Field(default=50, ge=1, le=MAX_SEARCH_RESULTS)
+
+    @field_validator("path_prefix")
+    @classmethod
+    def validate_path_prefix(cls, value: str) -> str:
+        return _safe_relative(value, "Raw search path prefix") if value else ""
 
 
 class ProductionSearchBatch(BaseModel):
