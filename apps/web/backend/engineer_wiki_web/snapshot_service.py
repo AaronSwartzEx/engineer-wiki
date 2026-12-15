@@ -58,6 +58,7 @@ class SnapshotService:
     """Create immutable, content-addressed Wiki snapshots and the initial published Head."""
 
     MAX_FILES = 50_000
+    MAX_ENTRIES = 100_000
     MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024
     POLICY_VERSION = "snapshot-visibility-v1"
 
@@ -140,7 +141,51 @@ class SnapshotService:
                 raise SnapshotError("Artifact Store 路径包含链接、非目录或挂载点。", "ARTIFACT_PATH_UNSAFE", 403)
         return current
 
+    def _preflight_tree(self, root: Path) -> tuple[int, int]:
+        try:
+            root_info = root.lstat()
+        except OSError as error:
+            raise SnapshotError("Wiki Import Source 不存在或不可读取。", "IMPORT_SOURCE_UNAVAILABLE", 422) from error
+        if _is_link_or_reparse(root, root_info) or not stat.S_ISDIR(root_info.st_mode) or is_mount_point(root):
+            raise SnapshotError("Wiki Import Source 必须是普通目录且不能是挂载点。", "IMPORT_PATH_UNSAFE", 422)
+
+        pending = [root]
+        entries_seen = 0
+        file_count = 0
+        total_bytes = 0
+        while pending:
+            directory = pending.pop()
+            try:
+                with os.scandir(directory) as entries:
+                    for entry in entries:
+                        if entry.name == ".git":
+                            continue
+                        path = Path(entry.path)
+                        info = entry.stat(follow_symlinks=False)
+                        entries_seen += 1
+                        if entries_seen > self.MAX_ENTRIES:
+                            raise SnapshotError("Wiki 目录项数量超过导入安全上限。", "IMPORT_TOO_LARGE", 413)
+                        if _is_link_or_reparse(path, info):
+                            raise SnapshotError(f"Wiki 包含链接或 reparse point：{path.name}", "IMPORT_PATH_UNSAFE", 422)
+                        if stat.S_ISDIR(info.st_mode):
+                            if is_mount_point(path):
+                                raise SnapshotError("Wiki 包含跨挂载点目录。", "IMPORT_PATH_UNSAFE", 422)
+                            pending.append(path)
+                        elif stat.S_ISREG(info.st_mode):
+                            file_count += 1
+                            total_bytes += info.st_size
+                            if file_count > self.MAX_FILES or total_bytes > self.MAX_TOTAL_BYTES:
+                                raise SnapshotError("Wiki 文件数量或总大小超过导入安全上限。", "IMPORT_TOO_LARGE", 413)
+                        else:
+                            raise SnapshotError("Wiki 包含特殊文件，拒绝导入。", "IMPORT_PATH_UNSAFE", 422)
+            except SnapshotError:
+                raise
+            except OSError as error:
+                raise SnapshotError("无法安全遍历 Wiki Import Source。", "IMPORT_SOURCE_UNREADABLE", 422) from error
+        return file_count, total_bytes
+
     def _inventory(self, root: Path):
+        _, total_bytes = self._preflight_tree(root)
         validator = self._validator_class()
         try:
             inventory, snapshot_id, directories = validator.inventory_directory(root)
@@ -150,16 +195,6 @@ class SnapshotService:
                 "IMPORT_INVENTORY_BLOCKED",
                 422,
             ) from error
-        if len(inventory) > self.MAX_FILES:
-            raise SnapshotError("Wiki 文件数量超过导入安全上限。", "IMPORT_TOO_LARGE", 413)
-        total_bytes = 0
-        for path, _ in inventory.values():
-            info = path.lstat()
-            if _is_link_or_reparse(path, info) or not stat.S_ISREG(info.st_mode):
-                raise SnapshotError("Wiki 文件清单包含链接或非普通文件。", "IMPORT_PATH_UNSAFE", 422)
-            total_bytes += info.st_size
-        if total_bytes > self.MAX_TOTAL_BYTES:
-            raise SnapshotError("Wiki 总大小超过导入安全上限。", "IMPORT_TOO_LARGE", 413)
         for relative in directories:
             if relative == ".":
                 continue
