@@ -13,7 +13,6 @@ from engineer_wiki_web.production_artifacts import write_report
 from engineer_wiki_web.production_models import ProductionJobCreateRequest
 from engineer_wiki_web.production_store import ProductionJobStore
 from engineer_wiki_web.publication_models import (
-    EvidenceWaiver,
     PublishRequest,
     ReviewDecisionRequest,
     RollbackRequest,
@@ -22,12 +21,18 @@ from engineer_wiki_web.publication_service import PublicationService
 from engineer_wiki_web.run_store import RunStateConflict, RunStore
 from engineer_wiki_web.snapshot_service import (
     InitialImportRequest,
+    SnapshotError,
     SnapshotService,
     _json_digest,
 )
 
 
-def _setup(tmp_path: Path, *, raw_sources: list[dict] | None = None):
+def _setup(
+    tmp_path: Path,
+    *,
+    raw_sources: list[dict] | None = None,
+    initial_raw_dependencies: bool = False,
+):
     wiki = tmp_path / "knowledge" / "wiki"
     wiki.mkdir(parents=True)
     (wiki / "index.md").write_text("# Initial\n\nPublished version one.\n", encoding="utf-8")
@@ -67,7 +72,9 @@ def _setup(tmp_path: Path, *, raw_sources: list[dict] | None = None):
             contract_version="1",
             idempotency_key="initial-publication-test",
             reason="Create initial published Head for publication tests",
-            file_classifications={"index.md": []},
+            file_classifications={
+                "index.md": ["source-a"] if initial_raw_dependencies else [],
+            },
         ),
     )
     return store, knowledge_base, actor, user, acl, snapshot_service, initial
@@ -410,7 +417,19 @@ def test_review_publish_and_rollback_are_idempotent_and_release_sequence_is_mono
         key="one", content_text="Published version two.",
     )
     service = PublicationService(store, tmp_path, kb)
+    detail = service.get_candidate(created["candidate"]["candidate_id"], actor)
+    assert detail["diff"]["summary"]["modified"] == 1
+    assert "Published version two" in detail["diff"]["files"][0]["diff"]
     approval = _approve(service, created["candidate"]["candidate_id"], actor)
+    with store._connection() as connection:
+        decision = connection.execute(
+            "SELECT report_summary_json,base_dependency_manifest_id,base_visibility_manifest_id FROM review_decisions WHERE approval_id=?",
+            (approval["approval_id"],),
+        ).fetchone()
+    summary = json.loads(decision["report_summary_json"])
+    assert summary["lint"]["status"] == "PASS"
+    assert decision["base_dependency_manifest_id"] == detail["candidate"]["base_dependency_manifest_id"]
+    assert decision["base_visibility_manifest_id"] == detail["candidate"]["base_visibility_manifest_id"]
 
     published = service.publish(
         created["candidate"]["candidate_id"],
@@ -631,3 +650,49 @@ def test_review_and_publish_require_separate_explicit_roles(tmp_path):
         ),
     )
     assert published["head"]["release_sequence"] == 2
+
+
+def test_base_raw_visibility_is_enforced_and_dependency_reduction_fails_closed(tmp_path):
+    raw_sources = [{
+        "id": "source-a",
+        "adapter": "filesystem",
+        "location": "raw/source-a",
+    }]
+    store, kb, actor, _, acl, snapshot_service, _ = _setup(
+        tmp_path,
+        raw_sources=raw_sources,
+        initial_raw_dependencies=True,
+    )
+    service = PublicationService(store, tmp_path, kb)
+    reduced = _make_candidate(
+        tmp_path, store, kb, actor, snapshot_service,
+        key="reduce", content_text="Attempt to remove inherited Raw dependency.",
+        raw_evidence=False,
+    )
+    with pytest.raises(SnapshotError) as blocked:
+        service.get_candidate(reduced["candidate"]["candidate_id"], actor)
+    assert blocked.value.code == "DEPENDENCY_REDUCTION_DENIED"
+
+    preserved = _make_candidate(
+        tmp_path, store, kb, actor, snapshot_service,
+        key="preserve", content_text="Keep the inherited Raw dependency.",
+        raw_evidence=True,
+    )
+    reviewer_user = LocalAuthStore(store).create_user(
+        "wiki.no-raw-reviewer", "correct horse battery staple",
+        actor_principal_id=actor.principal_id, reason="Base Raw visibility test",
+    )
+    reviewer = Principal.from_user(reviewer_user)
+    acl.grant_role(
+        actor, reviewer_user["user_id"], "demo", "reviewer",
+        "Base Raw visibility test",
+    )
+    with pytest.raises(AuthorizationDenied):
+        service.get_candidate(preserved["candidate"]["candidate_id"], reviewer)
+
+    acl.grant_raw_read(
+        actor, reviewer_user["user_id"], "demo", "source-a",
+        "Grant exact Base and Candidate Raw visibility",
+    )
+    detail = service.get_candidate(preserved["candidate"]["candidate_id"], reviewer)
+    assert detail["diff"]["summary"]["modified"] == 1

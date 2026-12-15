@@ -102,7 +102,7 @@ Raw Source 的配置 ID、Wiki `sources.yaml` 中的来源记录和 Principal �
 - 增量 Update 必须保留所有仍有内容血缘的历史 Evidence；即使文件被修改、移动、复制、拆分或合并，Base Evidence 仍进入有效 Evidence 集合，除非相应内容已删除且不再被任何保留文件引用，或通过 Dependency Reduction Review 获批缩减。因此该集合可能包含本次 Job 没有读取的历史 Revision。
 - Source Verification 必须按每条 Evidence 的 `(source_id, revision)` 获取精确版本并核验，不能只检查 Job Input Revision Set。Git Adapter 通过完整 Commit SHA 从本地对象库读取；Filesystem Adapter 仅在当前完整文件清单仍与请求 Revision 一致时可重放，不保存历史字节归档。
 - 每次读取历史 Revision 都重新校验当前 Principal 的 `raw.read` Grant，并区分授权状态与内容可用性：当前 Grant 缺失、Source 不在 allow-list 或绑定不匹配，记为 RAW_ACCESS_DENIED，不得伪装成普通历史缺失，也不可 waiver；当前 Grant 有效但精确 Git Commit / Filesystem Revision 已不存在或无法恢复，记为 REVISION_UNAVAILABLE，对应 Evidence 为 unverified，再按关键性执行门禁；临时 Adapter 故障记为 RETRYABLE_ERROR，重试前不可 waiver；Locator / 文件摘要与实际内容矛盾记为 contradicted 并硬阻断。任何情况都不得用最新 Revision 替代。
-- 当前 Worker 将未分类 Evidence 按 critical 处理；任意未核验项均阻断批准。只有后续 Review Decision 明确分类为 non-critical 且满足逐项 Waiver 规则时，才允许 PARTIAL 门禁。
+- 当前 Worker 将未分类 Evidence 按 critical 处理；任意未核验项均阻断批准。Reviewer 必须同时持有 Base 与 Candidate 所涉及 Raw Source 的当前 `raw.read` Grant。Base Raw 依赖缩小目前 fail-closed：在逐项 Dependency Reduction Approval 工作流实现前，不允许通过删除页面或移除引用将历史 Raw 依赖降级为 kb_readers。只有后续 Review Decision 明确分类为 non-critical 且满足逐项 Waiver 规则时，才允许 PARTIAL 门禁。
 - Git Revision 可在本地对象库仍保留时按精确 Commit 重放；Filesystem Revision 若无法长期保留或重建，应明确报告 REVISION_UNAVAILABLE，不得声称已验证。
 
 ### 3.4 Evidence
@@ -487,7 +487,7 @@ ai_review_report_id
 policy_version
 ~~~
 
-审核记录追加保存，不覆盖旧意见。Review Round 固定报告集合与策略版本；Decision / Approval 不可变追加，Waiver 逐条绑定 Finding 和原报告。后端接口包括 Candidate 列表 / 详情、Review Decision、Publish、Release History 和 Rollback；所有写接口要求登录态 CSRF 校验，并在 SQLite 写事务内重新检查当前角色和基线。
+审核记录追加保存，不覆盖旧意见。Review Round 固定 Base Snapshot / Base Dependency / Base Visibility、Candidate Snapshot / Dependency / Visibility、报告集合与策略版本；Decision / Approval 不可变追加并复制上述绑定及报告摘要，Waiver 逐条绑定 Finding 和原报告。后端接口包括 Candidate 列表 / 详情、Base-to-Candidate Markdown Diff、Review Decision、Publish、Release History 和 Rollback；Diff 同时校验 Base 与 Candidate 的 Raw Grant，限制单文件 256 KiB、总 Diff 512 KiB、最多 100 个变更文件。所有写接口要求登录态 CSRF 校验，并在 SQLite 写事务内重新检查当前角色和基线。
 
 一个 Review Decision 包含：
 
@@ -618,7 +618,7 @@ Rollback 创建新的 Release Event，action=rollback，记录 from / to、操�
 | candidates | candidate_id、job_id、base_snapshot、base_release_sequence、candidate_snapshot、job_input_revision_set、candidate_evidence_revision_set、dependency_manifest_id、visibility_manifest_id、status | SQLite | Candidate Service |
 | validation_reports | report_id、type、base、candidate、job_input_revision_set、candidate_evidence_revision_set、dependency_manifest_id、visibility_manifest_id、path、status | SQLite + artifacts/reports | Validator / Review Worker |
 | review_rounds | candidate_id、round、base_release_sequence、revision_set_ids、dependency_manifest_id、visibility_manifest_id、report_set、policy_version、status | SQLite | Review Service |
-| review_decisions | decision_id、approval_id、decision、principal、base_release_sequence、candidate_id、revision_set_ids、dependency_manifest_id、visibility_manifest_id、report_set、report_summary、target_visibility_scope、reason、evidence_classifications、waivers、dependency_reduction_approvals、idempotency_key、created_at | SQLite（append-only） | Review Service |
+| review_decisions | decision_id、approval_id、decision、principal、base_snapshot_id、base_release_sequence、base_dependency_manifest_id、base_visibility_manifest_id、candidate_id、revision_set_ids、dependency_manifest_id、visibility_manifest_id、report_set、report_summary、target_visibility_scope、reason、evidence_classifications、waivers、dependency_reduction_approvals、idempotency_key、created_at | SQLite（append-only） | Review Service |
 | release_events | release_id、sequence、from、to、target_visibility_manifest_id、rollback_target_release_id、base_release_sequence、action、actor、reason | SQLite | Publish Service |
 | kb_principal_grants | principal、kb_id、role | SQLite | Admin Service |
 | raw_source_grants | principal、kb_id、source_id、permission | SQLite | Admin Service |

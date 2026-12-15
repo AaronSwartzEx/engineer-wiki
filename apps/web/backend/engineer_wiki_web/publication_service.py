@@ -450,6 +450,29 @@ class PublicationService:
             candidate["visibility_manifest_id"],
             expected_dependency_manifest_id=candidate["dependency_manifest_id"],
         )
+        base_dependency = base_artifact_bundle["dependency_manifest"]
+        candidate_dependency = artifact_bundle["dependency_manifest"]
+        base_raw_ids = set(base_dependency.get("raw_source_ids", []))
+        candidate_raw_ids = set(candidate_dependency.get("raw_source_ids", []))
+        base_path_dependencies = {
+            item["path"]: set(item.get("raw_source_ids", []))
+            for item in base_dependency.get("path_dependencies", [])
+            if item.get("raw_source_ids")
+        }
+        candidate_path_dependencies = {
+            item["path"]: set(item.get("raw_source_ids", []))
+            for item in candidate_dependency.get("path_dependencies", [])
+        }
+        path_reductions = [
+            path for path, required_sources in base_path_dependencies.items()
+            if not required_sources.issubset(candidate_path_dependencies.get(path, set()))
+        ]
+        if base_raw_ids - candidate_raw_ids or path_reductions:
+            raise SnapshotError(
+                "Candidate 试图删除或缩小 Base 页面 Raw 依赖范围，但尚无可验证的逐项 Dependency Reduction Approval。",
+                "DEPENDENCY_REDUCTION_DENIED",
+                409,
+            )
         if (
             candidate["candidate_evidence_revision_set_id"]
             != artifact_bundle["dependency_manifest"].get("candidate_evidence_revision_set_id")
@@ -618,7 +641,7 @@ class PublicationService:
             if not relative.lower().endswith(".md") or size > max_text_file:
                 return None
             safe_relative = PurePosixPath(relative)
-            if safe_relative.is_absolute() or any(part in {"", ".", ".."} for part in safe_relative.parts):
+            if safe_relative.is_absolute() or "\\" in relative or any(part in {"", ".", ".."} for part in safe_relative.parts):
                 raise SnapshotError("Snapshot Diff 路径不安全。", "SNAPSHOT_PATH_UNSAFE", 503)
             source = root.joinpath(*safe_relative.parts)
             self.snapshot._assert_safe_artifact_path(source, expect_directory=False)
@@ -728,13 +751,17 @@ class PublicationService:
             public_reports[report_type] = public_payload
         return {
             "candidate": {
-                key: bundle["candidate"][key]
-                for key in (
-                    "candidate_id","job_id","knowledge_base_id","operation",
-                    "base_snapshot_id","base_release_sequence","candidate_snapshot_id",
-                    "job_input_revision_set_id","candidate_evidence_revision_set_id",
-                    "dependency_manifest_id","visibility_manifest_id","status","created_at",
-                )
+                **{
+                    key: bundle["candidate"][key]
+                    for key in (
+                        "candidate_id","job_id","knowledge_base_id","operation",
+                        "base_snapshot_id","base_release_sequence","candidate_snapshot_id",
+                        "job_input_revision_set_id","candidate_evidence_revision_set_id",
+                        "dependency_manifest_id","visibility_manifest_id","status","created_at",
+                    )
+                },
+                "base_dependency_manifest_id": bundle["base_dependency_manifest_id"],
+                "base_visibility_manifest_id": bundle["base_visibility_manifest_id"],
             },
             "dependency_manifest": bundle["dependency"],
             "visibility_manifest": bundle["visibility"],
