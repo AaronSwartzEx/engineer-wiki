@@ -288,7 +288,9 @@ def get_snapshot(
     knowledge_base_id: str,
     principal: Principal = Depends(_principal_dependency),
 ) -> dict:
-    settings, knowledge_base = _load_reader_knowledge_base(knowledge_base_id, principal)
+    settings, knowledge_base, head = _load_reader_knowledge_base(
+        knowledge_base_id, principal, include_head=True
+    )
     _require_kb_permission(principal, knowledge_base_id)
     try:
         snapshot = read_snapshot(knowledge_base, settings.workspace_root)
@@ -419,12 +421,22 @@ def graph_pages(
 def get_page(
     knowledge_base_id: str,
     page_id: str,
+    snapshot_id: str | None = Query(None, max_length=128),
     principal: Principal = Depends(_principal_dependency),
 ) -> dict:
-    settings, knowledge_base = _load_reader_knowledge_base(knowledge_base_id, principal)
+    settings, knowledge_base, head = _load_reader_knowledge_base(
+        knowledge_base_id, principal, include_head=True
+    )
     _require_kb_permission(principal, knowledge_base_id)
     try:
-        return read_page(knowledge_base, settings.workspace_root, page_id)
+        page = read_page(knowledge_base, settings.workspace_root, page_id)
+        if snapshot_id is not None and snapshot_id != head["current_snapshot_id"]:
+            raise ReaderError("Wiki 快照已变化，请刷新后重新打开页面", "snapshot_changed")
+        return {
+            **page,
+            "visibility_manifest_id": head["current_visibility_manifest_id"],
+            "release_sequence": head["release_sequence"],
+        }
     except ReaderError as error:
         raise _reader_error(error) from error
 
@@ -438,9 +450,13 @@ def get_asset(
     root_relative: bool = False,
     principal: Principal = Depends(_principal_dependency),
 ) -> Response:
-    settings, knowledge_base = _load_reader_knowledge_base(knowledge_base_id, principal)
+    settings, knowledge_base, head = _load_reader_knowledge_base(
+        knowledge_base_id, principal, include_head=True
+    )
     _require_kb_permission(principal, knowledge_base_id)
     try:
+        if snapshot_id != head["current_snapshot_id"]:
+            raise ReaderError("Wiki 快照已变化，请刷新后重新加载图片", "snapshot_changed")
         content, media_type = read_asset(
             knowledge_base,
             settings.workspace_root,
@@ -454,6 +470,9 @@ def get_asset(
             media_type=media_type,
             headers={
                 "Cache-Control": "no-store",
+                "X-Wiki-Snapshot-ID": head["current_snapshot_id"],
+                "X-Wiki-Visibility-Manifest-ID": head["current_visibility_manifest_id"],
+                "X-Wiki-Release-Sequence": str(head["release_sequence"]),
                 "X-Content-Type-Options": "nosniff",
                 "Cross-Origin-Resource-Policy": "same-origin",
             },
