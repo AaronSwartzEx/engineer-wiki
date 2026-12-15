@@ -192,7 +192,9 @@ def _load_reader_knowledge_base(
     settings, configured = _load_configured_knowledge_base(knowledge_base_id)
     if principal is not None:
         _require_kb_permission(principal, knowledge_base_id)
-    service = SnapshotService(_load_run_store(settings), settings.workspace_root)
+    # Snapshot reads use the durable store even when a route's Query / Run
+    # adapter is replaced by a test double.
+    service = SnapshotService(web_run_store(settings.workspace_root), settings.workspace_root)
     try:
         head = service.get_head(knowledge_base_id)
     except SnapshotError as error:
