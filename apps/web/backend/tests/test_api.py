@@ -145,6 +145,48 @@ def test_initial_import_api_enforces_csrf_and_kb_import_permission(tmp_path, mon
     assert any(event["action"] == "kb.initial_import" for event in audit.json()["events"])
 
 
+def test_published_snapshot_with_raw_evidence_requires_current_raw_grant(tmp_path, monkeypatch):
+    import yaml
+    from test_auth_helpers import authenticated_client
+
+    _use_test_workspace(tmp_path, monkeypatch)
+    wiki = tmp_path / "knowledge/wiki"
+    wiki.mkdir(parents=True, exist_ok=True)
+    (wiki / "index.md").write_text(
+        "# Design\n\nRaw-backed claim[^e1]\n\n"
+        "[^e1]: source=design-docs; revision=0123456789abcdef0123456789abcdef01234567; "
+        "locator=git.line_range(src/design.md#L1-L2)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "design").mkdir()
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump({
+        "schema_version": 1,
+        "workspace_root": ".",
+        "knowledge_bases": [{
+            "knowledge_base_id": "demo",
+            "display_name": "Demo",
+            "path": "knowledge/wiki",
+            "raw_sources": [{
+                "id": "design-docs",
+                "adapter": "filesystem",
+                "location": "design",
+            }],
+        }],
+    }), encoding="utf-8")
+
+    reader = authenticated_client(
+        tmp_path, username="wiki.reader", role="reader", raw_access=False,
+    )
+    denied = reader.get("/api/v1/knowledge-bases/demo/snapshot")
+    assert denied.status_code == 403
+    assert denied.json()["detail"]["code"] == "RAW_ACCESS_DENIED"
+
+    admin = authenticated_client(tmp_path, raw_access=True)
+    allowed = admin.get("/api/v1/knowledge-bases/demo/snapshot")
+    assert allowed.status_code == 200
+    assert allowed.json()["snapshot_id"].startswith("sha256:")
+
+
 def test_reader_uses_the_immutable_published_snapshot_after_source_edits(tmp_path, monkeypatch):
     _write_search_config(tmp_path, monkeypatch)
     source = tmp_path / "knowledge" / "wiki" / "index.md"
