@@ -71,3 +71,8 @@ Locator 必须相对于授权根目录，不能包含绝对路径、路径遍历
 - Evidence 引用 Source ID、filesystem Revision 和原生 Locator。
 - Update 通过新旧文件清单识别新增、修改和删除；范围变化或清单不完整时，扩大检查并披露。
 - DeepQuery 在需要核验或深入调查时读取授权范围内的对应文件；普通 Query 不访问 Raw。
+
+
+## Production Evidence 历史回放边界
+
+Filesystem Revision 是完整文件清单摘要，不是历史内容归档。Production Worker 仅在当前文件清单仍与 Evidence 声明的精确 Revision 一致时读取；源目录变化后无法恢复旧字节时，必须报告 `REVISION_UNAVAILABLE`，不得使用当前文件冒充历史版本。

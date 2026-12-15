@@ -53,6 +53,7 @@ from .production_artifacts import (
 )
 from .production_inputs import job_input_revision_set_id
 from .production_store import ProductionJobStore
+from .production_verification import verify_source_evidence
 from .run_store import (
     IdempotencyConflict,
     RunNotFound,
@@ -731,26 +732,41 @@ class ProductionWorker:
 
         dependency_path = candidate_paths["dependency_dir"] / f"{intent['dependency_manifest_id'].removeprefix('sha256:')}.json"
         dependency = service._read_artifact_json(dependency_path.relative_to(self.root).as_posix())
-        evidence = [
-            {
-                "path": path_item.get("path"),
-                **reference,
-                "reason": "当前 Worker 版本尚未完成该历史 Revision 的内容级回放；不能将 Lint 的语法检查视为来源内容核验。",
+        try:
+            source_report = verify_source_evidence(
+                knowledge_base,
+                self.root,
+                dependency,
+                intent["owner_id"],
+                self.authorization,
+                expected_revision_set_id=intent["candidate_evidence_revision_set_id"],
+                checkpoint=checkpoint,
+            )
+        except (QueryCancelled, HostStopUnconfirmed):
+            raise
+        except Exception as error:
+            logger.warning(
+                "Candidate %s Source Verification 未完成：%s",
+                intent["candidate_id"], type(error).__name__,
+            )
+            source_report = {
+                "status": "BLOCKED",
+                "summary": "来源核验运行时发生错误；候选已保留，但必须阻断批准并重试核验。",
+                "coverage": {"total": 0, "verified": 0, "unverified": 1, "contradicted": 0},
+                "verified_count": 0,
+                "unverified_count": 1,
+                "contradicted_count": 0,
+                "blocked_count": 1,
+                "findings": [{
+                    "path": None,
+                    "status": "unverified",
+                    "failure_code": "RETRYABLE_ERROR",
+                    "reason": f"Source Verification 运行失败（{type(error).__name__}）。",
+                    "criticality": "unclassified",
+                }],
+                "unknown_paths": dependency.get("unknown_paths", []),
+                "approval_blocked": True,
             }
-            for path_item in dependency.get("path_dependencies", [])
-            for reference in path_item.get("evidence_refs", [])
-        ]
-        source_report = {
-            "status": "BLOCKED",
-            "summary": "Evidence Locator 语法由确定性 Lint 检查；原始来源内容与历史 Revision 尚未完成内容级复核。",
-            "verified_count": 0,
-            "blocked_count": len(evidence),
-            "findings": evidence or [{
-                "path": None,
-                "reason": "Candidate 没有可核验的 Evidence，或所有页面仍处于 unknown 分类。",
-            }],
-            "approval_blocked": True,
-        }
 
         review = {
             "status": "NOT_RUN",

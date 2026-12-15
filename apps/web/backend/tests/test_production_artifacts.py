@@ -85,6 +85,12 @@ def test_candidate_keeps_raw_dependencies_and_quarantines_new_unreferenced_files
     assert dependency["unknown_paths"] == ["new.md"]
     assert dependency["raw_source_ids"] == ["source-a"]
     assert dependency["candidate_evidence_revision_set_id"] == evidence_set_id
+    assert dependency["candidate_evidence_revision_set"] == [{
+        "source_id": "source-a",
+        "adapter": "filesystem",
+        "revision": old_revision,
+        "catalog_manifest_sha256": None,
+    }]
     assert evidence_set_id.startswith("sha256:")
     assert visibility["visibility_mode"] == "quarantined"
 
@@ -149,3 +155,32 @@ def test_unique_content_move_inherits_base_raw_dependency(tmp_path):
     assert dependency["path_dependencies"][0]["classification"] == "raw_derived"
     assert dependency["file_lineage"][0]["base_path"] == "old.md"
     assert dependency["file_lineage"][0]["relation"] == "moved"
+
+
+def test_candidate_manifest_preserves_docx_evidence_metadata_and_revision_catalog_digest(tmp_path):
+    page = tmp_path / "overview.md"
+    revision = "sha256:" + "b" * 64
+    file_sha256 = "c" * 64
+    page.write_text(
+        "# Overview\n\nA design requirement. [^doc]\n\n"
+        f"[^doc]: source=source-a; revision={revision}; "
+        "locator=document.block(specs/power.docx#paragraph:1); "
+        f"file_sha256={file_sha256}; parser_version=1.0.0; kind=design-intent\n",
+        encoding="utf-8",
+    )
+    base_dependency = {"snapshot_id": "sha256:" + "a" * 64, "path_dependencies": []}
+    base_manifest = {"files": []}
+
+    dependency, _, evidence_set_id = build_candidate_manifests(
+        _Service(), _kb(), base_dependency, base_manifest,
+        {"overview.md": (page, "d" * 64)},
+        "sha256:" + "e" * 64, _raw_catalog(),
+    )
+
+    reference = dependency["path_dependencies"][0]["evidence_refs"][0]
+    assert reference["file_sha256"] == file_sha256
+    assert reference["parser_version"] == "1.0.0"
+    assert reference["kind"] == "design-intent"
+    record = dependency["candidate_evidence_revision_set"][0]
+    assert record["catalog_manifest_sha256"].startswith("sha256:")
+    assert dependency["candidate_evidence_revision_set_id"] == evidence_set_id

@@ -720,8 +720,18 @@ def build_raw_catalog(
     destination_root: Path,
     *,
     checkpoint: Callable[[], None] | None = None,
+    revision_overrides: dict[str, str] | None = None,
 ) -> RawCatalog:
-    """Pin source revisions and build path indexes without copying repository contents."""
+    """Pin source revisions and build path indexes without copying repository contents.
+
+    Git sources may be opened at an exact historical Commit SHA. Filesystem sources
+    can only be reopened when their current inventory still matches the requested
+    immutable Revision; this adapter does not retain historical file bytes.
+    """
+    revision_overrides = revision_overrides or {}
+    configured_source_ids = {item.id for item in knowledge_base.raw_sources}
+    if set(revision_overrides) - configured_source_ids:
+        raise RawSnapshotError("历史 Revision 请求包含未配置的 Raw Source")
     workspace = workspace_root.resolve(strict=True)
     target = _prepare_target(destination_root)
     catalog_root = target / "catalog"
@@ -740,14 +750,22 @@ def build_raw_catalog(
                 stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)
             ):
                 raise RawSnapshotError("Raw Source 必须是普通文件或目录")
+            requested_revision = revision_overrides.get(source.id)
             if source.adapter == "git":
                 if not stat.S_ISDIR(info.st_mode):
                     raise RawSnapshotError("Git Raw Source 必须是仓库目录")
                 captured = _build_git_catalog(
-                    source_path, source.id, source.ref, checkpoint,
+                    source_path, source.id,
+                    requested_revision if requested_revision is not None else source.ref,
+                    checkpoint,
                 )
             else:
                 captured = _build_filesystem_catalog(source_path, source.id, checkpoint)
+                if requested_revision is not None and captured.revision != requested_revision:
+                    raise RawSnapshotError(
+                        f"Filesystem Raw Source 历史 Revision 不可恢复：{source.id}；"
+                        "当前文件清单与请求的精确 Revision 不一致"
+                    )
             _write_directory_indexes(target, captured)
             sources[source.id] = captured
             source_manifest = {

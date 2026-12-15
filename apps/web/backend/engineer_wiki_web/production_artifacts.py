@@ -3,14 +3,17 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import stat
+import tempfile
 import uuid
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
 from .models import KnowledgeBase
+from .deepquery_snapshot import RawSnapshotError, build_raw_catalog, cleanup_raw_snapshot
 from .snapshot_service import SnapshotError, SnapshotService, _json_digest
 from .run_store import RunStore, _timestamp
 
@@ -84,22 +87,105 @@ def _read_snapshot_manifest(service: SnapshotService, knowledge_base_id: str, sn
 
 
 def _evidence_for_file(path: Path) -> list[dict]:
-    evidence = SnapshotService._evidence_sources(path)
+    """Read complete Evidence metadata from Markdown footnote definitions."""
+    try:
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeError):
+        return []
+    definitions: dict[str, str] = {}
+    current_id: str | None = None
+    for line in lines:
+        definition = re.match(r"^\s{0,3}\[\^([^\]]+)\]:\s*(.*)$", line)
+        if definition:
+            current_id, body = definition.groups()
+            definitions[current_id] = body
+        elif current_id and (line.startswith("    ") or line.startswith("\t")):
+            definitions[current_id] += " " + line.strip()
+        else:
+            current_id = None
+
     result = []
-    for source_id, revisions in evidence.items():
-        for revision_id, locators in revisions.items():
-            for locator in locators:
-                result.append({
-                    "source_id": source_id,
-                    "revision_id": revision_id,
-                    "locator": locator,
-                })
+    allowed = {"source", "revision", "locator", "kind", "file_sha256", "parser_version"}
+    for body in definitions.values():
+        if not re.search(r"\b(?:source|revision|locator)\s*=", body):
+            continue
+        fields: dict[str, str] = {}
+        valid = True
+        for part in body.split(";"):
+            if not part.strip():
+                continue
+            match = re.fullmatch(r"\s*([a-z_][a-z_0-9]*)\s*=\s*(.*?)\s*", part)
+            if not match:
+                valid = False
+                break
+            key, value = match.groups()
+            if key not in allowed or key in fields or not value:
+                valid = False
+                break
+            fields[key] = value
+        if not valid or not {"source", "revision", "locator"} <= fields.keys():
+            continue
+        item = {
+            "source_id": fields["source"],
+            "revision_id": fields["revision"],
+            "locator": fields["locator"],
+        }
+        for field in ("kind", "file_sha256", "parser_version"):
+            if field in fields:
+                item[field] = fields[field]
+        result.append(item)
     return sorted(
         result,
         key=lambda item: (
-            item["source_id"], item["revision_id"], item["locator"]
+            item["source_id"], item["revision_id"], item["locator"],
+            item.get("file_sha256", ""), item.get("parser_version", ""), item.get("kind", ""),
         ),
     )
+
+
+def _catalog_digest_for_revision(
+    service: SnapshotService,
+    knowledge_base: KnowledgeBase,
+    raw_catalog,
+    source_config,
+    source_id: str,
+    revision_id: str,
+    checkpoint: Callable[[], None] | None,
+) -> str | None:
+    current = raw_catalog.sources.get(source_id)
+    if current is not None and current.revision == revision_id:
+        return _source_catalog_digest(current)
+    # Filesystem revisions are inventory digests, not retained content archives.
+    # They can only be reopened while the live source still matches exactly.
+    if source_config is None or source_config.adapter != "git":
+        return None
+    workspace_root = getattr(service, "workspace_root", None)
+    if workspace_root is None:
+        return None
+    temporary_root = Path(tempfile.mkdtemp(prefix="engineer-wiki-evidence-catalog-"))
+    catalog = None
+    try:
+        single_source_kb = knowledge_base.model_copy(update={"raw_sources": [source_config]})
+        catalog = build_raw_catalog(
+            single_source_kb,
+            workspace_root,
+            temporary_root / "catalog",
+            checkpoint=checkpoint,
+            revision_overrides={source_id: revision_id},
+        )
+        historical = catalog.sources.get(source_id)
+        if historical is None or historical.revision != revision_id:
+            return None
+        return _source_catalog_digest(historical)
+    except (RawSnapshotError, OSError):
+        return None
+    finally:
+        if catalog is not None:
+            try:
+                cleanup_raw_snapshot(catalog.root)
+            except Exception:
+                pass
+        shutil.rmtree(temporary_root, ignore_errors=True)
 
 
 def build_candidate_manifests(
@@ -110,6 +196,8 @@ def build_candidate_manifests(
     candidate_inventory: dict,
     candidate_snapshot_id: str,
     raw_catalog,
+    *,
+    checkpoint: Callable[[], None] | None = None,
 ) -> tuple[dict, dict, str]:
     """Build conservative dependency / visibility manifests.
 
@@ -136,12 +224,37 @@ def build_candidate_manifests(
     file_lineage = []
     all_dependencies: set[str] = set()
     all_evidence: dict[tuple[str, str, str], dict] = {}
+    catalog_digest_cache: dict[tuple[str, str], str | None] = {}
     counts = {"raw_derived": 0, "declared_non_raw": 0, "unknown": 0}
+    base_wiki_root = None
+    base_evidence_cache: dict[str, list[dict]] = {}
+    try:
+        base_snapshot_id = base_dependency.get("snapshot_id")
+        if base_snapshot_id and hasattr(service, "_artifact_paths"):
+            base_wiki_root = service._artifact_paths(
+                knowledge_base.knowledge_base_id, base_snapshot_id
+            )["snapshot"] / "wiki"
+    except (AttributeError, KeyError, OSError, SnapshotError):
+        base_wiki_root = None
+
+    def base_evidence_for(base_path: str) -> list[dict]:
+        if base_path not in base_evidence_cache:
+            if base_wiki_root is None:
+                base_evidence_cache[base_path] = []
+            else:
+                source_path = base_wiki_root.joinpath(*PurePosixPath(base_path).parts)
+                base_evidence_cache[base_path] = (
+                    _evidence_for_file(source_path)
+                    if source_path.is_file() and source_path.suffix.lower() == ".md"
+                    else []
+                )
+        return base_evidence_cache[base_path]
 
     for relative, (_, digest) in sorted(candidate_inventory.items()):
         same_path = base_dependencies.get(relative)
         base_file = base_files.get(relative)
         lineage_path = relative if same_path is not None else None
+        lineage_paths = [relative] if same_path is not None else []
         relation = None
         inherited = same_path
         if same_path is not None:
@@ -154,9 +267,11 @@ def build_candidate_manifests(
             matches = base_by_digest.get(digest, [])
             if len(matches) == 1:
                 lineage_path = matches[0]
+                lineage_paths = [lineage_path]
                 inherited = base_dependencies.get(lineage_path)
                 relation = "copied" if lineage_path in candidate_inventory else "moved"
             elif len(matches) > 1:
+                lineage_paths = list(matches)
                 inherited_items = [base_dependencies.get(item) for item in matches]
                 inherited_items = [item for item in inherited_items if item]
                 relation = "copied"
@@ -179,16 +294,48 @@ def build_candidate_manifests(
 
         evidence_refs = _evidence_for_file(candidate_inventory[relative][0]) if relative.lower().endswith(".md") else []
         inherited_evidence = list((inherited or {}).get("evidence_refs", []))
-        merged_evidence = {
-            (item.get("source_id"), item.get("revision_id"), item.get("locator")): item
-            for item in inherited_evidence + evidence_refs
-            if isinstance(item, dict)
+        base_evidence_by_key = {}
+        for base_path in lineage_paths:
+            for item in base_evidence_for(base_path):
+                key = (item.get("source_id"), item.get("revision_id"), item.get("locator"))
+                if all(isinstance(value, str) and value for value in key):
+                    base_evidence_by_key[key] = item
+        enriched_inherited = []
+        for item in inherited_evidence:
+            if not isinstance(item, dict):
+                continue
+            key = (item.get("source_id"), item.get("revision_id"), item.get("locator"))
+            enriched_inherited.append({**item, **base_evidence_by_key.get(key, {})})
+        inherited_keys = {
+            (item.get("source_id"), item.get("revision_id"), item.get("locator"))
+            for item in enriched_inherited
         }
-        evidence_list = [
-            {"source_id": key[0], "revision_id": key[1], "locator": key[2]}
-            for key in sorted(merged_evidence)
-            if all(isinstance(value, str) and value for value in key)
-        ]
+        enriched_inherited.extend(
+            item for key, item in base_evidence_by_key.items() if key not in inherited_keys
+        )
+        merged_evidence: dict[tuple[str, str, str], dict] = {}
+        metadata_conflicts = []
+        for item in enriched_inherited + evidence_refs:
+            if not isinstance(item, dict):
+                continue
+            key = (item.get("source_id"), item.get("revision_id"), item.get("locator"))
+            if not all(isinstance(value, str) and value for value in key):
+                continue
+            previous = merged_evidence.get(key)
+            if previous is None:
+                merged_evidence[key] = dict(item)
+                continue
+            for field in ("file_sha256", "parser_version", "kind"):
+                old_value = previous.get(field)
+                new_value = item.get(field)
+                if old_value and new_value and old_value != new_value:
+                    metadata_conflicts.append({
+                        "source_id": key[0], "revision_id": key[1],
+                        "locator": key[2], "field": field,
+                    })
+                elif not old_value and new_value:
+                    previous[field] = new_value
+        evidence_list = [merged_evidence[key] for key in sorted(merged_evidence)]
         dependencies = set((inherited or {}).get("raw_source_ids", []))
         dependencies.update(item["source_id"] for item in evidence_list)
         invalid_sources = dependencies - set(configured)
@@ -214,13 +361,14 @@ def build_candidate_manifests(
             for item in evidence_list
         })
         for source_id, revision_id in revision_refs:
-            catalog_source = raw_catalog.sources.get(source_id)
             source_config = configured.get(source_id)
-            catalog_digest = (
-                _source_catalog_digest(catalog_source)
-                if catalog_source is not None and catalog_source.revision == revision_id
-                else None
-            )
+            cache_key = (source_id, revision_id)
+            if cache_key not in catalog_digest_cache:
+                catalog_digest_cache[cache_key] = _catalog_digest_for_revision(
+                    service, knowledge_base, raw_catalog, source_config,
+                    source_id, revision_id, checkpoint,
+                )
+            catalog_digest = catalog_digest_cache[cache_key]
             key = (source_id, source_config.adapter if source_config else "unknown", revision_id)
             record = {
                 "source_id": source_id,
@@ -243,6 +391,7 @@ def build_candidate_manifests(
                 {"source_id": source_id, "revision_id": revision_id}
                 for source_id, revision_id in revision_refs
             ],
+            "evidence_metadata_conflicts": metadata_conflicts,
         })
         if relation and lineage_path:
             file_lineage.append({
@@ -267,6 +416,7 @@ def build_candidate_manifests(
         "manifest_version": 1,
         "snapshot_id": candidate_snapshot_id,
         "path_dependencies": path_dependencies,
+        "candidate_evidence_revision_set": evidence_payload,
         "unknown_paths": [
             item["path"] for item in path_dependencies
             if item["classification"] == "unknown"
@@ -340,7 +490,7 @@ def freeze_candidate_snapshot(
 
     dependency_manifest, visibility_manifest, evidence_set_id = build_candidate_manifests(
         service, knowledge_base, base_dependency, base_snapshot_manifest,
-        inventory, snapshot_id, raw_catalog,
+        inventory, snapshot_id, raw_catalog, checkpoint=checkpoint,
     )
     dependency_id = dependency_manifest["dependency_manifest_id"]
     visibility_id = visibility_manifest["visibility_manifest_id"]
