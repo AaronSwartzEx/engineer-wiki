@@ -7,6 +7,7 @@ import re
 import shutil
 import sqlite3
 import stat
+import subprocess
 import tempfile
 import uuid
 from pathlib import Path, PurePosixPath
@@ -143,6 +144,30 @@ def _evidence_for_file(path: Path) -> list[dict]:
     )
 
 
+def _catalog_failure_code(error: Exception) -> str:
+    cause = error.__cause__
+    if isinstance(cause, (TimeoutError, subprocess.TimeoutExpired)):
+        return "RETRYABLE_ERROR"
+    if isinstance(cause, PermissionError) or isinstance(error, PermissionError):
+        return "RAW_ACCESS_DENIED"
+    if isinstance(error, (TimeoutError, subprocess.TimeoutExpired)):
+        return "RETRYABLE_ERROR"
+    if isinstance(error, FileNotFoundError):
+        return "REVISION_UNAVAILABLE"
+    if isinstance(error, RawSnapshotError):
+        message = str(error)
+        if any(token in message for token in ("符号链接", "挂载点", "路径不安全", "路径超出", "不允许跨越")):
+            return "RAW_ACCESS_DENIED"
+        if any(token in message for token in ("摘要校验失败", "SHA-256 与固定索引不一致", "Blob 对象摘要校验失败")):
+            return "CONTRADICTED"
+        if isinstance(cause, subprocess.SubprocessError):
+            return "RETRYABLE_ERROR"
+        return "REVISION_UNAVAILABLE"
+    if isinstance(error, OSError):
+        return "RETRYABLE_ERROR"
+    return "REVISION_UNAVAILABLE"
+
+
 def _catalog_digest_for_revision(
     service: SnapshotService,
     knowledge_base: KnowledgeBase,
@@ -151,17 +176,19 @@ def _catalog_digest_for_revision(
     source_id: str,
     revision_id: str,
     checkpoint: Callable[[], None] | None,
-) -> str | None:
+) -> tuple[str | None, str | None]:
     current = raw_catalog.sources.get(source_id)
     if current is not None and current.revision == revision_id:
-        return _source_catalog_digest(current)
+        return _source_catalog_digest(current), None
     # Filesystem revisions are inventory digests, not retained content archives.
     # They can only be reopened while the live source still matches exactly.
-    if source_config is None or source_config.adapter != "git":
-        return None
+    if source_config is None:
+        return None, "RAW_ACCESS_DENIED"
+    if source_config.adapter != "git":
+        return None, "REVISION_UNAVAILABLE"
     workspace_root = getattr(service, "workspace_root", None)
     if workspace_root is None:
-        return None
+        return None, "REVISION_UNAVAILABLE"
     temporary_root = Path(tempfile.mkdtemp(prefix="engineer-wiki-evidence-catalog-"))
     catalog = None
     try:
@@ -175,10 +202,10 @@ def _catalog_digest_for_revision(
         )
         historical = catalog.sources.get(source_id)
         if historical is None or historical.revision != revision_id:
-            return None
-        return _source_catalog_digest(historical)
-    except (RawSnapshotError, OSError):
-        return None
+            return None, "REVISION_UNAVAILABLE"
+        return _source_catalog_digest(historical), None
+    except (RawSnapshotError, OSError) as error:
+        return None, _catalog_failure_code(error)
     finally:
         if catalog is not None:
             try:
@@ -224,7 +251,7 @@ def build_candidate_manifests(
     file_lineage = []
     all_dependencies: set[str] = set()
     all_evidence: dict[tuple[str, str, str], dict] = {}
-    catalog_digest_cache: dict[tuple[str, str], str | None] = {}
+    catalog_digest_cache: dict[tuple[str, str], tuple[str | None, str | None]] = {}
     counts = {"raw_derived": 0, "declared_non_raw": 0, "unknown": 0}
     base_wiki_root = None
     base_evidence_cache: dict[str, list[dict]] = {}
@@ -368,7 +395,7 @@ def build_candidate_manifests(
                     service, knowledge_base, raw_catalog, source_config,
                     source_id, revision_id, checkpoint,
                 )
-            catalog_digest = catalog_digest_cache[cache_key]
+            catalog_digest, catalog_failure_code = catalog_digest_cache[cache_key]
             key = (source_id, source_config.adapter if source_config else "unknown", revision_id)
             record = {
                 "source_id": source_id,
@@ -376,9 +403,12 @@ def build_candidate_manifests(
                 "revision": revision_id,
                 "catalog_manifest_sha256": catalog_digest,
             }
+            if catalog_failure_code is not None:
+                record["catalog_failure_code"] = catalog_failure_code
             previous = all_evidence.get(key)
             if previous is not None and previous["catalog_manifest_sha256"] != catalog_digest:
                 record["catalog_manifest_sha256"] = None
+                record["catalog_failure_code"] = "CONTRADICTED"
             all_evidence[key] = record
 
         path_dependencies.append({

@@ -90,6 +90,7 @@ def test_candidate_keeps_raw_dependencies_and_quarantines_new_unreferenced_files
         "adapter": "filesystem",
         "revision": old_revision,
         "catalog_manifest_sha256": None,
+        "catalog_failure_code": "REVISION_UNAVAILABLE",
     }]
     assert evidence_set_id.startswith("sha256:")
     assert visibility["visibility_mode"] == "quarantined"

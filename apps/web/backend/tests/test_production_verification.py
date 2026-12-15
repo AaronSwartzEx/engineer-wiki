@@ -76,11 +76,12 @@ def _catalog_record(
 def _dependency(
     knowledge_base: KnowledgeBase,
     revision: str,
-    catalog_digest: str,
+    catalog_digest: str | None,
     locator: str,
     *,
     file_sha256: str | None = None,
     parser_version: str | None = None,
+    catalog_failure_code: str | None = None,
 ) -> dict:
     record = {
         "source_id": "source-a",
@@ -97,6 +98,8 @@ def _dependency(
         reference["file_sha256"] = file_sha256
     if parser_version is not None:
         reference["parser_version"] = parser_version
+    if catalog_failure_code is not None:
+        record["catalog_failure_code"] = catalog_failure_code
     records = [record]
     return {
         "snapshot_id": "sha256:" + "a" * 64,
@@ -334,3 +337,29 @@ def test_validation_reports_are_immutable_and_carry_the_database_report_id(tmp_p
     assert first["report_id"] != second["report_id"]
     assert first["report_version"] == 1
     assert first["created_at"]
+
+
+def test_transient_catalog_failure_remains_retryable(tmp_path):
+    workspace = tmp_path / "workspace"
+    source = workspace / "raw" / "source-a"
+    source.mkdir(parents=True)
+    (source / "README.md").write_text("line one\n", encoding="utf-8")
+    knowledge_base = _kb("filesystem", "raw/source-a")
+    revision, _ = _catalog_record(
+        knowledge_base, workspace, tmp_path / "retryable-catalog",
+    )
+    dependency = _dependency(
+        knowledge_base,
+        revision,
+        None,
+        "filesystem.line_range(README.md#L1-L1)",
+        catalog_failure_code="RETRYABLE_ERROR",
+    )
+
+    report = verify_source_evidence(
+        knowledge_base, workspace, dependency, "principal-a", _Authorized(),
+    )
+
+    assert report["status"] == "BLOCKED"
+    assert report["findings"][0]["failure_code"] == "RETRYABLE_ERROR"
+    assert report["findings"][0]["status"] == "unverified"

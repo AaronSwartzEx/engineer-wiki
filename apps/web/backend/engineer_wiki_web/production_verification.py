@@ -110,6 +110,13 @@ def _catalog_failure(error: Exception) -> tuple[str, str]:
     if isinstance(error, FileNotFoundError):
         return "REVISION_UNAVAILABLE", "固定 Raw Revision 或其来源目录已无法读取。"
     if isinstance(error, RawSnapshotError):
+        cause = error.__cause__
+        if isinstance(cause, (TimeoutError, subprocess.TimeoutExpired)):
+            return "RETRYABLE_ERROR", "读取固定 Raw Revision 超时，必须重试核验。"
+        if isinstance(cause, PermissionError):
+            return "RAW_ACCESS_DENIED", "当前运行身份无法读取固定 Raw Revision。"
+        if isinstance(error.__cause__, subprocess.SubprocessError):
+            return "RETRYABLE_ERROR", "Raw Adapter 执行失败，必须重试核验。"
         message = str(error)
         if any(token in message for token in ("符号链接", "挂载点", "路径不安全", "路径超出", "不允许跨越")):
             return "RAW_ACCESS_DENIED", "Raw Source 路径未通过安全边界检查。"
@@ -312,10 +319,18 @@ def verify_source_evidence(
                 continue
             expected_catalog_digest = record.get("catalog_manifest_sha256")
             if not isinstance(expected_catalog_digest, str) or not _CATALOG_SHA256.fullmatch(expected_catalog_digest):
-                catalog_failures[key] = (
-                    "REVISION_UNAVAILABLE",
-                    "Candidate 未能固定该历史 Revision 的 Catalog Manifest 摘要；不能用当前版本替代。",
-                )
+                failure_code = record.get("catalog_failure_code")
+                if failure_code not in {
+                    "RAW_ACCESS_DENIED", "REVISION_UNAVAILABLE", "RETRYABLE_ERROR", "CONTRADICTED",
+                }:
+                    failure_code = "REVISION_UNAVAILABLE"
+                failure_reasons = {
+                    "RAW_ACCESS_DENIED": "当前 Principal 无权读取该历史 Raw Revision，或来源绑定不匹配。",
+                    "REVISION_UNAVAILABLE": "精确历史 Raw Revision 无法恢复；不能用当前版本替代。",
+                    "RETRYABLE_ERROR": "固定 Revision 的 Catalog 构建发生临时错误，必须重试核验。",
+                    "CONTRADICTED": "固定 Revision 的 Catalog 元数据与实际来源内容矛盾。",
+                }
+                catalog_failures[key] = (failure_code, failure_reasons[failure_code])
                 continue
             try:
                 if checkpoint is not None:

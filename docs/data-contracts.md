@@ -97,7 +97,7 @@ Raw Source 的配置 ID、Wiki `sources.yaml` 中的来源记录和 Principal �
 
 - 从 Candidate 全部文件的有效 Evidence 中构建集合：包括最终文件显式声明的 Evidence，以及通过内容 lineage 从 Base 继承的历史 Evidence；不能只扫描 Candidate 文件当前可见的 Evidence 标记。按唯一三元组 `(source_id, adapter, revision)` 去重；同一个 Source 可以同时出现 R0、R1 等多个 Revision。
 - Dependency Manifest 必须持久化完整的 `candidate_evidence_revision_set` 数组；每条记录绑定 `catalog_manifest_sha256`。Revision Set ID 是该数组规范 JSON 的 SHA-256。
-- 若同一三元组出现不同 Catalog 摘要，视为证据元数据冲突，Source Verification 必须 BLOCKED。若精确历史 Catalog 无法重建，摘要可为 null，但该记录必须保留在 Revision Set 中，并在 Source Verification 中标记 `REVISION_UNAVAILABLE`；null 不得被解释为已核验。
+- 若同一三元组出现不同 Catalog 摘要，视为证据元数据冲突，Source Verification 必须 BLOCKED。若精确历史 Catalog 无法重建，摘要可为 null，但该记录必须保留在 Revision Set 中，并同时记录 `catalog_failure_code`（RAW_ACCESS_DENIED / REVISION_UNAVAILABLE / RETRYABLE_ERROR / CONTRADICTED）；null 不得被解释为已核验。
 - 规范化方式同上，但数组按 `(source_id, adapter, revision)` 字典序排列。
 - 增量 Update 必须保留所有仍有内容血缘的历史 Evidence；即使文件被修改、移动、复制、拆分或合并，Base Evidence 仍进入有效 Evidence 集合，除非相应内容已删除且不再被任何保留文件引用，或通过 Dependency Reduction Review 获批缩减。因此该集合可能包含本次 Job 没有读取的历史 Revision。
 - Source Verification 必须按每条 Evidence 的 `(source_id, revision)` 获取精确版本并核验，不能只检查 Job Input Revision Set。Git Adapter 通过完整 Commit SHA 从本地对象库读取；Filesystem Adapter 仅在当前完整文件清单仍与请求 Revision 一致时可重放，不保存历史字节归档。
