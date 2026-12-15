@@ -139,7 +139,7 @@ class RunStore:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 version = int(connection.execute("PRAGMA user_version").fetchone()[0])
-                if version not in {0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}:
+                if version not in {0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}:
                     raise RunStoreError(f"Run Store schema {version} 不支持直接升级；请先备份并使用 v3 版本升级")
                 if version not in {4, 5, 6, 7, 8, 9, 10, 11, 12}:
                     table = "runs_v4" if version == 3 else "runs"
@@ -230,6 +230,9 @@ class RunStore:
                 if version < 12:
                     self._upgrade_review_publication(connection)
                     connection.execute("PRAGMA user_version=12")
+                if version < 13:
+                    self._upgrade_historical_visibility_bindings(connection)
+                    connection.execute("PRAGMA user_version=13")
                 required = {
                     "runs", "run_events", "query_workers", "deepquery_workers",
                     "chat_sessions", "chat_turns", "browser_identities",
@@ -252,6 +255,25 @@ class RunStore:
                 raise
             finally:
                 connection.execute("PRAGMA foreign_keys=ON")
+
+    @staticmethod
+    def _upgrade_historical_visibility_bindings(connection: sqlite3.Connection) -> None:
+        """Pin Chat and Run records to the immutable Wiki visibility version.
+
+        Existing rows deliberately remain NULL: a migration cannot infer which
+        historical Visibility Manifest was actually used.
+        """
+        connection.execute("ALTER TABLE chat_sessions ADD COLUMN visibility_manifest_id TEXT")
+        connection.execute("ALTER TABLE runs ADD COLUMN wiki_snapshot_id TEXT")
+        connection.execute("ALTER TABLE runs ADD COLUMN visibility_manifest_id TEXT")
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_runs_wiki_binding "
+            "ON runs(knowledge_base_id,wiki_snapshot_id,visibility_manifest_id)"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_chats_wiki_binding "
+            "ON chat_sessions(knowledge_base_id,snapshot_id,visibility_manifest_id)"
+        )
 
     def _upgrade_browser_owners(self, connection: sqlite3.Connection) -> None:
         connection.execute("""CREATE TABLE browser_identities (
@@ -854,6 +876,8 @@ class RunStore:
             "knowledge_base_id": row["knowledge_base_id"],
             "operation": row["operation"],
             "request": json.loads(row["request_json"]),
+            "wiki_snapshot_id": row["wiki_snapshot_id"],
+            "visibility_manifest_id": row["visibility_manifest_id"],
             "execution_status": row["execution_status"],
             "stage": row["stage"],
             "outcome": row["outcome"],
@@ -956,9 +980,10 @@ class RunStore:
                 INSERT INTO runs (
                     run_id, owner_id, knowledge_base_id, operation, idempotency_key,
                     request_digest, request_json, config_snapshot_json,
+                    wiki_snapshot_id, visibility_manifest_id,
                     execution_status, stage,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', 'awaiting_runner', ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 'awaiting_runner', ?, ?)
                 """,
                 (
                     run_id,
@@ -969,6 +994,8 @@ class RunStore:
                     request_digest,
                     request_json,
                     config_json,
+                    request.input.snapshot_id,
+                    chat["visibility_manifest_id"],
                     now,
                     now,
                 ),
@@ -1115,7 +1142,9 @@ class RunStore:
             )
 
     def create_deepquery_run(
-        self, request, config_snapshot: dict, *, owner_id: str = _LEGACY_OWNER
+        self, request, config_snapshot: dict, *,
+        visibility_manifest_id: str | None = None,
+        owner_id: str = _LEGACY_OWNER,
     ) -> tuple[dict, bool]:
         payload = {
             "contract_version": request.contract_version,
@@ -1130,6 +1159,16 @@ class RunStore:
         with self._transaction() as connection:
             self._ensure_principal_owner(connection, owner_id)
             if request.input.parent_run_id:
+                parent = self._get_row(connection, request.input.parent_run_id, owner_id)
+                if (
+                    parent["wiki_snapshot_id"] != request.input.snapshot_id
+                    or not visibility_manifest_id
+                    or parent["visibility_manifest_id"] != visibility_manifest_id
+                ):
+                    raise RunStateConflict(
+                        "追问必须沿用父 Run 固定的 Wiki Snapshot 与 Visibility Manifest",
+                        "DEEPQUERY_PARENT_VISIBILITY_CHANGED",
+                    )
                 self._validate_deepquery_parent(
                     connection, request.input.parent_run_id,
                     request.knowledge_base_id, request.input.snapshot_id, owner_id,
@@ -1146,10 +1185,12 @@ class RunStore:
             connection.execute(
                 """INSERT INTO runs (
                     run_id,owner_id,knowledge_base_id,operation,idempotency_key,request_digest,
-                    request_json,config_snapshot_json,execution_status,stage,created_at,updated_at
-                ) VALUES (?,?,?,?,?,?,?,?,'queued','awaiting_runner',?,?)""",
+                    request_json,config_snapshot_json,wiki_snapshot_id,visibility_manifest_id,
+                    execution_status,stage,created_at,updated_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,'queued','awaiting_runner',?,?)""",
                 (run_id, owner_id, request.knowledge_base_id, request.operation, request.idempotency_key,
-                 request_digest, request_json, config_json, now, now),
+                 request_digest, request_json, config_json, request.input.snapshot_id,
+                 visibility_manifest_id, now, now),
             )
             self._append_event(
                 connection, run_id=run_id, event_type="run.queued",
@@ -1724,12 +1765,20 @@ class RunStore:
             (owner_id, now, now, "9999-12-31T23:59:59.999Z"),
         )
 
-    def create_chat(self, knowledge_base_id: str, snapshot_id: str, *, owner_id: str = _LEGACY_OWNER) -> dict:
+    def create_chat(
+        self, knowledge_base_id: str, snapshot_id: str, *,
+        visibility_manifest_id: str | None = None,
+        owner_id: str = _LEGACY_OWNER,
+    ) -> dict:
         chat_id = "chat_" + uuid.uuid4().hex
         with self._transaction() as connection:
             self._ensure_principal_owner(connection, owner_id)
-            connection.execute("INSERT INTO chat_sessions (chat_id,knowledge_base_id,snapshot_id,created_at,owner_id) VALUES (?,?,?,?,?)",
-                               (chat_id, knowledge_base_id, snapshot_id, _timestamp(), owner_id))
+            connection.execute(
+                """INSERT INTO chat_sessions
+                   (chat_id,knowledge_base_id,snapshot_id,visibility_manifest_id,created_at,owner_id)
+                   VALUES (?,?,?,?,?,?)""",
+                (chat_id, knowledge_base_id, snapshot_id, visibility_manifest_id, _timestamp(), owner_id),
+            )
         return self.get_chat(chat_id, owner_id=owner_id)
 
     def list_chats(self, knowledge_base_id: str, *, owner_id: str = _LEGACY_OWNER) -> list[dict]:
