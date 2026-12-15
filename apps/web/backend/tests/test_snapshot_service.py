@@ -65,13 +65,13 @@ def test_initial_import_creates_immutable_snapshot_and_published_head(tmp_path):
     wiki_path = tmp_path / service.wiki_relative_path("demo", result["snapshot_id"])
     assert (wiki_path / "index.md").read_text(encoding="utf-8") == "# Home\n\nPublished content.\n"
 
-    # Changes to the configured source directory do not mutate the published artifact.
-    (source / "index.md").write_text("# Changed\n", encoding="utf-8")
-    assert (wiki_path / "index.md").read_text(encoding="utf-8") == "# Home\n\nPublished content.\n"
-
     repeated = service.import_initial(kb, admin, request)
     assert repeated["created"] is False
     assert repeated["release_sequence"] == 1
+
+    # Changes to the configured source directory do not mutate the published artifact.
+    (source / "index.md").write_text("# Changed\n", encoding="utf-8")
+    assert (wiki_path / "index.md").read_text(encoding="utf-8") == "# Home\n\nPublished content.\n"
 
     with store._connection() as connection:
         assert connection.execute(
