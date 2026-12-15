@@ -572,7 +572,14 @@ class SnapshotService:
                 request.file_classifications,
             )
             visibility_mode = visibility_payload["visibility_mode"]
-            if visibility_mode == "kb_readers" and not acl.has_kb_permission(
+            requires_declassification = (
+                visibility_mode == "kb_readers"
+                or (
+                    bool(knowledge_base.raw_sources)
+                    and dependency_payload["counts"]["declared_non_raw"] > 0
+                )
+            )
+            if requires_declassification and not acl.has_kb_permission(
                 actor, knowledge_base.knowledge_base_id, "kb.declassify"
             ):
                 raise SnapshotError(
