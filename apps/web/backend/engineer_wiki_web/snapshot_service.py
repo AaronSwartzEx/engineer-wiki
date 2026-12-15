@@ -494,8 +494,10 @@ class SnapshotService:
                 current = current / component
                 info = current.lstat()
                 if _is_link_or_reparse(current, info) or is_mount_point(current):
-                    raise PathPolicyError("Wiki Import Source 路径包含链接或挂载点")
+                    raise SnapshotError("Wiki Import Source 路径包含链接或挂载点。", "IMPORT_PATH_UNSAFE", 422)
             source_root = resolve_workspace_path(self.workspace_root, knowledge_base.path)
+        except SnapshotError:
+            raise
         except (PathPolicyError, OSError, ValueError) as error:
             raise SnapshotError("配置的 Wiki Import Source 不可用或不安全。", "IMPORT_SOURCE_UNAVAILABLE", 422) from error
 
