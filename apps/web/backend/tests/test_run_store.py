@@ -378,6 +378,12 @@ def test_run_store_v4_adds_separate_deepquery_worker_registry(tmp_path):
         connection.execute("DROP INDEX idx_chat_owner_kb")
         connection.execute("ALTER TABLE chat_sessions DROP COLUMN owner_id")
         connection.execute("DROP TABLE browser_identities")
+        connection.execute("DROP TABLE initial_import_requests")
+        connection.execute("DROP TABLE release_events")
+        connection.execute("DROP TABLE knowledge_base_heads")
+        connection.execute("DROP TABLE snapshot_visibility_manifests")
+        connection.execute("DROP TABLE snapshot_dependency_manifests")
+        connection.execute("DROP TABLE snapshots")
         connection.execute("PRAGMA user_version=4")
 
     upgraded = RunStore(database)
