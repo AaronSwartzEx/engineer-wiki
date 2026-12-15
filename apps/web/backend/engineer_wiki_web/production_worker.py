@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import shutil
+import sqlite3
 import signal
 import stat
 import tempfile
@@ -78,11 +79,16 @@ class ProductionFailure(RuntimeError):
 
 def _safe_relative(value: str, field: str) -> str:
     path = PurePosixPath(value)
+    from pathlib import PureWindowsPath
+    windows_path = PureWindowsPath(value)
     if (
         not value
         or "\x00" in value
         or "\\" in value
         or path.is_absolute()
+        or windows_path.is_absolute()
+        or bool(windows_path.drive)
+        or "/".join(path.parts) != value
         or any(part in {"", ".", ".."} for part in path.parts)
     ):
         raise ValueError(f"{field} 必须是安全的 POSIX 相对路径")
@@ -221,6 +227,7 @@ def make_production_prompt(
         for item in raw_manifest["sources"]
     ]
     skill_name = "wiki-ingest" if operation == "ingest" else "wiki-update"
+    request_body = request.get("request", request)
     return (
         f"必须显式使用当前用户已安装的 TRAE Skill `{skill_name}` 完成本次知识生产；"
         "不要只复述本提示，也不要改用 wiki-query 或 wiki-deepquery。"
@@ -245,8 +252,8 @@ def make_production_prompt(
             "operation": operation,
             "knowledge_base_id": knowledge_base.knowledge_base_id,
             "base_snapshot_id": base_snapshot_id,
-            "goal": request["goal"],
-            "selected_paths": request.get("selected_paths", []),
+            "goal": request_body["goal"],
+            "selected_paths": request_body.get("selected_paths", []),
             "raw_sources": sources,
         }, ensure_ascii=False, separators=(",", ":"))
     )
@@ -316,7 +323,7 @@ class ProductionControl:
         if current["status"] not in {"claimed", "running", "validating", "freezing"}:
             raise RunStateConflict("Production Job 已不再执行", code="JOB_STATE_CONFLICT")
         if now >= self.next_heartbeat:
-            self.jobs.heartbeat(**self.lease, lease_seconds=120)
+            self.jobs.heartbeat(**self.lease, lease_seconds=300)
             self.jobs.announce_worker(self.worker_id)
             self.next_heartbeat = time.monotonic() + 5
 
@@ -785,7 +792,7 @@ class ProductionWorker:
         self.jobs.announce_worker(self.worker_id)
         self.jobs.interrupt_expired_leases()
         self.reconcile_frozen_intents()
-        job = self.jobs.claim_next_job(self.worker_id, lease_seconds=120)
+        job = self.jobs.claim_next_job(self.worker_id, lease_seconds=300)
         if job is None:
             return None
 
@@ -841,26 +848,6 @@ class ProductionWorker:
             shutil.copytree(base_wiki, candidate_wiki)
             set_tree_writable(candidate_wiki)
 
-            raw_catalog_root = attempt_root / "raw-catalog"
-            raw_catalog = build_raw_catalog(
-                knowledge_base, self.root, raw_catalog_root,
-                checkpoint=lambda: self._authorized_checkpoint(
-                    control, knowledge_base, source_ids, job["base_snapshot_id"],
-                    job["base_release_sequence"], snapshot_service,
-                ),
-            )
-            current_revision_set = job_input_revision_set_id(
-                knowledge_base, raw_catalog.manifest, self.root
-            )
-            if current_revision_set != job["job_input_revision_set_id"]:
-                raise ProductionFailure(
-                    "Raw Source Revision 已变化或无法恢复 Job 固定输入；请创建新 Job，不得自动切换到最新版本"
-                )
-
-            raw_view = attempt_root / "raw-evidence"
-            raw_view.mkdir(mode=0o700)
-            self.jobs.mark_running(**control.lease)
-            control.progress("TRAE ACP 正在执行 Ingest / Update Skill。")
             next_authorization_check = 0.0
 
             def authorized_checkpoint():
@@ -874,6 +861,28 @@ class ProductionWorker:
                         snapshot_service, force=True,
                     )
                     next_authorization_check = time.monotonic() + 5
+
+            raw_catalog_root = attempt_root / "raw-catalog"
+            raw_catalog = build_raw_catalog(
+                knowledge_base, self.root, raw_catalog_root,
+                checkpoint=authorized_checkpoint,
+            )
+            current_revision_set = job_input_revision_set_id(
+                knowledge_base, raw_catalog.manifest, self.root
+            )
+            if current_revision_set != job["job_input_revision_set_id"]:
+                raise ProductionFailure(
+                    "Raw Source Revision 已变化或无法恢复 Job 固定输入；请创建新 Job，不得自动切换到最新版本"
+                )
+
+            raw_view = attempt_root / "raw-evidence"
+            raw_view.mkdir(mode=0o700)
+            self._authorized_checkpoint(
+                control, knowledge_base, source_ids, job["base_snapshot_id"],
+                job["base_release_sequence"], snapshot_service, force=True,
+            )
+            self.jobs.mark_running(**control.lease)
+            control.progress("TRAE ACP 正在执行 Ingest / Update Skill。")
 
             result = self._execute_agent(
                 job, control, knowledge_base, candidate_wiki,
