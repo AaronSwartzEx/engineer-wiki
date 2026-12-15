@@ -377,6 +377,29 @@ def test_deepquery_parent_context_rejects_missing_raw_source_metadata(tmp_path):
         )
 
 
+
+
+def test_deepquery_parent_context_rejects_citation_outside_pinned_raw_sources(tmp_path):
+    kb, store, _settings = _setup(tmp_path)
+    parent = _enqueue(store, kb, tmp_path, key="deepquery-parent-invalid-citation")
+    snapshot_id = parent["request"]["input"]["snapshot_id"]
+    with store._connection() as connection:
+        connection.execute(
+            "UPDATE runs SET execution_status='completed', outcome='PASS', query_result_json=? WHERE run_id=?",
+            (json.dumps({
+                "wiki_snapshot_id": snapshot_id,
+                "answer": "parent",
+                "raw_sources": [{"source_id": "source-code"}],
+                "citations": [{"source_id": "other-source", "evidence_id": "e" * 64}],
+            }), parent["run_id"]),
+        )
+
+    with pytest.raises(RunStateConflict, match="授权快照之外"):
+        store.get_deepquery_parent_context(
+            parent["run_id"], kb.knowledge_base_id, snapshot_id,
+            owner_id=store.test_principal_id,
+        )
+
 def test_deepquery_worker_rejects_changed_raw_source_allowlist(tmp_path, monkeypatch):
     import engineer_wiki_web.deepquery as deepquery_module
 
