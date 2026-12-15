@@ -684,11 +684,20 @@ def _require_snapshot_access(
     store: RunStore,
     snapshot_id: str | None,
     visibility_manifest_id: str | None,
+    *,
+    allow_unbound_raw_intersection: bool = False,
 ) -> None:
     """Re-authorize an immutable historical Wiki version against current grants."""
     if not snapshot_id or not visibility_manifest_id:
-        # Legacy unmanaged directories without Raw Sources remain supported.
-        # A Raw-enabled KB must never infer a historical binding from today's Head.
+        # Unpublished DeepQuery retains the older conservative contract: the
+        # Principal must hold raw.read for every currently configured Raw Source.
+        # Published snapshots never use this fallback.
+        if knowledge_base.raw_sources and allow_unbound_raw_intersection:
+            _require_raw_source_grants(
+                principal, knowledge_base,
+                {source.id for source in knowledge_base.raw_sources},
+            )
+            return
         if knowledge_base.raw_sources:
             raise HTTPException(
                 status_code=403,
@@ -731,6 +740,7 @@ def _require_run_access(principal: Principal, store: RunStore, run: dict) -> Non
     _require_snapshot_access(
         principal, settings, current_kb, store,
         run.get("wiki_snapshot_id"), run.get("visibility_manifest_id"),
+        allow_unbound_raw_intersection=run["operation"] == "deepquery",
     )
     if run["operation"] != "deepquery":
         return
@@ -2141,9 +2151,9 @@ def create_run(
             if request.input.snapshot_id != wiki_snapshot["snapshot_id"]:
                 raise RunStateConflict("Wiki 快照已变化，请刷新后重新提交 DeepQuery", "CHAT_SNAPSHOT_CHANGED")
             head = SnapshotService(store, settings.workspace_root).get_head(request.knowledge_base_id)
-            if head is None or head["current_snapshot_id"] != request.input.snapshot_id:
-                raise RunStateConflict("DeepQuery 必须绑定已发布的 Wiki Snapshot / Visibility Manifest", "HISTORICAL_VISIBILITY_UNAVAILABLE")
-            visibility_manifest_id = head["current_visibility_manifest_id"]
+            if head is not None and head["current_snapshot_id"] != request.input.snapshot_id:
+                raise RunStateConflict("DeepQuery 必须绑定当前 Published Wiki Snapshot", "HISTORICAL_VISIBILITY_UNAVAILABLE")
+            visibility_manifest_id = head["current_visibility_manifest_id"] if head is not None else None
         else:
             visibility_manifest_id = None
         if request.operation == "query":
