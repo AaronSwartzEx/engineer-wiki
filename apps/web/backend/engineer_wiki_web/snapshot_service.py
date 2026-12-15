@@ -671,7 +671,7 @@ class SnapshotService:
                     "kb.initial_import",
                     "knowledge_base",
                     knowledge_base.knowledge_base_id,
-                    "changed" if result["created"] else "noop",
+                    "changed" if result["created"] else "allowed",
                     request.reason,
                     {
                         "snapshot_id": snapshot_id,
@@ -699,21 +699,14 @@ class SnapshotService:
             if row is None:
                 return None
             visibility_row = connection.execute(
-                """SELECT manifest_path FROM snapshot_visibility_manifests
+                """SELECT manifest_path,dependency_manifest_id FROM snapshot_visibility_manifests
                    WHERE visibility_manifest_id=? AND knowledge_base_id=?""",
                 (row["current_visibility_manifest_id"], knowledge_base_id),
             ).fetchone()
             dependency_row = connection.execute(
                 """SELECT manifest_path FROM snapshot_dependency_manifests
                    WHERE dependency_manifest_id=? AND knowledge_base_id=?""",
-                (
-                    connection.execute(
-                        """SELECT dependency_manifest_id FROM snapshot_visibility_manifests
-                           WHERE visibility_manifest_id=? AND knowledge_base_id=?""",
-                        (row["current_visibility_manifest_id"], knowledge_base_id),
-                    ).fetchone()[0],
-                    knowledge_base_id,
-                ),
+                (visibility_row["dependency_manifest_id"], knowledge_base_id),
             ).fetchone() if visibility_row else None
         if visibility_row is None or dependency_row is None:
             raise SnapshotError("Published Head 引用的 Manifest 不完整。", "HEAD_CORRUPT", 503)
