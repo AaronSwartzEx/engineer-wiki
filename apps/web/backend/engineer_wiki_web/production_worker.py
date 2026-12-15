@@ -763,8 +763,10 @@ class ProductionWorker:
                 intent["knowledge_base_id"],
                 intent["base_snapshot_id"],
                 intent["snapshot_id"],
-                lambda: None,
+                checkpoint,
             )
+        except (QueryCancelled, HostStopUnconfirmed):
+            raise
         except Exception as error:
             logger.warning("Candidate %s AI Review 未完成：%s", intent["candidate_id"], type(error).__name__)
 
@@ -824,12 +826,24 @@ class ProductionWorker:
     def reconcile_frozen_intents(self) -> int:
         reconciled = 0
         for intent in self.jobs.list_frozen_intents(limit=100):
+            last_heartbeat = 0.0
+
+            def reconciliation_checkpoint():
+                nonlocal last_heartbeat
+                now = time.monotonic()
+                if now - last_heartbeat >= 5:
+                    self.jobs.announce_worker(self.worker_id)
+                    last_heartbeat = time.monotonic()
+
             try:
-                result = self._finalize_intent(intent, checkpoint=lambda: self.jobs.announce_worker(self.worker_id))
+                result = self._finalize_intent(intent, checkpoint=reconciliation_checkpoint)
                 if not result.get("skipped"):
                     reconciled += 1
             except (RunStateConflict, RunNotFound):
                 continue
+            except HostStopUnconfirmed:
+                self.close()
+                raise
             except Exception as error:
                 logger.warning(
                     "Freeze Intent %s reconciliation deferred (%s)",
