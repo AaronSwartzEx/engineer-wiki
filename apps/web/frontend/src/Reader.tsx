@@ -211,7 +211,10 @@ export default function ReaderView({ knowledgeBaseId }: ReaderProps) {
       snapshot.snapshot_id, snapshot.visibility_manifest_id,
     )
       .then((result) => {
-        if (snapshot && result.snapshot_id !== snapshot.snapshot_id) {
+        if (snapshot && (
+          result.snapshot_id !== snapshot.snapshot_id
+          || result.visibility_manifest_id !== snapshot.visibility_manifest_id
+        )) {
           setPageError('Wiki 快照 已变化，正在刷新快照…');
           void loadSnapshot();
           return;
