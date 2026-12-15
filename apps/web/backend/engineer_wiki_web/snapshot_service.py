@@ -288,7 +288,7 @@ class SnapshotService:
                 pass
 
     @staticmethod
-    def _evidence_sources(markdown_path: Path) -> dict[str, set[str]]:
+    def _evidence_sources(markdown_path: Path) -> dict[str, dict[str, set[str]]]:
         try:
             lines = markdown_path.read_text(encoding="utf-8-sig").splitlines()
         except (OSError, UnicodeError):
@@ -304,7 +304,7 @@ class SnapshotService:
                 definitions[current_id] += " " + line.strip()
             else:
                 current_id = None
-        sources: dict[str, set[str]] = {}
+        sources: dict[str, dict[str, set[str]]] = {}
         for body in definitions.values():
             if not re.search(r"\b(?:source|revision|locator)\s*=", body):
                 continue
@@ -314,7 +314,7 @@ class SnapshotService:
                 if match:
                     fields[match.group(1)] = match.group(2)
             if {"source", "revision", "locator"} <= fields.keys():
-                sources.setdefault(fields["source"], set()).add(fields["revision"])
+                sources.setdefault(fields["source"], {}).setdefault(fields["revision"], set()).add(fields["locator"])
         return sources
 
     @staticmethod
@@ -385,6 +385,16 @@ class SnapshotService:
                 for source_id in sorted(evidence_revisions)
                 for revision_id in sorted(evidence_revisions[source_id])
             ]
+            evidence_refs = [
+                {
+                    "source_id": source_id,
+                    "revision_id": revision_id,
+                    "locator": locator,
+                }
+                for source_id in sorted(evidence_revisions)
+                for revision_id in sorted(evidence_revisions[source_id])
+                for locator in sorted(evidence_revisions[source_id][revision_id])
+            ]
             all_revision_refs.update(
                 (item["source_id"], item["revision_id"]) for item in revision_refs
             )
@@ -395,6 +405,7 @@ class SnapshotService:
                 "classification": classification,
                 "raw_source_ids": sorted(dependencies),
                 "evidence_source_ids": sorted(evidence_source_ids),
+                "evidence_refs": evidence_refs,
                 "revision_refs": revision_refs,
             })
 
