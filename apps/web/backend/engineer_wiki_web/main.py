@@ -215,7 +215,7 @@ def _load_reader_knowledge_base(
     if principal is not None:
         visibility = head["visibility_manifest"]
         if visibility.get("visibility_mode") == "source_intersection":
-            source_ids = set(head["dependency_manifest"].get("source_ids", []))
+            source_ids = set(head["dependency_manifest"].get("raw_source_ids", []))
             configured_source_ids = {source.id for source in configured.raw_sources}
             drifted_source_ids = service.raw_source_config_drift(head, configured.raw_sources)
             for source_id in sorted(source_ids):
