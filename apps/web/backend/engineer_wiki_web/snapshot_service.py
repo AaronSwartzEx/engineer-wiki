@@ -1030,6 +1030,91 @@ class SnapshotService:
             503,
         )
 
+    def get_visibility_bundle(
+        self,
+        knowledge_base_id: str,
+        snapshot_id: str,
+        visibility_manifest_id: str,
+    ) -> dict:
+        """Resolve an immutable historical Visibility / Dependency Manifest pair."""
+        if not all(isinstance(value, str) and value for value in (
+            knowledge_base_id, snapshot_id, visibility_manifest_id
+        )):
+            raise SnapshotError("历史 Wiki 版本绑定缺失。", "HISTORICAL_VISIBILITY_UNAVAILABLE", 403)
+        with self.run_store._connection() as connection:
+            visibility_row = connection.execute(
+                """SELECT v.*,d.manifest_path AS dependency_manifest_path
+                   FROM snapshot_visibility_manifests v
+                   JOIN snapshot_dependency_manifests d
+                     ON d.knowledge_base_id=v.knowledge_base_id
+                    AND d.dependency_manifest_id=v.dependency_manifest_id
+                   WHERE v.knowledge_base_id=? AND v.snapshot_id=?
+                     AND v.visibility_manifest_id=?""",
+                (knowledge_base_id, snapshot_id, visibility_manifest_id),
+            ).fetchone()
+            if visibility_row is None:
+                raise SnapshotError(
+                    "历史 Snapshot 与 Visibility Manifest 不存在匹配关系。",
+                    "HISTORICAL_VISIBILITY_INVALID",
+                    403,
+                )
+            release_row = connection.execute(
+                """SELECT * FROM release_events
+                   WHERE knowledge_base_id=? AND to_snapshot_id=?
+                     AND target_visibility_manifest_id=?
+                   ORDER BY sequence DESC LIMIT 1""",
+                (knowledge_base_id, snapshot_id, visibility_manifest_id),
+            ).fetchone()
+        visibility = self._read_artifact_json(visibility_row["manifest_path"])
+        dependency = self._read_artifact_json(visibility_row["dependency_manifest_path"])
+        visibility_payload = {
+            key: value for key, value in visibility.items()
+            if key != "visibility_manifest_id"
+        }
+        dependency_payload = {
+            key: value for key, value in dependency.items()
+            if key != "dependency_manifest_id"
+        }
+        source_ids = dependency.get("raw_source_ids")
+        mode = visibility.get("visibility_mode")
+        if (
+            visibility.get("visibility_manifest_id") != visibility_manifest_id
+            or _json_digest(visibility_payload) != visibility_manifest_id
+            or visibility.get("snapshot_id") != snapshot_id
+            or dependency.get("snapshot_id") != snapshot_id
+            or dependency.get("dependency_manifest_id") != visibility.get("dependency_manifest_id")
+            or _json_digest(dependency_payload) != visibility.get("dependency_manifest_id")
+            or visibility.get("classification_status") != dependency.get("classification_status")
+            or not isinstance(source_ids, list)
+            or any(not isinstance(source_id, str) or not source_id for source_id in source_ids)
+            or source_ids != sorted(set(source_ids))
+            or mode not in {"kb_readers", "source_intersection", "quarantined"}
+            or (mode == "source_intersection") != bool(source_ids)
+            or (mode == "quarantined") != (visibility.get("classification_status") == "unclassified")
+            or visibility.get("target_scope") != (
+                "quarantined" if mode == "quarantined"
+                else "kb_readers_with_all_raw_grants" if mode == "source_intersection"
+                else "all_kb_readers"
+            )
+            or visibility.get("policy_version") != self.POLICY_VERSION
+            or release_row is None
+        ):
+            raise SnapshotError(
+                "历史 Visibility / Dependency Manifest 校验失败。",
+                "HISTORICAL_VISIBILITY_INVALID",
+                403,
+            )
+        if mode == "kb_readers":
+            with self.run_store._connection() as connection:
+                self._validate_kb_readers_release(
+                    connection, dict(release_row), snapshot_id, visibility_manifest_id
+                )
+        return {
+            "visibility_manifest": visibility,
+            "dependency_manifest": dependency,
+            "release": dict(release_row),
+        }
+
     def get_head(self, knowledge_base_id: str) -> dict | None:
         with self.run_store._connection() as connection:
             row = connection.execute(
