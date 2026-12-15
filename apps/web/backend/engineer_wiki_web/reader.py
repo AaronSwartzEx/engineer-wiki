@@ -54,7 +54,13 @@ def _digest(data: bytes) -> str:
 def _published_snapshot_id(root: Path) -> str | None:
     # Artifact Store snapshots carry the canonical wiki-inventory-v1 identity.
     # Legacy configured directories retain their historical Reader snapshot ID.
-    if root.name != "wiki" or root.parent.parent.name != "snapshots":
+    if (
+        root.name != "wiki"
+        or root.parent.parent.name != "snapshots"
+        or len(root.parents) < 5
+        or root.parents[3].name != "knowledge-bases"
+        or root.parents[4].name != "artifacts"
+    ):
         return None
     manifest_path = root.parent / "manifest.json"
     try:
