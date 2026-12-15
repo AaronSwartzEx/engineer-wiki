@@ -216,6 +216,8 @@ class SnapshotService:
     @staticmethod
     def _copy_verified(source: Path, destination: Path, expected_digest: str) -> tuple[str, int]:
         try:
+            if source.resolve(strict=True) != source.absolute():
+                raise SnapshotError("Wiki 文件路径包含链接目录。", "IMPORT_PATH_UNSAFE", 422)
             path_info = source.lstat()
             if _is_link_or_reparse(source, path_info) or not stat.S_ISREG(path_info.st_mode):
                 raise SnapshotError("导入源包含非普通文件或链接。", "IMPORT_PATH_UNSAFE", 422)
@@ -249,6 +251,7 @@ class SnapshotService:
                 _file_identity(before) != _file_identity(after)
                 or _file_identity(current) != _file_identity(after)
                 or _is_link_or_reparse(source, current)
+                or source.resolve(strict=True) != source.absolute()
                 or total != after.st_size
             ):
                 raise SnapshotError("Wiki 文件在复制期间发生变化。", "IMPORT_SOURCE_CHANGED", 409)
