@@ -949,3 +949,77 @@ def test_deepquery_history_is_hidden_immediately_after_raw_grant_revocation(tmp_
     assert cancelled.status_code == 200
     assert cancelled.json()["execution_status"] == "cancelled"
     assert "query_result" not in cancelled.json()
+
+
+
+def test_knowledge_base_catalog_hides_raw_sources_without_raw_grant(tmp_path, monkeypatch):
+    import yaml
+    from test_auth_helpers import authenticated_client
+
+    _use_test_workspace(tmp_path, monkeypatch)
+    (tmp_path / "knowledge/wiki").mkdir(parents=True)
+    (tmp_path / "source-code").mkdir()
+    (tmp_path / "knowledge/wiki/index.md").write_text("# Demo Wiki", encoding="utf-8")
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump({
+        "schema_version": 1,
+        "workspace_root": ".",
+        "knowledge_bases": [{
+            "knowledge_base_id": "demo",
+            "display_name": "Demo Wiki",
+            "path": "knowledge/wiki",
+            "raw_sources": [{
+                "id": "source-code",
+                "adapter": "filesystem",
+                "location": "source-code",
+            }],
+        }],
+    }), encoding="utf-8")
+
+    admin_client = authenticated_client(tmp_path)
+    reader_client = authenticated_client(
+        tmp_path, username="wiki.reader", raw_access=False,
+    )
+
+    admin_catalog = admin_client.get("/api/v1/knowledge-bases").json()
+    reader_catalog = reader_client.get("/api/v1/knowledge-bases").json()
+    assert admin_catalog["knowledge_bases"][0]["raw_sources"][0]["location"] == "source-code"
+    assert reader_catalog["knowledge_bases"][0]["raw_sources"] == []
+
+    reader_detail = reader_client.get("/api/v1/knowledge-bases/demo").json()
+    assert reader_detail["knowledge_base"]["raw_sources"] == []
+
+
+def test_system_admin_user_management_api_creates_and_disables_users(tmp_path, monkeypatch):
+    from test_auth_helpers import authenticated_client
+
+    _use_test_workspace(tmp_path, monkeypatch)
+    client = authenticated_client(tmp_path)
+    csrf = client.cookies.get("__Host-ewauth-csrf") or client.cookies.get("ewauth_csrf_dev")
+    headers = {"Origin": "https://testserver", "X-CSRF-Token": csrf}
+
+    created = client.post(
+        "/api/v1/admin/users",
+        headers=headers,
+        json={
+            "username": "wiki.new",
+            "password": "new user password phrase",
+            "display_name": "New User",
+            "reason": "Add new engineer",
+        },
+    )
+    assert created.status_code == 201
+    user = created.json()["user"]
+    assert user["username"] == "wiki.new"
+    assert "password_hash" not in user
+
+    listed = client.get("/api/v1/admin/users")
+    assert listed.status_code == 200
+    assert any(item["user_id"] == user["user_id"] for item in listed.json()["users"])
+
+    disabled = client.patch(
+        "/api/v1/admin/users/" + user["user_id"],
+        headers=headers,
+        json={"enabled": False, "reason": "Access no longer required"},
+    )
+    assert disabled.status_code == 200
+    assert disabled.json()["user"]["enabled"] is False
