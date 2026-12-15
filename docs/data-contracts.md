@@ -236,7 +236,7 @@ Dependency Manifest 至少包含：
 - `classification` 只能是 `raw_derived`、`declared_non_raw` 或 `unknown`。没有 Evidence 不等于没有 Raw 依赖；不能仅凭“未发现 Evidence”自动认定为 `declared_non_raw`。
 - Dependency Manifest 的摘要使用规范 JSON，独立于内容 Snapshot ID；因此 Snapshot ID 仍只代表文件内容，来源归属变化不会伪装成内容变化。
 - `raw_source_ids` 是整个 Snapshot 所有 `raw_derived` 文件依赖的 Source ID 并集，而不是本次 Job 的输入列表。
-- `unknown_paths` 非空时，Visibility Manifest 的 `classification_status=unclassified`、`visibility_mode=quarantined`。普通 Reader / Search / Graph / Query / Citation / Diff / 报告 / 导出接口一律拒绝内容读取；只有原始 Import 操作者在仍具备 `kb.import` 且保有源目录读取权限时，能通过专用 Import Classification 流程查看隔离预览。`kb.admin` 本身不绕过 Raw Grant。未完成分类前不得发布给普通 Reader 或 declassify 到 `kb_readers`。
+- `unknown_paths` 非空时，Visibility Manifest 的 `classification_status=unclassified`、`visibility_mode=quarantined`。普通 Reader / Search / Graph / Query / DeepQuery / Citation / Diff / 报告 / 导出接口一律拒绝内容读取。Phase 2A 当前不提供隔离预览或重新分类 UI；Import 操作者只能在原始源目录侧检查并重新发起受控导入，不能通过普通 Reader 绕过隔离。`kb.admin` 本身不绕过 Raw Grant。未完成分类前不得发布给普通 Reader 或 declassify 到 `kb_readers`。
 - 全部文件都明确归属后，`classification_status=complete`。v1 默认 `source_intersection`：读者必须拥有 KB read，并拥有整个 Snapshot 依赖的全部 Raw Source read。
 - `kb_readers`：可见于全部 KB reader，但必须经 `kb.declassify` 授权审核，记录目标范围、批准人、理由、Dependency Manifest ID 和策略版本；Worker 或普通发布请求不能自动扩大范围。
 - v1 不提供页面级 ACL。只要 Snapshot 中存在来自受限 Raw 的派生内容，整个 Snapshot 按上述规则保护。
@@ -245,7 +245,7 @@ Dependency Manifest 至少包含：
 
 - 优先从现有 Wiki Evidence / 来源登记中解析 `source_id + revision`。
 - 管理员必须对未带 Evidence 的文件显式声明 `declared_non_raw`，或通过 Import Dependency Map 指定其 Raw 来源。
-- 无法确认来源的文件标记为 `unknown`，不能推断为公开内容；导入可保留为 quarantined Snapshot，但正常 Reader API 不可读取，只有原 Import 操作者可通过专用分类预览访问，且必须仍具备源目录读取权限和 `kb.import`。
+- 无法确认来源的文件标记为 `unknown`，不能推断为公开内容；导入可保留为 quarantined Snapshot，但所有普通内容 API 均不可读取；当前版本不提供隔离预览或重新分类 API。
 - 后续补齐归属时生成新的 Dependency / Visibility Manifest，并进入审核或受控管理操作；不能原地覆盖历史 Manifest。
 
 **增量 Update 的依赖继承与内容血缘：**
