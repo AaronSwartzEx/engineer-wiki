@@ -92,7 +92,7 @@ def authenticated_client(
                 for item in source_root.rglob("*")
                 if ".git" not in item.relative_to(source_root).parts
             ):
-                (source_root / "index.md").write_text("# Test Wiki\\n", encoding="utf-8")
+                (source_root / "index.md").write_text("# Test Wiki\n", encoding="utf-8")
             classifications = {
                 item.relative_to(source_root).as_posix(): []
                 for item in source_root.rglob("*")
