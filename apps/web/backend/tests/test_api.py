@@ -565,6 +565,13 @@ def test_create_deepquery_run_requires_explicit_authorization_and_worker_isolati
     assert body["request"]["input"]["question"] == "分析启动流程"
     assert len(body["request"]["input"]["snapshot_id"]) == 64
     store = RunStore.for_workspace(tmp_path)
+    config_snapshot = store.get_run_config_snapshot(
+        body["run_id"], owner_id=client._test_principal.principal_id
+    )
+    assert config_snapshot["_authorization"] == {
+        "principal_id": client._test_principal.principal_id,
+        "raw_source_ids": ["source-code"],
+    }
     assert store.claim_next_run("query-worker", operation="query") is None
     assert store.claim_next_run("deepquery-worker", operation="deepquery")["run_id"] == body["run_id"]
 
@@ -653,9 +660,13 @@ def test_deepquery_evidence_preview_returns_only_verified_stored_excerpt(tmp_pat
         def get_run_config_snapshot(self, run_id, *, owner_id):
             assert owner_id == client._test_principal.principal_id
             _, kb = main_module._load_reader_knowledge_base("demo")
-            return {"raw_sources": [
-                source.model_dump(mode="json") for source in kb.raw_sources
-            ]}
+            return {
+                "raw_sources": [source.model_dump(mode="json") for source in kb.raw_sources],
+                "_authorization": {
+                    "principal_id": client._test_principal.principal_id,
+                    "raw_source_ids": [source.id for source in kb.raw_sources],
+                },
+            }
 
     monkeypatch.setattr(main_module, "_load_run_store", lambda settings: Store())
     monkeypatch.setattr(main_module, "_auth_store", lambda: LocalAuthStore(client._test_store))
@@ -767,9 +778,13 @@ def test_deepquery_evidence_preview_returns_document_locator_metadata(tmp_path, 
         def get_run_config_snapshot(self, run_id, *, owner_id):
             assert owner_id == client._test_principal.principal_id
             _, kb = main_module._load_reader_knowledge_base("demo")
-            return {"raw_sources": [
-                source.model_dump(mode="json") for source in kb.raw_sources
-            ]}
+            return {
+                "raw_sources": [source.model_dump(mode="json") for source in kb.raw_sources],
+                "_authorization": {
+                    "principal_id": client._test_principal.principal_id,
+                    "raw_source_ids": [source.id for source in kb.raw_sources],
+                },
+            }
 
     monkeypatch.setattr(main_module, "_load_run_store", lambda settings: Store())
     monkeypatch.setattr(main_module, "_auth_store", lambda: LocalAuthStore(client._test_store))
