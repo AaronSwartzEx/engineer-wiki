@@ -145,7 +145,7 @@ def build_candidate_manifests(
             elif len(matches) > 1:
                 inherited_items = [base_dependencies.get(item) for item in matches]
                 inherited_items = [item for item in inherited_items if item]
-                relation = "ambiguous_copy"
+                relation = "copied"
                 if inherited_items:
                     inherited = {
                         "classification": "unknown",
@@ -193,8 +193,7 @@ def build_candidate_manifests(
         else:
             classification = "unknown"
 
-        if classification == "raw_derived":
-            all_dependencies.update(dependencies)
+        all_dependencies.update(dependencies)
         counts[classification] += 1
         revision_refs = sorted({
             (item["source_id"], item["revision_id"])
