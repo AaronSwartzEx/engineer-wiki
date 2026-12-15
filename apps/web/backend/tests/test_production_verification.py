@@ -8,7 +8,7 @@ from pathlib import Path
 from docx import Document
 
 from engineer_wiki_web.authorization import AuthorizationDenied
-from engineer_wiki_web.deepquery_snapshot import build_raw_catalog, cleanup_raw_snapshot
+from engineer_wiki_web.deepquery_snapshot import PARSER_VERSION, build_raw_catalog, cleanup_raw_snapshot
 from engineer_wiki_web.models import KnowledgeBase
 from engineer_wiki_web.production_artifacts import (
     _canonical,
@@ -250,7 +250,7 @@ def test_verifies_docx_block_and_original_file_digest(tmp_path):
         catalog_digest,
         "document.block(specs/power.docx#table:1/row:1/cell:2)",
         file_sha256=original_sha256,
-        parser_version="1.0.0",
+        parser_version=PARSER_VERSION,
     )
 
     report = verify_source_evidence(
@@ -313,14 +313,15 @@ def test_out_of_range_locator_is_contradicted(tmp_path):
 
 def test_validation_reports_are_immutable_and_carry_the_database_report_id(tmp_path):
     class _ReportService:
-        workspace_root = tmp_path
+        def __init__(self, workspace_root):
+            self.workspace_root = workspace_root
 
         @staticmethod
         def _write_json(path, payload):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
-    service = _ReportService()
+    service = _ReportService(tmp_path)
     base_path = tmp_path / "candidates" / "candidate-a" / "reports" / "source-verification.json"
     first_path = write_report(service, base_path, {"report_type": "source_verification", "status": "PASS"})
     first = json.loads((tmp_path / first_path).read_text(encoding="utf-8"))

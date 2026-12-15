@@ -32,7 +32,8 @@ _LINE_LOCATOR = re.compile(
 _DOCUMENT_LOCATOR = re.compile(
     r"^document\.block\((.+)#(paragraph:[1-9][0-9]*|"
     r"table:[1-9][0-9]*/row:[1-9][0-9]*/cell:[1-9][0-9]*|"
-    r"section:[1-9][0-9]*/(?:header|footer)/paragraph:[1-9][0-9]*)\)$"
+    r"section:[1-9][0-9]*/(?:header|footer)/(?:paragraph:[1-9][0-9]*|"
+    r"table:[1-9][0-9]*/row:[1-9][0-9]*/cell:[1-9][0-9]*))\)$"
 )
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _CATALOG_SHA256 = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -364,6 +365,39 @@ def verify_source_evidence(
         path_dependencies = dependency_manifest.get("path_dependencies", [])
         if not isinstance(path_dependencies, list):
             path_dependencies = []
+        referenced_revision_keys = set()
+        for path_item in path_dependencies:
+            if not isinstance(path_item, dict):
+                continue
+            for reference in path_item.get("evidence_refs", []):
+                if not isinstance(reference, dict):
+                    continue
+                source_id = reference.get("source_id")
+                revision = reference.get("revision_id")
+                source_config = configured.get(source_id)
+                adapter = source_config.adapter if source_config is not None else "unknown"
+                key = (source_id, adapter, revision)
+                if all(isinstance(value, str) and value for value in key):
+                    referenced_revision_keys.add(key)
+        for source_id, adapter, revision in sorted(set(revision_records) - referenced_revision_keys):
+            findings.append({
+                "path": None,
+                "source_id": source_id,
+                "adapter": adapter,
+                "revision": revision,
+                "status": "contradicted",
+                "failure_code": "CONTRADICTED",
+                "criticality": "unclassified",
+                "reason": "Candidate Evidence Revision Set 包含未被 Candidate Evidence 引用的多余 Revision。",
+            })
+        if len(revision_records) != len(records):
+            findings.append({
+                "path": None,
+                "status": "contradicted",
+                "failure_code": "CONTRADICTED",
+                "criticality": "unclassified",
+                "reason": "Candidate Evidence Revision Set 包含格式无效或重复的记录。",
+            })
         for path_item in path_dependencies:
             if not isinstance(path_item, dict):
                 continue
