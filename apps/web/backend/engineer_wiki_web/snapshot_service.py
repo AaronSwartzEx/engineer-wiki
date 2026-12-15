@@ -11,12 +11,11 @@ import stat
 import uuid
 from pathlib import Path, PurePosixPath
 from typing import Any
-from urllib.parse import quote_from_bytes
 
 from pydantic import BaseModel, ConfigDict, Field
 from .authorization import AuthorizationStore, Principal
 from .paths import PathPolicyError, is_mount_point, resolve_workspace_path
-from .run_store import IdempotencyConflict, RunStateConflict, RunStore, _timestamp
+from .run_store import IdempotencyConflict, RunStore, _timestamp
 
 
 class SnapshotError(RuntimeError):
@@ -428,7 +427,7 @@ class SnapshotService:
         except (PathPolicyError, OSError, ValueError) as error:
             raise SnapshotError("配置的 Wiki Import Source 不可用或不安全。", "IMPORT_SOURCE_UNAVAILABLE", 422) from error
 
-        validator, inventory, snapshot_id, _, total_bytes = self._inventory(source_root)
+        _, inventory, snapshot_id, _, total_bytes = self._inventory(source_root)
         if not any(path.lower().endswith(".md") for path in inventory):
             raise SnapshotError("Import Source 至少需要一个 Markdown 页面。", "IMPORT_EMPTY_WIKI", 422)
 
