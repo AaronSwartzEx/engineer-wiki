@@ -132,3 +132,106 @@ def discover_skills(home: Path | None = None) -> dict[str, Any]:
         "skills": results,
         "note": "仅检查当前用户级 Skill 文件及其 Frontmatter；不代表 TRAE ACP 已加载或实际调用该 Skill。",
     }
+
+
+_PRODUCTION_SKILL_NAMES = frozenset({"wiki-ingest", "wiki-update"})
+
+
+def _skill_tree_fingerprint(skill_dir: Path) -> str:
+    """Fingerprint every regular file in a Skill package without following links."""
+    digest = hashlib.sha256()
+    entries = sorted(
+        skill_dir.rglob("*"),
+        key=lambda path: path.relative_to(skill_dir).as_posix(),
+    )
+    if len(entries) > 2048:
+        raise ValueError("Skill 文件数量超过安全上限")
+
+    total_bytes = 0
+    file_count = 0
+    for path in entries:
+        relative = path.relative_to(skill_dir).as_posix()
+        info = path.lstat()
+        attributes = getattr(info, "st_file_attributes", 0)
+        reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+        if stat.S_ISLNK(info.st_mode) or attributes & reparse_flag:
+            raise ValueError("Skill 目录包含符号链接或重解析点")
+        encoded_path = relative.encode("utf-8")
+        if stat.S_ISDIR(info.st_mode):
+            digest.update(b"D\\0" + len(encoded_path).to_bytes(4, "big") + encoded_path)
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("Skill 目录包含非普通文件")
+        file_count += 1
+        if file_count > 512 or info.st_size > MAX_SKILL_BYTES:
+            raise ValueError("Skill 文件数量或单文件大小超过安全上限")
+        with path.open("rb") as stream:
+            content = stream.read(MAX_SKILL_BYTES + 1)
+        after = path.lstat()
+        identity_before = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+        identity_after = (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
+        if identity_before != identity_after or len(content) != info.st_size:
+            raise ValueError("Skill 文件在计算指纹期间发生变化")
+        total_bytes += len(content)
+        if total_bytes > 2 * 1024 * 1024:
+            raise ValueError("Skill 总大小超过 2 MiB")
+        digest.update(
+            b"F\\0"
+            + len(encoded_path).to_bytes(4, "big")
+            + encoded_path
+            + len(content).to_bytes(8, "big")
+            + content
+        )
+    return digest.hexdigest()
+
+
+def discover_skill(name: str, home: Path | None = None) -> dict[str, Any]:
+    """Discover one named global Skill and fingerprint its complete installed tree."""
+    if name not in {"wiki-query", "wiki-deepquery", *_PRODUCTION_SKILL_NAMES}:
+        raise ValueError("不支持发现该 Skill")
+    home = (home or Path.home()).resolve()
+    candidates = []
+    for relative_root, scope in GLOBAL_SKILL_ROOTS:
+        candidate = _read_candidate(home, relative_root, scope, name)
+        if candidate is None:
+            continue
+        if candidate["valid"]:
+            try:
+                candidate["fingerprint"] = _skill_tree_fingerprint(
+                    home / relative_root / name
+                )
+            except (OSError, ValueError) as error:
+                candidate = {
+                    "scope": scope,
+                    "valid": False,
+                    "reason": str(error)[:160],
+                }
+        candidates.append(candidate)
+
+    valid = [candidate for candidate in candidates if candidate["valid"]]
+    fingerprints = {candidate["fingerprint"] for candidate in valid}
+    if len(fingerprints) > 1:
+        status = "conflict"
+        message = "多个全局安装位置存在不同版本，请保留一个一致版本"
+    elif valid:
+        status = "available"
+        message = "已发现有效 Skill 文件；Agent 是否已加载需在 ACP 执行时确认"
+    elif candidates:
+        status = "invalid"
+        message = next(
+            (item["reason"] for item in candidates if not item["valid"]),
+            "Skill 文件无效",
+        )
+    else:
+        status = "missing"
+        message = "未发现全局安装的 Skill"
+
+    return {
+        "name": name,
+        "status": status,
+        "installed": status == "available",
+        "scopes": [item["scope"] for item in valid],
+        "fingerprint": next(iter(fingerprints)) if len(fingerprints) == 1 else None,
+        "description": valid[0]["description"] if valid else None,
+        "message": message,
+    }
