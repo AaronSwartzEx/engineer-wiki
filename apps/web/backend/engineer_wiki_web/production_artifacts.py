@@ -593,6 +593,7 @@ def freeze_candidate_snapshot(
     raw_catalog,
     *,
     file_classifications: dict[str, list[str]] | None = None,
+    base_visibility_manifest: dict | None = None,
     checkpoint: Callable[[], None] | None = None,
 ) -> dict:
     if checkpoint is not None:
@@ -600,9 +601,6 @@ def freeze_candidate_snapshot(
     _, inventory, snapshot_id, _, total_bytes = service._inventory(candidate_wiki)
     if not any(path.lower().endswith(".md") for path in inventory):
         raise SnapshotError("候选 Wiki 至少需要一个 Markdown 页面。", "CANDIDATE_EMPTY_WIKI", 422)
-    if snapshot_id == base_dependency.get("snapshot_id"):
-        raise SnapshotError("Candidate 与固定 Published 基线完全相同，无需交付。", "CANDIDATE_NO_CHANGES", 422)
-
     dependency_manifest, visibility_manifest, evidence_set_id = build_candidate_manifests(
         service, knowledge_base, base_dependency, base_snapshot_manifest,
         inventory, snapshot_id, raw_catalog,
@@ -611,6 +609,18 @@ def freeze_candidate_snapshot(
     )
     dependency_id = dependency_manifest["dependency_manifest_id"]
     visibility_id = visibility_manifest["visibility_manifest_id"]
+    if snapshot_id == base_dependency.get("snapshot_id") and (
+        base_visibility_manifest is None
+        or (
+            dependency_id == base_dependency.get("dependency_manifest_id")
+            and visibility_id == base_visibility_manifest.get("visibility_manifest_id")
+        )
+    ):
+        raise SnapshotError(
+            "Candidate 的 Snapshot、Dependency 和 Visibility 均与当前 Published Head 相同，无需创建新 Release。",
+            "CANDIDATE_NO_CHANGES",
+            422,
+        )
     paths = service._artifact_paths(knowledge_base.knowledge_base_id, snapshot_id)
     for directory in (
         paths["snapshot"].parent,

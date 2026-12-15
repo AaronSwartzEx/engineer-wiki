@@ -913,16 +913,6 @@ def reimport_knowledge_base(
         _, source_inventory, source_snapshot_id, _, _ = snapshot_service._inventory(source_root)
         if not any(path.lower().endswith(".md") for path in source_inventory):
             raise SnapshotError("Re-import Source 至少需要一个 Markdown 页面。", "IMPORT_EMPTY_WIKI", 422)
-        if source_snapshot_id == head["current_snapshot_id"]:
-            return {
-                "knowledge_base_id": knowledge_base_id,
-                "status": "no_op",
-                "no_op": True,
-                "snapshot_id": source_snapshot_id,
-                "release_sequence": head["release_sequence"],
-                "message": "当前 Markdown 内容与 Published Head 完全相同，没有需要审核的变更。",
-            }
-
         configured_source_ids = {item.id for item in knowledge_base.raw_sources}
         for relative_path, declared_sources in payload.file_classifications.items():
             if relative_path not in source_inventory:
@@ -975,6 +965,23 @@ def reimport_knowledge_base(
                     catalog,
                     file_classifications=payload.file_classifications,
                 )
+                if (
+                    source_snapshot_id == head["current_snapshot_id"]
+                    and candidate_dependency["dependency_manifest_id"]
+                    == head["dependency_manifest"]["dependency_manifest_id"]
+                    and candidate_visibility["visibility_manifest_id"]
+                    == head["visibility_manifest"]["visibility_manifest_id"]
+                ):
+                    return {
+                        "knowledge_base_id": knowledge_base_id,
+                        "status": "no_op",
+                        "no_op": True,
+                        "snapshot_id": source_snapshot_id,
+                        "dependency_manifest_id": candidate_dependency["dependency_manifest_id"],
+                        "visibility_manifest_id": candidate_visibility["visibility_manifest_id"],
+                        "release_sequence": head["release_sequence"],
+                        "message": "Snapshot、Dependency 和 Visibility 均与 Published Head 相同，无需创建新 Release。",
+                    }
                 if candidate_visibility["visibility_mode"] == "quarantined":
                     unknown_paths = candidate_dependency.get("unknown_paths", [])
                     raise SnapshotError(
@@ -1146,6 +1153,7 @@ def reimport_knowledge_base(
                         base_manifest,
                         catalog,
                         file_classifications=payload.file_classifications,
+                        base_visibility_manifest=head["visibility_manifest"],
                         checkpoint=import_checkpoint,
                     )
                     if frozen["snapshot_id"] != source_snapshot_id:
