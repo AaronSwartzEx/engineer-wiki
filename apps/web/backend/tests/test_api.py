@@ -589,7 +589,7 @@ def test_create_deepquery_run_requires_explicit_authorization_and_worker_isolati
     assert body["runner_available"] is False
     assert "DeepQuery Worker" in body["message"]
     assert body["request"]["input"]["question"] == "分析启动流程"
-    assert len(body["request"]["input"]["snapshot_id"]) == 64
+    assert body["request"]["input"]["snapshot_id"].startswith("sha256:")
     store = RunStore.for_workspace(tmp_path)
     config_snapshot = store.get_run_config_snapshot(
         body["run_id"], owner_id=client._test_principal.principal_id
