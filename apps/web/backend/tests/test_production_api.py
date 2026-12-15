@@ -113,6 +113,7 @@ def test_production_job_api_pins_server_side_inputs_and_supports_status(tmp_path
             }],
         }),
         {"snapshot_id": "a" * 64},
+        tmp_path,
     )
     assert job["job_input_revision_set_id"] == expected_revision_set
     assert job["skill_fingerprint"] == "b" * 64
