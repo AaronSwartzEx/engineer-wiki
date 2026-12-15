@@ -344,3 +344,17 @@ def test_historical_visibility_bundle_requires_exact_snapshot_pair(tmp_path):
             "demo", "f" * 64, imported["visibility_manifest_id"]
         )
     assert error.value.code == "HISTORICAL_VISIBILITY_INVALID"
+
+
+
+def test_initial_import_prepares_snapshot_scoped_search_index(tmp_path):
+    service, _, kb, admin, _ = _service(tmp_path)
+    imported = service.import_initial(
+        kb, admin, _request("initial-search-index-001", {"index.md": []})
+    )
+    from engineer_wiki_web.search import _ensure_index_directory
+
+    index_path = _ensure_index_directory(
+        tmp_path, "demo", imported["snapshot_id"]
+    )
+    assert index_path.is_file()
