@@ -300,7 +300,7 @@ operation 为 ingest、update 或 import。Import 由平台 Snapshot Service 执
 已完成 Initial Import 的知识库可通过 \`POST /api/v1/knowledge-bases/{knowledge_base_id}/reimport\` 显式导入当前 Wiki 目录中的人工编辑。请求包含：
 
 - \`contract_version\`、\`idempotency_key\`、\`reason\`。
-- \`file_classifications\`：可选的路径到 Raw Source ID 列表映射。空列表表示明确声明该文件为非 Raw；配置了 Raw Source 时，此声明要求调用者具有 \`kb.declassify\`。未声明的新文件或被修改后无法继承分类的文件保持 unknown，并阻断 Re-import。
+- \`file_classifications\`：可选的路径到 Raw Source ID 列表映射。空列表表示尝试将文件声明为非 Raw；若该文件继承了 Base Raw 依赖或 Evidence，继承的 Raw 限制优先，空列表不能清除它们。只有最终分类确实为 \`declared_non_raw\` 且 KB 配置了 Raw Source 时，调用者才必须持有 \`kb.declassify\`。未声明的新文件或被修改后无法继承分类的文件保持 unknown，并阻断 Re-import。
 - 声明只能增加 Raw 依赖，不能删除 Base 的 Raw 依赖或 Evidence。Raw 依赖缩减仍必须走独立的 Dependency Reduction Approval。
 
 Re-import 要求 \`kb.import\`，并要求调用者对所有配置的 Raw Source 持有 \`raw.read\`。平台固定当前 Published Head、Wiki 内容摘要和 Raw Revision Set；校验路径、文件清单、依赖、可见性与内容稳定性后，将目录复制到内容寻址 Artifact Store。原 Wiki 目录只读，不会被覆盖；Published Head 不会因 Re-import 改变。

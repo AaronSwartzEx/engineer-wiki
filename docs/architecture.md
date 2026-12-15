@@ -169,7 +169,7 @@ flowchart TD
 
 ### 4.3 后续外部编辑
 
-用户在原始目录中编辑，不会自动改变 Web 读者看到的内容。用户必须显式执行 Import；平台将目录冻结为 Candidate，与当前正式 Snapshot 计算 Diff，并进入同一审核报告链路（Lint、来源核验、AI Review）。Import 不启动 Ingest / Update 生产 ACP，但可以由独立 Review Worker 生成 AI Review 报告。Import Candidate 同样需要生成完整 Dependency / Visibility Manifest：同路径文件无论是否修改都继承 Base 依赖；移动、复制、拆分、合并文件必须通过 lineage 映射继承所有来源依赖；新 Evidence 只能增加依赖。只有整文件删除且没有保留输出继续引用该血缘时才移除对应依赖；缩减修改后文件的依赖必须通过 kb.dependency.reduce 审批。发布前 Reader 始终读取旧 Head 和旧 Visibility Manifest。
+用户在原始目录中编辑，不会自动改变 Web 读者看到的内容。用户必须显式执行 Import；平台将目录冻结为 Candidate，与当前正式 Snapshot 计算 Diff，并进入同一审核报告链路（Lint、来源核验、AI Review）。Import 不启动 Ingest / Update 生产 ACP，但可以由独立 Review Worker 生成 AI Review 报告。Import Candidate 同样需要生成完整 Dependency / Visibility Manifest：同路径文件无论是否修改都继承 Base 依赖；移动、复制、拆分、合并文件必须通过 lineage 映射继承所有来源依赖；新 Evidence 只能增加依赖。设计目标中，只有整文件删除且没有保留输出继续引用该血缘时才可移除对应依赖；缩减修改后文件的依赖必须通过 kb.dependency.reduce 审批。当前 Dependency Reduction Approval 工作流尚未落地，运行时对所有 Base Raw 依赖缩减（包括整文件删除）均 fail closed；Re-import 只允许继承或增加依赖。发布前 Reader 始终读取旧 Head 和旧 Visibility Manifest。
 
 ## 5. Ingest / Update 生产链路
 
@@ -195,7 +195,7 @@ flowchart TD
 - Worker 每次执行都创建新的 Attempt ID / attempt_generation / 工作区；lease_generation 作为独立 fencing token。
 - Worker 可写 Attempt Workspace，不能写 Artifact Store、正式 Head 或审批记录。
 - Candidate 的 `candidate_evidence_revision_set_id` 从整个 Candidate 的有效 Evidence 计算，包括沿内容 lineage 从 Base 继承的历史 Evidence 和本次新增 Evidence；允许同一 Source 同时引用多个历史 Revision，不能只扫描最终文件当前可见的 Evidence 标记，也不能用 Job Input Revision Set 代替。
-- Candidate 的 Raw 依赖按内容血缘继承：同路径修改仍继承 Base 全部依赖；移动、复制、拆分、合并通过 lineage 映射继承来源依赖；新增 Evidence 只增加依赖。整文件删除且无保留输出引用该血缘时才移除路径依赖；修改后文件要缩减依赖必须通过 kb.dependency.reduce 审批，无法确认血缘则进入 quarantined。
+- Candidate 的 Raw 依赖按内容血缘继承：同路径修改仍继承 Base 全部依赖；移动、复制、拆分、合并通过 lineage 映射继承来源依赖；新增 Evidence 只增加依赖。设计目标允许在确认整文件删除且无保留输出引用该血缘时移除路径依赖；修改后文件缩减依赖必须通过 kb.dependency.reduce 审批。当前该审批工作流尚未落地，运行时对所有 Base Raw 依赖缩减均 fail closed，无法确认血缘则进入 quarantined。
 - Lint、Source Verification 和 AI Review 报告绑定 Base / Candidate、两个 Revision Set、Dependency / Visibility Manifest 和策略版本。
 - Snapshot 可稳定冻结但报告发现问题时，Candidate 仍可交付供审核 / 要求修改；阻断状态必须保留。无法建立稳定、安全的完整清单时不得冻结 Candidate。
 - Job delivered 与 Candidate 插入在同一 SQLite 事务中完成；唯一约束是最后防线，交付权由 active Attempt 与 Freeze Intent 状态机仲裁。
