@@ -1052,7 +1052,7 @@ class PublicationService:
                         target_visibility_scope,reason,evidence_classifications_json,
                         waivers_json,ai_review_acknowledgements_json,dependency_reduction_approvals_json,
                         idempotency_key,request_digest,created_at
-                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         decision_id,approval_id,review_round["review_round_id"],candidate_id,
                         request.decision,actor.principal_id,row["base_snapshot_id"],
