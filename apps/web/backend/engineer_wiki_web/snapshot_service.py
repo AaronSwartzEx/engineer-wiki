@@ -408,6 +408,10 @@ class SnapshotService:
             "manifest_version": 1,
             "snapshot_id": None,
             "path_dependencies": path_dependencies,
+            "unknown_paths": [
+                item["path"] for item in path_dependencies
+                if item["classification"] == "unknown"
+            ],
             "revision_set": [
                 {"source_id": source_id, "revision_id": revision_id}
                 for source_id, revision_id in sorted(all_revision_refs)
