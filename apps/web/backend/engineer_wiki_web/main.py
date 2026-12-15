@@ -2063,6 +2063,8 @@ def create_chat(
             visibility_manifest_id=visibility_manifest_id,
             owner_id=principal.principal_id,
         )
+    except SnapshotError as error:
+        raise HTTPException(status_code=error.status_code, detail={"code": error.code, "message": str(error)}) from error
     except ReaderError as error:
         raise _reader_error(error) from error
     except (RunStoreError, OSError, sqlite3.Error) as error:
@@ -2080,7 +2082,6 @@ def get_chat(
         store.interrupt_expired_leases()
         chat = store.get_chat(chat_id, after_turn=after_turn, owner_id=principal.principal_id)
         _require_kb_permission(principal, chat["knowledge_base_id"])
-        _load_reader_knowledge_base(chat["knowledge_base_id"], principal)
         settings, kb = _load_reader_knowledge_base(chat["knowledge_base_id"], principal)
         _require_snapshot_access(
             principal, settings, kb, store,
@@ -2151,6 +2152,8 @@ def create_run(
                 visibility_manifest_id=visibility_manifest_id,
                 owner_id=owner_id,
             )
+    except SnapshotError as error:
+        raise HTTPException(status_code=error.status_code, detail={"code": error.code, "message": str(error)}) from error
     except ReaderError as error:
         raise _reader_error(error) from error
     except (IdempotencyConflict, RunStateConflict, RunNotFound) as error:
