@@ -215,8 +215,13 @@ def _load_reader_knowledge_base(
     if principal is not None:
         visibility = head["visibility_manifest"]
         if visibility.get("visibility_mode") == "source_intersection":
-            for source_id in head["dependency_manifest"].get("source_ids", []):
-                if not _authorization_store().has_raw_read(principal, knowledge_base_id, source_id):
+            source_ids = set(head["dependency_manifest"].get("source_ids", []))
+            configured_source_ids = {source.id for source in configured.raw_sources}
+            for source_id in sorted(source_ids):
+                if (
+                    source_id not in configured_source_ids
+                    or not _authorization_store().has_raw_read(principal, knowledge_base_id, source_id)
+                ):
                     raise HTTPException(
                         status_code=403,
                         detail={"code": "RAW_ACCESS_DENIED", "permission": "raw.read",
