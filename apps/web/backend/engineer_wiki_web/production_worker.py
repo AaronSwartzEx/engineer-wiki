@@ -59,6 +59,7 @@ from .run_store import (
     RunStoreError,
 )
 from .settings import Settings
+from .paths import is_mount_point
 from .skill_discovery import discover_skill
 from .snapshot_service import SnapshotError, SnapshotService
 
@@ -93,7 +94,10 @@ class ProductionFileRequest(BaseModel):
     source_id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")
     path: str = Field(min_length=1, max_length=1024)
 
-    _path = field_validator("path")(_safe_relative)
+    @field_validator("path")
+    @classmethod
+    def validate_path(cls, value: str) -> str:
+        return _safe_relative(value, "Raw path")
 
 
 class ProductionFileBatch(BaseModel):
@@ -544,17 +548,27 @@ class ProductionWorker:
 
                 for source_id, relative_path in requested:
                     checkpoint()
-                    loaded = materialize_raw_file(
-                        raw_catalog, source_id, relative_path, raw_view,
-                        checkpoint=checkpoint,
-                    )
-                    loaded["source_id"] = source_id
-                    text = _raw_file_text(raw_view, loaded)
+                    loaded_paths.add((source_id, relative_path))
+                    try:
+                        loaded = materialize_raw_file(
+                            raw_catalog, source_id, relative_path, raw_view,
+                            checkpoint=checkpoint,
+                        )
+                        loaded["source_id"] = source_id
+                        text = _raw_file_text(raw_view, loaded)
+                    except (RawSnapshotError, OSError, UnicodeError, ValueError) as error:
+                        newly_loaded.append({
+                            "source_id": source_id,
+                            "path": relative_path,
+                            "revision": source_catalog.revision,
+                            "status": "unavailable",
+                            "reason": str(error)[:300],
+                        })
+                        continue
                     encoded_size = len(text.encode("utf-8"))
                     if loaded_bytes + encoded_size > MAX_AGENT_TOTAL_BYTES:
                         raise ProductionFailure("解析后的 Raw 内容超过 ACP 上下文安全上限")
                     loaded_bytes += encoded_size
-                    loaded_paths.add((source_id, relative_path))
                     newly_loaded.append({
                         "source_id": source_id,
                         "path": relative_path,
@@ -944,6 +958,11 @@ class ProductionWorker:
             except RunStateConflict:
                 pass
         finally:
+            if raw_catalog is not None:
+                try:
+                    cleanup_raw_snapshot(raw_catalog.root)
+                except Exception:
+                    logger.warning("Production Job %s: Raw Catalog 清理失败", job["job_id"])
             if stopped and attempt_root is not None:
                 try:
                     _cleanup_tree(attempt_root)
@@ -952,11 +971,6 @@ class ProductionWorker:
                         "Production Job %s: Attempt 工作区清理失败，需管理员检查",
                         job["job_id"],
                     )
-            if raw_catalog is not None:
-                try:
-                    cleanup_raw_snapshot(raw_catalog.root)
-                except Exception:
-                    logger.warning("Production Job %s: Raw Catalog 清理失败", job["job_id"])
         return self.jobs.get_job(job["job_id"], owner_id=job["owner_id"])
 
 
