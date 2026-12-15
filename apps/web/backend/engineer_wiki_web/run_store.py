@@ -1031,8 +1031,10 @@ class RunStore:
             parent_result = json.loads(parent_row["query_result_json"])
             if (
                 parent_result.get("wiki_snapshot_id") != snapshot_id
-                or not parent_row["visibility_manifest_id"]
-                or parent_result.get("visibility_manifest_id") != parent_row["visibility_manifest_id"]
+                or (
+                    parent_row["visibility_manifest_id"] is not None
+                    and parent_result.get("visibility_manifest_id") != parent_row["visibility_manifest_id"]
+                )
             ):
                 raise RunStateConflict(
                     "追问必须沿用整条调查链的 Wiki Snapshot；快照变化后请新建调查",
@@ -1214,20 +1216,18 @@ class RunStore:
             row = self._require_worker_lease(connection, run_id, worker_id, {"running"})
             if row["operation"] != "deepquery":
                 raise RunStateConflict("不能使用 DeepQuery 结果完成其他操作")
-            if (
-                not row["wiki_snapshot_id"]
-                or not row["visibility_manifest_id"]
-                or result.get("wiki_snapshot_id") != row["wiki_snapshot_id"]
-                or (result.get("visibility_manifest_id") not in {None, row["visibility_manifest_id"]})
-            ):
-                raise RunStateConflict("DeepQuery 结果未绑定准确的 Snapshot / Visibility Manifest")
-            result["visibility_manifest_id"] = row["visibility_manifest_id"]
-            citations = result.get("citations", [])
-            if not isinstance(citations, list) or any(not isinstance(item, dict) for item in citations):
-                raise RunStateConflict("DeepQuery Citation 列表无效")
-            for citation in citations:
-                citation["wiki_snapshot_id"] = row["wiki_snapshot_id"]
-                citation["visibility_manifest_id"] = row["visibility_manifest_id"]
+            if not row["wiki_snapshot_id"] or result.get("wiki_snapshot_id") != row["wiki_snapshot_id"]:
+                raise RunStateConflict("DeepQuery 结果未绑定准确的 Wiki Snapshot")
+            if row["visibility_manifest_id"]:
+                if result.get("visibility_manifest_id") not in {None, row["visibility_manifest_id"]}:
+                    raise RunStateConflict("DeepQuery 结果的 Visibility Manifest 与 Run 不一致")
+                result["visibility_manifest_id"] = row["visibility_manifest_id"]
+                citations = result.get("citations", [])
+                if not isinstance(citations, list) or any(not isinstance(item, dict) for item in citations):
+                    raise RunStateConflict("DeepQuery Citation 列表无效")
+                for citation in citations:
+                    citation["wiki_snapshot_id"] = row["wiki_snapshot_id"]
+                    citation["visibility_manifest_id"] = row["visibility_manifest_id"]
             encoded = json.dumps(result, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
             if len(encoded.encode("utf-8")) > 1024 * 1024:
                 raise RunStateConflict("DeepQuery 结果超过安全上限")
@@ -1734,20 +1734,20 @@ class RunStore:
                 chat is None
                 or validated.snapshot_id != chat["snapshot_id"]
                 or row["wiki_snapshot_id"] != chat["snapshot_id"]
-                or not chat["visibility_manifest_id"]
                 or row["visibility_manifest_id"] != chat["visibility_manifest_id"]
             ):
                 raise RunStateConflict("Query 结果未绑定准确的 Snapshot / Visibility Manifest")
             result_payload = validated.model_dump(mode="json")
-            result_payload["visibility_manifest_id"] = row["visibility_manifest_id"]
-            result_payload["citations"] = [
-                {
-                    **citation,
-                    "snapshot_id": row["wiki_snapshot_id"],
-                    "visibility_manifest_id": row["visibility_manifest_id"],
-                }
-                for citation in result_payload["citations"]
-            ]
+            if row["visibility_manifest_id"]:
+                result_payload["visibility_manifest_id"] = row["visibility_manifest_id"]
+                result_payload["citations"] = [
+                    {
+                        **citation,
+                        "snapshot_id": row["wiki_snapshot_id"],
+                        "visibility_manifest_id": row["visibility_manifest_id"],
+                    }
+                    for citation in result_payload["citations"]
+                ]
             encoded_result = json.dumps(result_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
             connection.execute(
                 """UPDATE runs SET execution_status='completed', stage='finished',
