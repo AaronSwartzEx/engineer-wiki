@@ -63,6 +63,16 @@ def authenticated_client(
         if not isinstance(kb, dict) or not isinstance(kb.get("knowledge_base_id"), str):
             continue
         kb_id = kb["knowledge_base_id"]
+        acl.grant_special_permission(
+            admin, admin_user["user_id"], kb_id, "kb.declassify",
+            "Automated test fixture import authorization",
+        )
+        for source in kb.get("raw_sources", []):
+            if isinstance(source, dict) and isinstance(source.get("id"), str):
+                acl.grant_raw_read(
+                    admin, admin_user["user_id"], kb_id, source["id"],
+                    "Automated test fixture import authorization",
+                )
         if role is not None:
             acl.grant_role(admin, user["user_id"], kb_id, role, "Automated test fixture")
         if raw_access:
