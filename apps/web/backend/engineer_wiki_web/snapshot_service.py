@@ -597,6 +597,7 @@ class SnapshotService:
                 request.file_classifications,
             )
             visibility_mode = visibility_payload["visibility_mode"]
+            head_status = "quarantined" if visibility_mode == "quarantined" else "published"
             requires_declassification = (
                 visibility_mode == "kb_readers"
                 or (
