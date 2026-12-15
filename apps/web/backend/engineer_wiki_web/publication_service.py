@@ -1683,10 +1683,6 @@ class PublicationService:
                 connection, actor, self.knowledge_base_id, "kb.publish",
                 is_system_admin=bool(user["is_admin"]),
             )
-            if target_bundle["visibility_manifest"]["visibility_mode"] == "source_intersection":
-                self._require_source_grants(
-                    connection, actor, target_bundle["dependency_manifest"].get("raw_source_ids", [])
-                )
         self._prepare_snapshot_search_index(target["to_snapshot_id"])
 
         with self.run_store._transaction() as connection:
