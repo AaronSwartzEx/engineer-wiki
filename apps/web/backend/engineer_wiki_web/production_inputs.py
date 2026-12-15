@@ -37,6 +37,8 @@ def job_input_revision_set_id(
     ]
     payload = {
         "contract_version": 1,
+        "knowledge_base_id": knowledge_base.knowledge_base_id,
+        "knowledge_base_path": knowledge_base.path,
         "raw_catalog_snapshot_id": raw_snapshot_id,
         "workspace_root": workspace_root.resolve(strict=True).as_posix(),
         "sources": sources,
