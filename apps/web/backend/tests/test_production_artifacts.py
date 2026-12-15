@@ -443,3 +443,59 @@ def test_declared_non_raw_classification_follows_an_identical_move(tmp_path):
     assert dependency["unknown_paths"] == []
     assert dependency["file_lineage"][0]["relation"] == "moved"
     assert visibility["visibility_mode"] == "kb_readers"
+
+
+def test_merged_page_inherits_the_union_of_all_raw_base_lineages(tmp_path):
+    revision = "sha256:" + "b" * 64
+    locator_a = "filesystem.line_range(src/a.md#L1-L2)"
+    locator_b = "filesystem.line_range(src/b.md#L1-L2)"
+    page = tmp_path / "merged.md"
+    page.write_text(
+        "# Merged engineering page\n\n"
+        f"[^a]: source=source-a; revision={revision}; locator={locator_a}\n"
+        f"[^b]: source=source-a; revision={revision}; locator={locator_b}\n",
+        encoding="utf-8",
+    )
+    base_dependency = {
+        "snapshot_id": "sha256:" + "a" * 64,
+        "raw_source_ids": ["source-a"],
+        "path_dependencies": [
+            {
+                "path": "old/a.md",
+                "classification": "raw_derived",
+                "raw_source_ids": ["source-a"],
+                "evidence_source_ids": ["source-a"],
+                "evidence_refs": [{
+                    "source_id": "source-a", "revision_id": revision, "locator": locator_a,
+                }],
+                "revision_refs": [{"source_id": "source-a", "revision_id": revision}],
+            },
+            {
+                "path": "old/b.md",
+                "classification": "raw_derived",
+                "raw_source_ids": ["source-a"],
+                "evidence_source_ids": ["source-a"],
+                "evidence_refs": [{
+                    "source_id": "source-a", "revision_id": revision, "locator": locator_b,
+                }],
+                "revision_refs": [{"source_id": "source-a", "revision_id": revision}],
+            },
+        ],
+    }
+    base_manifest = {
+        "files": [
+            {"path": "old/a.md", "sha256": "a" * 64},
+            {"path": "old/b.md", "sha256": "b" * 64},
+        ],
+    }
+
+    dependency, _, _ = build_candidate_manifests(
+        _Service(), _kb(), base_dependency, base_manifest,
+        {"merged.md": (page, "c" * 64)},
+        "sha256:" + "d" * 64, _raw_catalog(),
+    )
+
+    assert dependency["path_dependencies"][0]["raw_source_ids"] == ["source-a"]
+    ancestors = {item["base_path"] for item in dependency["file_lineage"]}
+    assert ancestors == {"old/a.md", "old/b.md"}
+    assert find_dependency_reductions(base_dependency, dependency) == []

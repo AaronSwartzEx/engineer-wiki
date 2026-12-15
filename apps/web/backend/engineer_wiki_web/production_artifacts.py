@@ -215,6 +215,44 @@ def _catalog_digest_for_revision(
         shutil.rmtree(temporary_root, ignore_errors=True)
 
 
+def _merge_base_dependency_items(items: list[dict]) -> dict:
+    """Conservatively merge dependency bindings from multiple Base ancestors."""
+    raw_source_ids = sorted({
+        source_id
+        for item in items
+        for source_id in item.get("raw_source_ids", [])
+    })
+    evidence_refs = [
+        ref
+        for item in items
+        for ref in item.get("evidence_refs", [])
+        if isinstance(ref, dict)
+    ]
+    revision_refs = [
+        ref
+        for item in items
+        for ref in item.get("revision_refs", [])
+        if isinstance(ref, dict)
+    ]
+    classifications = [item.get("classification") for item in items]
+    if "unknown" in classifications or any(
+        value not in {"raw_derived", "declared_non_raw"} for value in classifications
+    ):
+        classification = "unknown"
+    elif "raw_derived" in classifications or raw_source_ids:
+        classification = "raw_derived"
+    elif classifications and all(value == "declared_non_raw" for value in classifications):
+        classification = "declared_non_raw"
+    else:
+        classification = "unknown"
+    return {
+        "classification": classification,
+        "raw_source_ids": raw_source_ids,
+        "evidence_refs": evidence_refs,
+        "revision_refs": revision_refs,
+    }
+
+
 def build_candidate_manifests(
     service: SnapshotService,
     knowledge_base: KnowledgeBase,
@@ -318,23 +356,9 @@ def build_candidate_manifests(
                 lineage_paths = list(matches)
                 inherited_items = [base_dependencies.get(item) for item in matches]
                 inherited_items = [item for item in inherited_items if item]
-                relation = "copied"
+                relation = "merged"
                 if inherited_items:
-                    inherited = {
-                        "classification": "unknown",
-                        "raw_source_ids": sorted({
-                            source_id for item in inherited_items
-                            for source_id in item.get("raw_source_ids", [])
-                        }),
-                        "evidence_refs": [
-                            ref for item in inherited_items
-                            for ref in item.get("evidence_refs", [])
-                        ],
-                        "revision_refs": [
-                            ref for item in inherited_items
-                            for ref in item.get("revision_refs", [])
-                        ],
-                    }
+                    inherited = _merge_base_dependency_items(inherited_items)
 
         evidence_refs = _evidence_for_file(candidate_inventory[relative][0]) if relative.lower().endswith(".md") else []
         if same_path is None and lineage_path is None and evidence_refs:
@@ -356,10 +380,12 @@ def build_candidate_manifests(
                 inherited = base_dependencies.get(lineage_path)
                 relation = "copied" if lineage_path in candidate_inventory else "moved"
             elif len(evidence_matches) > 1:
-                # Ambiguous evidence ancestry is not sufficient to remove any
-                # Base restriction; keep the page unlineaged and fail closed later.
+                # A merged page must inherit the union of every Base lineage it cites.
                 lineage_paths = sorted(evidence_matches)
-                relation = "ambiguous_evidence"
+                inherited = _merge_base_dependency_items([
+                    base_dependencies[path] for path in lineage_paths
+                ])
+                relation = "merged"
         declared_sources = file_classifications.get(relative)
         if declared_sources is not None:
             if len(declared_sources) != len(set(declared_sources)):
@@ -442,7 +468,7 @@ def build_candidate_manifests(
             # requires kb.declassify before accepting it when Raw Sources exist.
             classification = "declared_non_raw"
         elif previous_classification == "declared_non_raw" and relation in {
-            "same_path_unchanged", "copied", "moved",
+            "same_path_unchanged", "copied", "moved", "merged",
         }:
             classification = "declared_non_raw"
         else:
@@ -490,13 +516,17 @@ def build_candidate_manifests(
             ],
             "evidence_metadata_conflicts": metadata_conflicts,
         })
-        if relation and lineage_path:
-            file_lineage.append({
-                "path": relative,
-                "base_snapshot_id": base_dependency.get("snapshot_id"),
-                "base_path": lineage_path,
-                "relation": relation,
-            })
+        if relation:
+            lineage_ancestors = sorted(set(
+                lineage_paths or ([lineage_path] if lineage_path else [])
+            ))
+            for base_path in lineage_ancestors:
+                file_lineage.append({
+                    "path": relative,
+                    "base_snapshot_id": base_dependency.get("snapshot_id"),
+                    "base_path": base_path,
+                    "relation": relation,
+                })
 
     evidence_payload = [
         all_evidence[key]
