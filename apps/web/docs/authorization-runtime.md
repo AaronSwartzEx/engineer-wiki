@@ -1,19 +1,24 @@
 # Web Authorization Runtime (Phase 2)
 
-## Account provisioning
+## Account provisioning and administration
 
 - Initialize the first administrator with `engineer-wiki-admin`.
-- Create regular local accounts with `engineer-wiki-user --username <username> [--display-name <name>]`. The command prompts for the password twice and prints the new `user_id`.
+- Create local accounts with `engineer-wiki-user --username <username> --admin-username <admin> --reason "<reason>"`. The CLI authenticates the named system administrator, prompts for the administrator password and the new user's password, and can create another administrator with `--is-admin`.
+- System administrators can also use the authenticated `/api/v1/admin/users` APIs to list and create accounts, enable / disable accounts, and reset passwords. Every mutation requires a reason, same-origin validation, and the session CSRF token.
+- Disabling an account or resetting its password revokes its active sessions. The last enabled system administrator cannot be disabled.
+- User creation, enable / disable, and password reset are recorded in the SQLite `audit_events` table in the same transaction as the mutation. System administrators can inspect the bounded event list at `/api/v1/admin/audit-events`.
 - Grant the account a Knowledge Base role and any required Raw Source grants through the authenticated `/api/v1/admin/knowledge-bases/{knowledge_base_id}/principals/{user_id}/roles` and `/raw-sources/{raw_source_id}` endpoints. Creating an account does not implicitly grant access.
 
 ## Enforced in this change
 
 - Browser access to the Knowledge Base catalog and all Reader, Search, Graph, page, asset, Chat, Query Run, and DeepQuery Run APIs requires a valid local account session.
 - A Knowledge Base is listed only when the authenticated Principal currently has `kb.read`. Direct requests are checked again at the API boundary; hiding a Knowledge Base in the UI is not an authorization control.
+- Raw Source definitions are omitted from catalog and detail responses unless the Principal has the matching `raw.read` grant. `kb.read` does not imply `raw.read`.
 - Query and Chat ownership is bound to the server-derived `principal_id`, not the legacy browser identity cookie. The existing owner foreign-key registry stores Principal IDs with a null browser-token hash; cookie lookup can never resolve them. Knowing another user's Chat / Run / Evidence ID does not grant access.
 - Mutating authenticated API calls require the session CSRF token and same-origin validation.
-- `kb.read` does not imply `raw.read`. DeepQuery readiness and creation require grants for every Raw Source configured for that Knowledge Base. Evidence previews check the cited Source grant; DeepQuery Run and session results check the complete Source set bound to each Run.
-- Query and DeepQuery Workers resolve the persisted Run owner back to an enabled local Principal. They recheck current KB / Raw grants and the current configuration during execution checkpoints. A revoked grant or changed Raw allow-list stops the Worker. Legacy browser-owned queued Runs do not acquire a Principal implicitly and fail closed.
+- DeepQuery creation stores a server-side authorization snapshot containing the submitting Principal ID and the exact configured Raw Source IDs. The Worker requires this snapshot to match the persisted Run owner and current Knowledge Base configuration before execution.
+- Query and DeepQuery Workers resolve the persisted Run owner back to an enabled local Principal. They recheck current KB / Raw grants and the current configuration during execution checkpoints. A revoked grant or changed Raw allow-list stops the Worker. Legacy browser-owned queued Runs and DeepQuery Runs without a valid authorization snapshot fail closed.
+- DeepQuery parent context is owner-scoped. The parent and every ancestor in the investigation chain must belong to the same Principal, use the same Wiki Snapshot, and contain a valid Raw Source authorization snapshot consistent with their stored result. Parent Raw grants are rechecked before their context is reused.
 
 ## Deliberate boundary of this PR
 
