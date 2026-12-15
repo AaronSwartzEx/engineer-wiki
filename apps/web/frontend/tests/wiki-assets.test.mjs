@@ -13,6 +13,7 @@ test('resolves a relative image path against the Markdown page', () => {
     'demo',
     'page-' + 'a'.repeat(64),
     'snapshot-1',
+    'visibility-1',
   );
   assert.ok(result);
   const parsed = query(result);
@@ -20,6 +21,7 @@ test('resolves a relative image path against the Markdown page', () => {
   assert.equal(parsed.searchParams.get('path'), 'assets/board diagram.png');
   assert.equal(parsed.searchParams.get('root_relative'), 'true');
   assert.equal(parsed.searchParams.get('snapshot_id'), 'snapshot-1');
+  assert.equal(parsed.searchParams.get('visibility_manifest_id'), 'visibility-1');
 });
 
 test('supports Wiki-root paths and ignores query strings and fragments', () => {
