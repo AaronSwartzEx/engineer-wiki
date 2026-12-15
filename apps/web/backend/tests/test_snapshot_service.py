@@ -141,6 +141,11 @@ def test_evidence_sources_are_automatically_included_in_raw_dependencies(tmp_pat
     assert result["status"] == "published"
     head = service.get_head("demo")
     assert head["dependency_manifest"]["source_ids"] == ["source-a"]
+    assert head["dependency_manifest"]["revision_set"] == [{
+        "source_id": "source-a",
+        "revision_id": "0123456789abcdef0123456789abcdef01234567",
+    }]
+    assert "source-a" in head["dependency_manifest"]["source_config_digests"]
     assert head["dependency_manifest"]["path_dependencies"][0]["classification"] == "raw"
 
 
