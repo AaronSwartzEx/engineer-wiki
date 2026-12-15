@@ -98,7 +98,23 @@ def test_production_job_api_pins_server_side_inputs_and_supports_status(tmp_path
     job = created.json()
     assert job["status"] == "queued"
     assert job["base_release_sequence"] == 1
-    assert job["job_input_revision_set_id"] == "a" * 64
+    from engineer_wiki_web.models import KnowledgeBase
+    from engineer_wiki_web.production_inputs import job_input_revision_set_id
+
+    expected_revision_set = job_input_revision_set_id(
+        KnowledgeBase.model_validate({
+            "knowledge_base_id": "demo",
+            "display_name": "Demo Wiki",
+            "path": "knowledge/wiki",
+            "raw_sources": [{
+                "id": "source-a",
+                "adapter": "filesystem",
+                "location": "raw/source-a",
+            }],
+        }),
+        {"snapshot_id": "a" * 64},
+    )
+    assert job["job_input_revision_set_id"] == expected_revision_set
     assert job["skill_fingerprint"] == "b" * 64
     assert job["raw_source_ids"] == ["source-a"]
     assert job["runner_available"] is False
