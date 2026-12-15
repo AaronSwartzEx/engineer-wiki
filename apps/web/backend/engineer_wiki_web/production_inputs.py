@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from pathlib import Path
 from typing import Any
 
 from .models import KnowledgeBase
@@ -14,6 +15,7 @@ _HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 def job_input_revision_set_id(
     knowledge_base: KnowledgeBase,
     raw_catalog_manifest: dict[str, Any],
+    workspace_root: Path,
 ) -> str:
     """Bind the captured Raw revisions to the exact configured source identities.
 
@@ -36,6 +38,7 @@ def job_input_revision_set_id(
     payload = {
         "contract_version": 1,
         "raw_catalog_snapshot_id": raw_snapshot_id,
+        "workspace_root": workspace_root.resolve(strict=True).as_posix(),
         "sources": sources,
     }
     canonical = json.dumps(
