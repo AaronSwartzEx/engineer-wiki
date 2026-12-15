@@ -974,6 +974,7 @@ class ProductionWorker:
                 head["dependency_manifest"],
                 base_manifest,
                 raw_catalog,
+                checkpoint=authorized_checkpoint,
             )
             self.jobs.mark_frozen(
                 intent["intent_id"],
