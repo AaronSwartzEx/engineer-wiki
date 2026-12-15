@@ -186,6 +186,15 @@ def test_published_snapshot_with_raw_evidence_requires_current_raw_grant(tmp_pat
     assert allowed.status_code == 200
     assert allowed.json()["snapshot_id"].startswith("sha256:")
 
+    # Removing a Raw Source from the current instance allow-list invalidates
+    # access to snapshots whose Dependency Manifest still references it.
+    config = yaml.safe_load((tmp_path / "config.yaml").read_text(encoding="utf-8"))
+    config["knowledge_bases"][0]["raw_sources"] = []
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+    drifted = admin.get("/api/v1/knowledge-bases/demo/snapshot")
+    assert drifted.status_code == 403
+    assert drifted.json()["detail"]["code"] == "RAW_ACCESS_DENIED"
+
 
 def test_reader_uses_the_immutable_published_snapshot_after_source_edits(tmp_path, monkeypatch):
     _write_search_config(tmp_path, monkeypatch)
