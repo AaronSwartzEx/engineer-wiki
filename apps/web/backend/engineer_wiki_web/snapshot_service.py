@@ -570,12 +570,14 @@ class SnapshotService:
             dependency_path = paths["dependency_dir"] / f"{dependency_id.removeprefix('sha256:')}.json"
             visibility_path = paths["visibility_dir"] / f"{visibility_id.removeprefix('sha256:')}.json"
             if dependency_path.exists():
+                self._assert_safe_artifact_path(dependency_path, expect_directory=False)
                 existing = json.loads(dependency_path.read_text(encoding="utf-8"))
                 if existing != dependency_manifest:
                     raise SnapshotError("Dependency Manifest ID 冲突。", "ARTIFACT_CORRUPT", 503)
             else:
                 self._write_json(dependency_path, dependency_manifest)
             if visibility_path.exists():
+                self._assert_safe_artifact_path(visibility_path, expect_directory=False)
                 existing = json.loads(visibility_path.read_text(encoding="utf-8"))
                 if existing != visibility_manifest:
                     raise SnapshotError("Visibility Manifest ID 冲突。", "ARTIFACT_CORRUPT", 503)
