@@ -74,7 +74,10 @@ def test_search_index_isolated_per_knowledge_base(tmp_path: Path):
 def test_search_rebuilds_old_schema_and_pins_snapshot(tmp_path: Path):
     import sqlite3
 
-    database = tmp_path / "runtime" / "search-index" / "demo.sqlite3"
+    from engineer_wiki_web.search import _ensure_index_directory
+
+    snapshot = _snapshot([_page("a", "启动流程", "a.md", "正文")])
+    database = _ensure_index_directory(tmp_path, "demo", snapshot["snapshot_id"])
     database.parent.mkdir(parents=True)
     connection = sqlite3.connect(database)
     connection.execute("CREATE TABLE index_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
@@ -83,7 +86,6 @@ def test_search_rebuilds_old_schema_and_pins_snapshot(tmp_path: Path):
     connection.commit()
     connection.close()
 
-    snapshot = _snapshot([_page("a", "启动流程", "a.md", "正文")])
     result = _search(tmp_path, snapshot, "启动流程")
     assert result["total"] == 1
     connection = sqlite3.connect(database)
@@ -102,7 +104,8 @@ def test_search_index_directory_and_database_are_private(tmp_path: Path):
     snapshot = _snapshot([_page("a", "启动流程", "a.md", "正文")])
 
     assert _search(tmp_path, snapshot, "启动流程")["total"] == 1
-    database = index_directory / "demo.sqlite3"
+    from engineer_wiki_web.search import _ensure_index_directory
+    database = _ensure_index_directory(tmp_path, "demo", snapshot["snapshot_id"])
     assert stat.S_IMODE(index_directory.stat().st_mode) == 0o700
     assert stat.S_IMODE(database.stat().st_mode) == 0o600
 
