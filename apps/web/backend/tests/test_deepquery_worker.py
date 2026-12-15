@@ -29,7 +29,7 @@ from engineer_wiki_web.deepquery_view import (
     write_deepquery_manifest,
 )
 from engineer_wiki_web.run_models import DeepQueryRunCreateRequest
-from engineer_wiki_web.run_store import RunStateConflict, RunStore
+from engineer_wiki_web.run_store import RunNotFound, RunStateConflict, RunStore
 from engineer_wiki_web.settings import Settings
 
 
@@ -88,8 +88,13 @@ def _enqueue(store, kb, root, key="deepquery-001", parent_run_id=None, question=
         "input": {"question": question, "snapshot_id": snapshot["snapshot_id"],
                   **({"parent_run_id": parent_run_id} if parent_run_id else {})},
     })
+    config_snapshot = kb.model_dump(mode="json")
+    config_snapshot["_authorization"] = {
+        "principal_id": store.test_principal_id,
+        "raw_source_ids": sorted(source.id for source in kb.raw_sources),
+    }
     return store.create_deepquery_run(
-        request, kb.model_dump(mode="json"), owner_id=store.test_principal_id
+        request, config_snapshot, owner_id=store.test_principal_id
     )[0]
 
 
@@ -280,11 +285,90 @@ def test_deepquery_parent_must_be_completed_and_keep_wiki_snapshot(tmp_path):
     with store._connection() as connection:
         connection.execute(
             "UPDATE runs SET execution_status='completed', outcome='PASS', query_result_json=? WHERE run_id=?",
-            (json.dumps({"wiki_snapshot_id": snapshot_id, "answer": "parent"}), parent["run_id"]),
+            (json.dumps({
+                "wiki_snapshot_id": snapshot_id,
+                "answer": "parent",
+                "raw_sources": [{"source_id": "source-code"}],
+            }), parent["run_id"]),
         )
     with pytest.raises(RunStateConflict, match="Wiki Snapshot"):
         store.get_deepquery_parent_context(
             parent["run_id"], kb.knowledge_base_id, "f" * 64,
+            owner_id=store.test_principal_id,
+        )
+
+
+
+
+
+@pytest.mark.parametrize("snapshot_mode", ["missing", "wrong-principal"])
+def test_deepquery_worker_rejects_missing_or_mismatched_authorization_snapshot(
+    tmp_path, snapshot_mode,
+):
+    kb, store, settings = _setup(tmp_path)
+    run = _enqueue(store, kb, tmp_path, key=f"deepquery-auth-{snapshot_mode}")
+    with store._transaction() as connection:
+        row = connection.execute(
+            "SELECT config_snapshot_json FROM runs WHERE run_id=?", (run["run_id"],)
+        ).fetchone()
+        config_snapshot = json.loads(row["config_snapshot_json"])
+        if snapshot_mode == "missing":
+            config_snapshot.pop("_authorization", None)
+        else:
+            config_snapshot["_authorization"]["principal_id"] = "principal_" + "f" * 32
+        connection.execute(
+            "UPDATE runs SET config_snapshot_json=? WHERE run_id=?",
+            (json.dumps(config_snapshot), run["run_id"]),
+        )
+
+    host = Host()
+    result = _worker(tmp_path, store, settings, host).run_once()
+
+    assert result["execution_status"] == "failed"
+    assert host.calls == 0
+
+
+def test_deepquery_parent_context_is_owner_scoped_and_returns_pinned_raw_sources(tmp_path):
+    kb, store, _settings = _setup(tmp_path)
+    parent = _enqueue(store, kb, tmp_path, key="deepquery-parent-owner")
+    snapshot_id = parent["request"]["input"]["snapshot_id"]
+    with store._connection() as connection:
+        connection.execute(
+            "UPDATE runs SET execution_status='completed', outcome='PASS', query_result_json=? WHERE run_id=?",
+            (json.dumps({
+                "wiki_snapshot_id": snapshot_id,
+                "answer": "parent",
+                "raw_sources": [{"source_id": "source-code"}],
+            }), parent["run_id"]),
+        )
+
+    context = store.get_deepquery_parent_context(
+        parent["run_id"], kb.knowledge_base_id, snapshot_id,
+        owner_id=store.test_principal_id,
+    )
+    assert context["raw_source_ids"] == ["source-code"]
+
+    with pytest.raises(RunNotFound):
+        store.get_deepquery_parent_context(
+            parent["run_id"], kb.knowledge_base_id, snapshot_id,
+            owner_id="principal_" + "f" * 32,
+        )
+
+
+def test_deepquery_parent_context_rejects_missing_raw_source_metadata(tmp_path):
+    kb, store, _settings = _setup(tmp_path)
+    parent = _enqueue(store, kb, tmp_path, key="deepquery-parent-no-raw-metadata")
+    snapshot_id = parent["request"]["input"]["snapshot_id"]
+    with store._connection() as connection:
+        connection.execute(
+            "UPDATE runs SET execution_status='completed', outcome='PASS', query_result_json=? WHERE run_id=?",
+            (json.dumps({"wiki_snapshot_id": snapshot_id, "answer": "legacy parent"}), parent["run_id"]),
+        )
+
+    with pytest.raises(RunStateConflict, match="Raw"):
+        store.get_deepquery_parent_context(
+            parent["run_id"], kb.knowledge_base_id, snapshot_id,
+            owner_id=store.test_principal_id,
         )
 
 
