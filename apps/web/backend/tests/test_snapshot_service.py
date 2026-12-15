@@ -184,5 +184,5 @@ def test_symlink_in_import_source_is_rejected(tmp_path):
     with pytest.raises(SnapshotError) as error:
         service.import_initial(kb, admin, _request("initial-import-009", {"index.md": []}))
 
-    assert error.value.code == "IMPORT_INVENTORY_BLOCKED"
+    assert error.value.code == "IMPORT_PATH_UNSAFE"
     assert service.get_head("demo") is None
