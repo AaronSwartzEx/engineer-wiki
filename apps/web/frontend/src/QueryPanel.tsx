@@ -310,9 +310,8 @@ export default function QueryPanel({ knowledgeBaseId, snapshotId, pages, onNavig
                               setError(cause instanceof Error ? cause.message : '无法读取历史 Wiki 引用');
                             }
                           }}><BookOpen size={14} aria-hidden="true" />
-                          {result.snapshot_id === snapshotId
-                            ? (pages.find(page => page.page_id === citation.page_id)?.title ?? citation.page_id)
-                            : (historicalCitation?.runId === turn.run_id && historicalCitation.pageId === citation.page_id
+                          {pages.find(page => page.page_id === citation.page_id)?.title
+                            ?? (historicalCitation?.runId === turn.run_id && historicalCitation.pageId === citation.page_id
                               ? historicalCitation.title : citation.page_id)}
                           {result.snapshot_id !== snapshotId ? ' · 历史版本' : ''}
                         </button>
