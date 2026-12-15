@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import secrets
 import sqlite3
@@ -41,28 +42,51 @@ class LoginRequest(BaseModel):
         return normalized
 
 
-class UserCreateRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+class CreateUserRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)
     username: str = Field(min_length=3, max_length=64)
     password: str = Field(min_length=_MIN_PASSWORD_LENGTH, max_length=_MAX_PASSWORD_LENGTH)
-    display_name: str | None = Field(default=None, min_length=1, max_length=100)
+    display_name: str | None = Field(default=None, max_length=128)
+    is_admin: bool = False
+    reason: str = Field(min_length=1, max_length=1000)
 
     @field_validator("username")
     @classmethod
     def validate_username(cls, value: str) -> str:
-        if not _USERNAME_RE.fullmatch(value):
-            raise ValueError("用户名必须为 3–64 位字母、数字、点、下划线或连字符")
-        return value
+        return LoginRequest.validate_username(value)
 
-
-class UserPasswordResetRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    password: str = Field(min_length=_MIN_PASSWORD_LENGTH, max_length=_MAX_PASSWORD_LENGTH)
+    @field_validator("reason")
+    @classmethod
+    def validate_reason(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("必须填写操作原因")
+        return value.strip()
 
 
 class UserEnabledRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     enabled: bool
+    reason: str = Field(min_length=1, max_length=1000)
+
+    @field_validator("reason")
+    @classmethod
+    def validate_reason(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("必须填写操作原因")
+        return value.strip()
+
+
+class PasswordResetRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)
+    password: str = Field(min_length=_MIN_PASSWORD_LENGTH, max_length=_MAX_PASSWORD_LENGTH)
+    reason: str = Field(min_length=1, max_length=1000)
+
+    @field_validator("reason")
+    @classmethod
+    def validate_reason(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("必须填写操作原因")
+        return value.strip()
 
 
 @dataclass(frozen=True)
@@ -139,16 +163,51 @@ class LocalAuthStore:
             row = connection.execute("SELECT * FROM users WHERE user_id=?", (user_id,)).fetchone()
             return self._public_user(row)
 
+    @staticmethod
+    def _audit_user_mutation(
+        connection: sqlite3.Connection,
+        actor_principal_id: str,
+        action: str,
+        user_id: str,
+        reason: str,
+        metadata: dict[str, Any],
+    ) -> None:
+        connection.execute(
+            """INSERT INTO audit_events
+               (event_id,actor_principal_id,action,target_type,target_id,outcome,
+                reason,metadata_json,created_at)
+               VALUES (?,?,?,?,?,?,?,?,?)""",
+            (
+                "audit_" + uuid.uuid4().hex,
+                actor_principal_id,
+                action,
+                "user",
+                user_id,
+                "changed",
+                reason,
+                json.dumps(metadata, sort_keys=True),
+                _timestamp(),
+            ),
+        )
+
     def create_user(
-        self, username: str, password: str, display_name: str | None = None
+        self,
+        username: str,
+        password: str,
+        *,
+        actor_principal_id: str,
+        reason: str,
+        display_name: str | None = None,
+        is_admin: bool = False,
     ) -> dict[str, Any]:
-        """Create a regular local account; role grants are managed separately."""
         request = LoginRequest(username=username, password=password)
         if len(password) < _MIN_PASSWORD_LENGTH:
             raise ValueError(f"密码至少需要 {_MIN_PASSWORD_LENGTH} 个字符")
-        name = (display_name or request.username).strip()
-        if not name or len(name) > 100:
-            raise ValueError("显示名称不能为空且不能超过 100 个字符")
+        if not reason or not reason.strip():
+            raise ValueError("创建用户必须填写原因")
+        name = (display_name or "").strip() or request.username
+        if len(name) > 128:
+            raise ValueError("显示名称不能超过 128 个字符")
         username_key = self._username_key(request.username)
         password_hash = _PASSWORDS.hash(password)
         now = _timestamp()
@@ -163,8 +222,11 @@ class LocalAuthStore:
                 """INSERT INTO users
                    (user_id,username,username_key,display_name,password_hash,is_admin,enabled,
                     created_at,updated_at)
-                   VALUES (?,?,?,?,?,0,1,?,?)""",
-                (user_id, request.username, username_key, name, password_hash, now, now),
+                   VALUES (?,?,?,?,?,?,1,?,?)""",
+                (
+                    user_id, request.username, username_key, name, password_hash,
+                    int(is_admin), now, now,
+                ),
             )
             RunStore._ensure_principal_owner(
                 connection, "principal_" + user_id.removeprefix("user_")
@@ -172,30 +234,46 @@ class LocalAuthStore:
             row = connection.execute(
                 "SELECT * FROM users WHERE user_id=?", (user_id,)
             ).fetchone()
+            self._audit_user_mutation(
+                connection,
+                actor_principal_id,
+                "user.create",
+                user_id,
+                reason.strip(),
+                {"username": request.username, "is_admin": bool(is_admin)},
+            )
             return self._public_user(row)
 
     def list_users(self) -> list[dict[str, Any]]:
         with self.run_store._connection() as connection:
             rows = connection.execute(
-                "SELECT * FROM users ORDER BY username_key,user_id"
+                "SELECT * FROM users ORDER BY created_at ASC,username_key ASC"
             ).fetchall()
         return [self._public_user(row) for row in rows]
 
-    def set_user_enabled(self, user_id: str, enabled: bool) -> dict[str, Any]:
-        now = _timestamp()
+    def set_user_enabled(
+        self,
+        user_id: str,
+        enabled: bool,
+        *,
+        actor_principal_id: str,
+        reason: str,
+    ) -> dict[str, Any]:
+        if not reason or not reason.strip():
+            raise ValueError("修改用户状态必须填写原因")
         with self.run_store._transaction() as connection:
             row = connection.execute(
                 "SELECT * FROM users WHERE user_id=?", (user_id,)
             ).fetchone()
             if row is None:
                 raise AuthenticationError("用户不存在")
-            if not enabled and row["is_admin"] and row["enabled"]:
-                remaining = connection.execute(
-                    "SELECT COUNT(*) FROM users WHERE is_admin=1 AND enabled=1 AND user_id<>?",
-                    (user_id,),
+            if not enabled and row["is_admin"]:
+                active_admins = connection.execute(
+                    "SELECT COUNT(*) FROM users WHERE is_admin=1 AND enabled=1"
                 ).fetchone()[0]
-                if remaining == 0:
-                    raise AuthenticationError("不能停用最后一个启用的系统管理员")
+                if active_admins <= 1:
+                    raise ValueError("不能停用最后一个启用状态的系统管理员")
+            now = _timestamp()
             connection.execute(
                 "UPDATE users SET enabled=?,updated_at=? WHERE user_id=?",
                 (int(enabled), now, user_id),
@@ -208,13 +286,30 @@ class LocalAuthStore:
             updated = connection.execute(
                 "SELECT * FROM users WHERE user_id=?", (user_id,)
             ).fetchone()
+            self._audit_user_mutation(
+                connection,
+                actor_principal_id,
+                "user.enable" if enabled else "user.disable",
+                user_id,
+                reason.strip(),
+                {"enabled": bool(enabled), "sessions_revoked": not enabled},
+            )
             return self._public_user(updated)
 
-    def reset_user_password(self, user_id: str, password: str) -> dict[str, Any]:
+    def reset_password(
+        self,
+        user_id: str,
+        password: str,
+        *,
+        actor_principal_id: str,
+        reason: str,
+    ) -> dict[str, Any]:
         if len(password) < _MIN_PASSWORD_LENGTH:
             raise ValueError(f"密码至少需要 {_MIN_PASSWORD_LENGTH} 个字符")
         if len(password) > _MAX_PASSWORD_LENGTH:
             raise ValueError(f"密码不能超过 {_MAX_PASSWORD_LENGTH} 个字符")
+        if not reason or not reason.strip():
+            raise ValueError("重置密码必须填写原因")
         password_hash = _PASSWORDS.hash(password)
         now = _timestamp()
         with self.run_store._transaction() as connection:
@@ -234,6 +329,14 @@ class LocalAuthStore:
             updated = connection.execute(
                 "SELECT * FROM users WHERE user_id=?", (user_id,)
             ).fetchone()
+            self._audit_user_mutation(
+                connection,
+                actor_principal_id,
+                "user.password.reset",
+                user_id,
+                reason.strip(),
+                {"sessions_revoked": True},
+            )
             return self._public_user(updated)
 
     def _check_throttle(self, connection: sqlite3.Connection, username_key: str, client_key: str, now: datetime) -> None:
@@ -429,18 +532,37 @@ def create_user_cli() -> None:
                         help="Override the configured workspace root")
     parser.add_argument("--username", required=True, help="Unique local username")
     parser.add_argument("--display-name", default=None, help="Optional display name")
+    parser.add_argument("--admin-username", required=True, help="Existing system administrator")
+    parser.add_argument("--reason", required=True, help="Reason for creating the account")
+    parser.add_argument("--is-admin", action="store_true", help="Create another system administrator")
     args = parser.parse_args()
     settings = Settings.from_project()
     workspace_root = args.workspace_root.resolve() if args.workspace_root else settings.workspace_root
+    admin_password = getpass.getpass("管理员密码: ")
     password = getpass.getpass("用户密码（至少 12 位）: ")
     confirmation = getpass.getpass("再次输入用户密码: ")
     if password != confirmation:
         parser.error("两次输入的密码不一致")
     store = RunStore.for_workspace(workspace_root)
+    auth_store = LocalAuthStore(store)
+    session = None
     try:
-        user = LocalAuthStore(store).create_user(
-            args.username, password, display_name=args.display_name
+        session = auth_store.authenticate(args.admin_username, admin_password, "local-cli")
+        from .authorization import Principal
+        actor = Principal.from_user(session.user)
+        if not actor.is_system_admin:
+            parser.error("只有系统管理员可以创建本地用户")
+        user = auth_store.create_user(
+            args.username,
+            password,
+            actor_principal_id=actor.principal_id,
+            reason=args.reason,
+            display_name=args.display_name,
+            is_admin=args.is_admin,
         )
     except (AuthenticationError, ValueError) as error:
         parser.error(str(error))
-    print(f"已创建普通用户：{user['username']}（{user['user_id']}）")
+    finally:
+        if session is not None:
+            auth_store.revoke_session(session.session_token)
+    print(f"已创建本地用户：{user['username']}（{user['user_id']}）")
