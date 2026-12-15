@@ -1170,14 +1170,6 @@ class PublicationService:
         elif bundle["dependency"].get("raw_source_ids"):
             raise SnapshotError("kb_readers Manifest 不能包含 Raw 依赖。", "VISIBILITY_MANIFEST_INVALID", 503)
 
-        expected_request = {
-            "candidate_id": candidate_id,
-            "approval_id": request.approval_id,
-            "expected_current_snapshot_id": request.expected_current_snapshot_id,
-            "expected_current_release_sequence": request.expected_current_release_sequence,
-            "reason": request.reason,
-        }
-        request_digest = _json_digest(expected_request)
         stale = False
         result = None
         with self.run_store._transaction() as connection:
@@ -1418,12 +1410,6 @@ class PublicationService:
         if target_bundle["visibility_manifest"]["visibility_mode"] not in {"source_intersection", "kb_readers"}:
             raise RunStateConflict("不能回滚到 quarantined Release。", "VISIBILITY_MANIFEST_INVALID")
 
-        request_digest = _json_digest({
-            "rollback_target_release_id":request.rollback_target_release_id,
-            "expected_current_snapshot_id":request.expected_current_snapshot_id,
-            "expected_current_release_sequence":request.expected_current_release_sequence,
-            "reason":request.reason,
-        })
         with self.run_store._transaction() as connection:
             user = self._active_user(connection, actor)
             self._require_permission(
