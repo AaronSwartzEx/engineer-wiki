@@ -93,6 +93,30 @@ class SnapshotService:
         spec.loader.exec_module(module)
         return module.Validator
 
+    def _assert_safe_artifact_path(self, path: Path, *, expect_directory: bool) -> Path:
+        try:
+            relative = Path(path).relative_to(self.workspace_root)
+        except ValueError as error:
+            raise SnapshotError("Artifact Store 路径超出 workspace_root。", "ARTIFACT_PATH_UNSAFE", 503) from error
+        current = self.workspace_root
+        parts = relative.parts
+        for index, part in enumerate(parts):
+            current = current / part
+            try:
+                info = current.lstat()
+            except OSError as error:
+                raise SnapshotError("Artifact Store 路径不存在或不可读取。", "ARTIFACT_CORRUPT", 503) from error
+            is_last = index == len(parts) - 1
+            if (
+                _is_link_or_reparse(current, info)
+                or is_mount_point(current)
+                or (not is_last and not stat.S_ISDIR(info.st_mode))
+                or (is_last and expect_directory and not stat.S_ISDIR(info.st_mode))
+                or (is_last and not expect_directory and not stat.S_ISREG(info.st_mode))
+            ):
+                raise SnapshotError("Artifact Store 路径包含链接、挂载点或非预期文件类型。", "ARTIFACT_PATH_UNSAFE", 503)
+        return current
+
     def _ensure_directory(self, path: Path) -> Path:
         path = Path(path)
         try:
@@ -762,12 +786,11 @@ class SnapshotService:
     def _read_artifact_json(self, relative_path: str) -> dict:
         candidate = self.workspace_root / Path(relative_path)
         try:
+            self._assert_safe_artifact_path(self.artifact_root, expect_directory=True)
+            self._assert_safe_artifact_path(candidate, expect_directory=False)
             resolved = candidate.resolve(strict=True)
             if not resolved.is_relative_to(self.artifact_root.resolve(strict=True)):
                 raise SnapshotError("Manifest 路径超出 Artifact Store。", "ARTIFACT_PATH_UNSAFE", 503)
-            info = candidate.lstat()
-            if _is_link_or_reparse(candidate, info) or not stat.S_ISREG(info.st_mode):
-                raise SnapshotError("Manifest 文件不是普通文件。", "ARTIFACT_CORRUPT", 503)
             value = json.loads(resolved.read_text(encoding="utf-8"))
             if not isinstance(value, dict):
                 raise ValueError("Manifest root must be an object")
@@ -780,10 +803,6 @@ class SnapshotService:
     def wiki_relative_path(self, knowledge_base_id: str, snapshot_id: str) -> str:
         paths = self._artifact_paths(knowledge_base_id, snapshot_id)
         wiki = paths["snapshot"] / "wiki"
-        try:
-            info = wiki.lstat()
-        except OSError as error:
-            raise SnapshotError("Published Snapshot 内容不存在。", "ARTIFACT_CORRUPT", 503) from error
-        if _is_link_or_reparse(wiki, info) or not stat.S_ISDIR(info.st_mode):
-            raise SnapshotError("Published Snapshot 路径不安全。", "ARTIFACT_CORRUPT", 503)
+        self._assert_safe_artifact_path(self.artifact_root, expect_directory=True)
+        self._assert_safe_artifact_path(wiki, expect_directory=True)
         return wiki.relative_to(self.workspace_root).as_posix()
