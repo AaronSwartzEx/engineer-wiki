@@ -1401,16 +1401,41 @@ class PublicationService:
         elif bundle["dependency"].get("raw_source_ids"):
             raise SnapshotError("kb_readers Manifest 不能包含 Raw 依赖。", "VISIBILITY_MANIFEST_INVALID", 503)
 
-        # Check reviewer / publisher authority before allowing index creation
-        # for a not-yet-published Candidate. The final transaction repeats all
-        # state and permission checks before moving the Head.
-        self._preflight_candidate_access(candidate_id, actor, require_reviewer=True)
+        # Check the publisher and the Approval's reviewer before allowing
+        # index creation for a not-yet-published Candidate. The publisher need
+        # not be the reviewer; the final transaction repeats every check.
         with self.run_store._connection() as connection:
             user = self._active_user(connection, actor)
             self._require_permission(
                 connection, actor, self.knowledge_base_id, "kb.publish",
                 is_system_admin=bool(user["is_admin"]),
             )
+            approval = connection.execute(
+                """SELECT * FROM review_decisions
+                   WHERE approval_id=? AND candidate_id=? AND decision='approve'""",
+                (request.approval_id, candidate_id),
+            ).fetchone()
+            if approval is None:
+                raise RunStateConflict("Approval 不存在或不属于该 Candidate。", "APPROVAL_STALE")
+            reviewer, reviewer_user = self._principal_for_id(
+                connection, approval["principal_id"]
+            )
+            self._require_permission(
+                connection, reviewer, self.knowledge_base_id, "kb.review",
+                is_system_admin=bool(reviewer_user["is_admin"]),
+            )
+            if mode == "source_intersection":
+                self._require_source_grants(
+                    connection, reviewer, bundle["base_dependency"].get("raw_source_ids", [])
+                )
+                self._require_source_grants(
+                    connection, reviewer, bundle["dependency"].get("raw_source_ids", [])
+                )
+            else:
+                self._require_permission(
+                    connection, reviewer, self.knowledge_base_id, "kb.declassify",
+                    is_system_admin=bool(reviewer_user["is_admin"]),
+                )
         self._prepare_snapshot_search_index(candidate["candidate_snapshot_id"])
 
         stale = False
