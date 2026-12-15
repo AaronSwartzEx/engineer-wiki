@@ -217,9 +217,11 @@ def _load_reader_knowledge_base(
         if visibility.get("visibility_mode") == "source_intersection":
             source_ids = set(head["dependency_manifest"].get("source_ids", []))
             configured_source_ids = {source.id for source in configured.raw_sources}
+            drifted_source_ids = service.raw_source_config_drift(head, configured.raw_sources)
             for source_id in sorted(source_ids):
                 if (
                     source_id not in configured_source_ids
+                    or source_id in drifted_source_ids
                     or not _authorization_store().has_raw_read(principal, knowledge_base_id, source_id)
                 ):
                     raise HTTPException(
