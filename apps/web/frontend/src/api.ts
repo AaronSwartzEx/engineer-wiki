@@ -184,6 +184,7 @@ export async function fetchWikiPage(
 export interface SearchRequest {
   query: string;
   snapshotId: string;
+  visibilityManifestId?: string;
   limit?: number;
   offset?: number;
 }
