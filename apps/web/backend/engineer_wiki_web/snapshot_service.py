@@ -60,7 +60,7 @@ class SnapshotService:
     MAX_FILES = 50_000
     MAX_ENTRIES = 100_000
     MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024
-    POLICY_VERSION = "snapshot-visibility-v1"
+    POLICY_VERSION = "visibility-v1"
 
     def __init__(self, run_store: RunStore, workspace_root: Path) -> None:
         self.run_store = run_store
@@ -331,7 +331,7 @@ class SnapshotService:
         expected = dependencies.get("source_config_digests", {})
         current = {source.id: self._raw_source_config_digest(source) for source in configured_sources}
         return {
-            source_id for source_id in dependencies.get("source_ids", [])
+            source_id for source_id in dependencies.get("raw_source_ids", [])
             if expected.get(source_id) != current.get(source_id)
         }
 
@@ -353,7 +353,7 @@ class SnapshotService:
         path_dependencies = []
         all_dependencies: set[str] = set()
         all_revision_refs: set[tuple[str, str]] = set()
-        counts = {"raw": 0, "non_raw": 0, "unknown": 0}
+        counts = {"raw_derived": 0, "declared_non_raw": 0, "unknown": 0}
         for relative in sorted(inventory):
             declared = declarations.get(relative, [])
             if len(declared) != len(set(declared)):
@@ -375,9 +375,9 @@ class SnapshotService:
             if unavailable_evidence:
                 classification = "unknown"
             elif evidence_source_ids:
-                classification = "raw"
+                classification = "raw_derived"
             elif relative in declarations:
-                classification = "raw" if dependencies else "non_raw"
+                classification = "raw_derived" if dependencies else "declared_non_raw"
             else:
                 classification = "unknown"
             revision_refs = [
@@ -393,12 +393,12 @@ class SnapshotService:
             path_dependencies.append({
                 "path": relative,
                 "classification": classification,
-                "source_ids": sorted(dependencies),
+                "raw_source_ids": sorted(dependencies),
                 "evidence_source_ids": sorted(evidence_source_ids),
                 "revision_refs": revision_refs,
             })
 
-        classification_status = "unknown" if counts["unknown"] else "complete"
+        classification_status = "unclassified" if counts["unknown"] else "complete"
         visibility_mode = (
             "quarantined" if classification_status == "unknown"
             else "source_intersection" if all_dependencies
@@ -424,13 +424,17 @@ class SnapshotService:
                 **dependency_payload,
                 "classification_status": classification_status,
                 "counts": counts,
-                "source_ids": sorted(all_dependencies),
+                "raw_source_ids": sorted(all_dependencies),
             },
             {
                 "manifest_version": 1,
                 "visibility_mode": visibility_mode,
                 "classification_status": classification_status,
-                "target_scope": visibility_mode,
+                "target_scope": (
+                    "quarantined" if visibility_mode == "quarantined"
+                    else "kb_readers_with_all_raw_grants" if visibility_mode == "source_intersection"
+                    else "all_kb_readers"
+                ),
                 "policy_version": self.POLICY_VERSION,
             },
         )
@@ -863,7 +867,7 @@ class SnapshotService:
             if key != "visibility_manifest_id"
         }
         visibility_mode = visibility.get("visibility_mode")
-        source_ids = dependency.get("source_ids")
+        source_ids = dependency.get("raw_source_ids")
         if (
             visibility.get("visibility_manifest_id") != row["current_visibility_manifest_id"]
             or _json_digest(visibility_payload) != row["current_visibility_manifest_id"]
@@ -876,7 +880,7 @@ class SnapshotService:
             or any(not isinstance(source_id, str) or not source_id for source_id in source_ids)
             or source_ids != sorted(set(source_ids))
             or (row["status"] == "quarantined") != (visibility_mode == "quarantined")
-            or (visibility_mode == "quarantined") != (visibility.get("classification_status") == "unknown")
+            or (visibility_mode == "quarantined") != (visibility.get("classification_status") == "unclassified")
             or (visibility_mode == "source_intersection" and not source_ids)
             or (visibility_mode == "kb_readers" and source_ids)
             or visibility_mode not in {"kb_readers", "source_intersection", "quarantined"}
