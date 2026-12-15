@@ -97,7 +97,7 @@ def test_search_rebuilds_old_schema_and_pins_snapshot(tmp_path: Path):
 
     snapshot = _snapshot([_page("a", "启动流程", "a.md", "正文")])
     database = _ensure_index_directory(tmp_path, "demo", snapshot["snapshot_id"])
-    database.parent.mkdir(parents=True)
+    database.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(database)
     connection.execute("CREATE TABLE index_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
     connection.execute("INSERT INTO index_meta VALUES ('index_version', '5')")
