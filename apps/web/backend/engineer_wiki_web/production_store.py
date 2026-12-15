@@ -1271,7 +1271,15 @@ class ProductionJobStore:
                     raise ValueError("agent_runtime 报告必须明确记录 Agent 加载状态")
                 if report_type != "agent_runtime" and agent_load_state is not None:
                     raise ValueError("只有 agent_runtime 报告可以记录 agent_load_state")
+                report_id = report.get("report_id")
+                if report_id is None:
+                    report_id = f"report_{uuid.uuid4().hex}"
+                if not isinstance(report_id, str) or not report_id.startswith("report_"):
+                    raise ValueError("Report ID 格式无效")
+                if any(item.get("report_id") == report_id for item in by_type.values()):
+                    raise ValueError("Report ID 不得重复")
                 by_type[report_type] = {
+                    "report_id": report_id,
                     "status": report["status"],
                     "report_path": report_path,
                     "agent_load_state": agent_load_state,
@@ -1309,7 +1317,7 @@ class ProductionJobStore:
                         visibility_manifest_id,status,agent_load_state,report_path,created_at
                     ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
-                        f"report_{uuid.uuid4().hex}", candidate_id, report_type,
+                        report["report_id"], candidate_id, report_type,
                         job["base_snapshot_id"], intent["snapshot_id"],
                         job["job_input_revision_set_id"],
                         intent["candidate_evidence_revision_set_id"],
