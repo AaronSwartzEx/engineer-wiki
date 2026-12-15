@@ -839,6 +839,82 @@ class PublicationService:
         findings = source_report.get("findings")
         if not isinstance(findings, list):
             raise RunStateConflict("Source Verification 缺少逐条 Evidence 结果。", "REVIEW_BLOCKED")
+        expected_evidence = set()
+        for path_item in dependency.get("path_dependencies", []):
+            raw_ids = set(path_item.get("raw_source_ids", []))
+            references = path_item.get("evidence_refs", [])
+            if raw_ids:
+                if path_item.get("classification") != "raw_derived" or not isinstance(references, list):
+                    raise RunStateConflict(
+                        "Raw 派生页面缺少有效 Evidence 绑定，不能批准。",
+                        "REVIEW_BLOCKED",
+                    )
+                referenced_sources = {
+                    item.get("source_id") for item in references if isinstance(item, dict)
+                }
+                if not raw_ids.issubset(referenced_sources):
+                    raise RunStateConflict(
+                        "Raw 派生页面的每个 Source 都必须有独立 Evidence 引用。",
+                        "REVIEW_BLOCKED",
+                    )
+            for reference in references if isinstance(references, list) else []:
+                if not isinstance(reference, dict):
+                    raise RunStateConflict("Evidence 引用格式无效。", "REVIEW_BLOCKED")
+                ref_key = (
+                    path_item.get("path"),
+                    reference.get("source_id"),
+                    reference.get("revision_id"),
+                    reference.get("locator"),
+                )
+                if not all(isinstance(value, str) and value for value in ref_key):
+                    raise RunStateConflict("Evidence 引用缺少路径、Source、Revision 或 Locator。", "REVIEW_BLOCKED")
+                expected_evidence.add(ref_key)
+        actual_evidence = set()
+        for finding in findings:
+            if not isinstance(finding, dict):
+                raise RunStateConflict("Source Verification Finding 格式无效。", "REVIEW_BLOCKED")
+            finding_key = (
+                finding.get("path"),
+                finding.get("source_id"),
+                finding.get("revision"),
+                finding.get("locator"),
+            )
+            if all(isinstance(value, str) and value for value in finding_key):
+                actual_evidence.add(finding_key)
+        if expected_evidence - actual_evidence:
+            raise RunStateConflict(
+                "Source Verification 报告未覆盖全部 Candidate Evidence 引用。",
+                "REVIEW_BLOCKED",
+            )
+        verified_count = sum(item.get("status") == "verified" for item in findings)
+        unverified_count = sum(item.get("status") == "unverified" for item in findings)
+        contradicted_count = sum(item.get("status") == "contradicted" for item in findings)
+        coverage = source_report.get("coverage")
+        if (
+            not isinstance(coverage, dict)
+            or coverage.get("total") != len(findings)
+            or coverage.get("verified") != verified_count
+            or coverage.get("unverified") != unverified_count
+            or coverage.get("contradicted") != contradicted_count
+            or source_report.get("verified_count") != verified_count
+            or source_report.get("unverified_count") != unverified_count
+            or source_report.get("contradicted_count") != contradicted_count
+        ):
+            raise RunStateConflict(
+                "Source Verification Coverage 与逐条 Findings 不一致。",
+                "REVIEW_BLOCKED",
+            )
+        source_status = source_report.get("status")
+        if (
+            (source_status == "PASS" and (unverified_count or contradicted_count))
+            or (source_status == "FAIL" and not contradicted_count)
+            or (source_status == "BLOCKED" and not (unverified_count or source_report.get("unknown_paths")))
+            or source_status not in {"PASS", "BLOCKED", "FAIL"}
+        ):
+            raise RunStateConflict(
+                "Source Verification 汇总状态与逐条核验结果不一致。",
+                "REVIEW_BLOCKED",
+            )
         classifications = {item.finding_id: item.criticality for item in request.evidence_classifications}
         waivers_by_id = {item.finding_id: item for item in request.waivers}
         known_ids = {
