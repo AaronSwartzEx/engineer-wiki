@@ -31,6 +31,7 @@ test('supports Wiki-root paths and ignores query strings and fragments', () => {
     'demo',
     'page-1',
     'snapshot-1',
+    'visibility-1',
   );
   assert.ok(result);
   assert.equal(query(result).searchParams.get('path'), 'assets/core.png');
@@ -39,7 +40,7 @@ test('supports Wiki-root paths and ignores query strings and fragments', () => {
 
 test('rejects remote, protocol-relative, data and unsafe image paths', () => {
   const page = 'modules/core.md';
-  const args = ['demo', 'page-1', 'snapshot-1'];
+  const args = ['demo', 'page-1', 'snapshot-1', 'visibility-1'];
   for (const src of [
     'https://example.com/track.png',
     '//example.com/track.png',
