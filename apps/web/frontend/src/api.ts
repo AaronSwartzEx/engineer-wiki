@@ -164,10 +164,14 @@ export async function fetchWikiPage(
   knowledgeBaseId: string,
   pageId: string,
   signal?: AbortSignal,
+  snapshotId?: string,
 ): Promise<WikiPage> {
+  const params = new URLSearchParams();
+  if (snapshotId) params.set('snapshot_id', snapshotId);
+  const query = params.size ? '?' + params.toString() : '';
   const response = await fetch(
-    '/api/v1/knowledge-bases/' + encodeURIComponent(knowledgeBaseId) + '/pages/' + encodeURIComponent(pageId),
-    { signal },
+    '/api/v1/knowledge-bases/' + encodeURIComponent(knowledgeBaseId) + '/pages/' + encodeURIComponent(pageId) + query,
+    { signal, cache: 'no-store' },
   );
   if (!response.ok) throw await readApiError(response);
   return (await response.json()) as WikiPage;
