@@ -348,3 +348,45 @@ def test_raw_dependency_lineage_does_not_hide_a_deleted_base_page():
     }
 
     assert find_dependency_reductions(base, candidate) == ["old/overview.md"]
+
+
+def test_modified_moved_page_inherits_raw_dependencies_from_retained_evidence(tmp_path):
+    revision = "sha256:" + "b" * 64
+    locator = "filesystem.line_range(src/readme.md#L1-L2)"
+    page = tmp_path / "new" / "overview.md"
+    page.parent.mkdir(parents=True)
+    page.write_text(
+        "# Renamed and edited page\n\n"
+        "The page keeps its original source reference.\n\n"
+        f"[^doc]: source=source-a; revision={revision}; locator={locator}\n",
+        encoding="utf-8",
+    )
+    base_dependency = {
+        "snapshot_id": "sha256:" + "a" * 64,
+        "raw_source_ids": ["source-a"],
+        "path_dependencies": [{
+            "path": "old/overview.md",
+            "classification": "raw_derived",
+            "raw_source_ids": ["source-a"],
+            "evidence_source_ids": ["source-a"],
+            "evidence_refs": [{
+                "source_id": "source-a",
+                "revision_id": revision,
+                "locator": locator,
+            }],
+            "revision_refs": [{"source_id": "source-a", "revision_id": revision}],
+        }],
+    }
+    base_manifest = {"files": [{"path": "old/overview.md", "sha256": "a" * 64}]}
+
+    dependency, _, _ = build_candidate_manifests(
+        _Service(), _kb(), base_dependency, base_manifest,
+        {"new/overview.md": (page, "c" * 64)},
+        "sha256:" + "d" * 64, _raw_catalog(),
+    )
+
+    assert dependency["path_dependencies"][0]["raw_source_ids"] == ["source-a"]
+    assert dependency["file_lineage"][0]["path"] == "new/overview.md"
+    assert dependency["file_lineage"][0]["base_path"] == "old/overview.md"
+    assert dependency["file_lineage"][0]["relation"] == "moved"
+    assert find_dependency_reductions(base_dependency, dependency) == []

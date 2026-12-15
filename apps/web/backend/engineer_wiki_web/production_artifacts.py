@@ -337,6 +337,29 @@ def build_candidate_manifests(
                     }
 
         evidence_refs = _evidence_for_file(candidate_inventory[relative][0]) if relative.lower().endswith(".md") else []
+        if same_path is None and lineage_path is None and evidence_refs:
+            candidate_evidence_keys = {
+                (item.get("source_id"), item.get("revision_id"), item.get("locator"))
+                for item in evidence_refs
+            }
+            evidence_matches = []
+            for base_path, base_item in base_dependencies.items():
+                base_evidence_keys = {
+                    (item.get("source_id"), item.get("revision_id"), item.get("locator"))
+                    for item in base_item.get("evidence_refs", [])
+                }
+                if candidate_evidence_keys.intersection(base_evidence_keys):
+                    evidence_matches.append(base_path)
+            if len(evidence_matches) == 1:
+                lineage_path = evidence_matches[0]
+                lineage_paths = [lineage_path]
+                inherited = base_dependencies.get(lineage_path)
+                relation = "copied" if lineage_path in candidate_inventory else "moved"
+            elif len(evidence_matches) > 1:
+                # Ambiguous evidence ancestry is not sufficient to remove any
+                # Base restriction; keep the page unlineaged and fail closed later.
+                lineage_paths = sorted(evidence_matches)
+                relation = "ambiguous_evidence"
         declared_sources = file_classifications.get(relative)
         if declared_sources is not None:
             if len(declared_sources) != len(set(declared_sources)):
