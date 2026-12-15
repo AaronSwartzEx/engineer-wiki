@@ -26,6 +26,7 @@ from .paths import is_mount_point, wiki_page_parts
 from .query_contract import HostAnswer, bind_answer
 from .reader import ReaderError, load_snapshot_data
 from .run_store import RunStateConflict, RunStore
+from .snapshot_service import SnapshotError, SnapshotService
 from .settings import Settings
 from .skill_discovery import discover_skills
 
@@ -232,7 +233,7 @@ class QueryWorker:
         if self.settings.workspace_root.resolve() != self.root:
             raise ValueError("Worker 与配置的授权工作区不一致")
 
-    def verify_authorization(self, kb: KnowledgeBase, principal_id: str | None):
+    def verify_authorization(self, kb: KnowledgeBase, principal_id: str | None, chat: dict | None = None):
         principal = self.authorization.resolve_active_principal(principal_id)
         if principal is None:
             raise QueryFailure("任务发起账号已失效，拒绝执行历史匿名任务")
@@ -248,6 +249,30 @@ class QueryWorker:
         current = next((item for item in config.knowledge_bases if item.knowledge_base_id == kb.knowledge_base_id), None)
         if current is None or current.path != kb.path:
             raise QueryFailure("知识库已删除或目录配置已变化，请刷新后新建会话")
+        if chat is not None and chat.get("visibility_manifest_id"):
+            service = SnapshotService(self.store, self.root)
+            try:
+                bundle = service.get_visibility_bundle(
+                    kb.knowledge_base_id, chat["snapshot_id"], chat["visibility_manifest_id"]
+                )
+            except SnapshotError as error:
+                raise QueryFailure("Chat 绑定的历史 Wiki 可见性版本无效") from error
+            visibility = bundle["visibility_manifest"]
+            dependency = bundle["dependency_manifest"]
+            if visibility.get("visibility_mode") == "quarantined":
+                raise QueryFailure("Chat 绑定的 Wiki Snapshot 已隔离")
+            if visibility.get("visibility_mode") == "source_intersection":
+                if service.raw_source_config_drift(
+                    {"dependency_manifest": dependency}, current.raw_sources
+                ):
+                    raise QueryFailure("Raw Source 配置已变化，拒绝读取历史 Wiki")
+                try:
+                    for source_id in dependency.get("raw_source_ids", []):
+                        self.authorization.require_raw_read(
+                            principal, kb.knowledge_base_id, source_id
+                        )
+                except AuthorizationDenied as error:
+                    raise QueryFailure("任务发起账号已失去历史 Wiki 所需的 Raw Source 读取权限") from error
 
     def close(self):
         self.store.withdraw_query_worker(self.worker_id)
@@ -270,14 +295,20 @@ class QueryWorker:
             principal_id = self.store.run_principal_id(run_id, self.worker_id)
             chat = self.store.chat_context(run_id, self.worker_id)
             kb = KnowledgeBase.model_validate(config)
-            self.verify_authorization(kb, principal_id)
+            self.verify_authorization(kb, principal_id, chat)
 
             def authorized_checkpoint(*, force=False):
                 control.checkpoint(force=force)
-                self.verify_authorization(kb, principal_id)
+                self.verify_authorization(kb, principal_id, chat)
 
+            snapshot_kb = kb
+            if chat.get("visibility_manifest_id"):
+                historical_path = SnapshotService(self.store, self.root).wiki_relative_path(
+                    kb.knowledge_base_id, chat["snapshot_id"]
+                )
+                snapshot_kb = kb.model_copy(update={"path": historical_path})
             snapshot = load_snapshot_data(
-                kb, self.root, checkpoint=authorized_checkpoint, use_cache=False
+                snapshot_kb, self.root, checkpoint=authorized_checkpoint, use_cache=False
             )
             authorized_checkpoint(force=True)
             expected = request["input"]["snapshot_id"]
@@ -289,7 +320,7 @@ class QueryWorker:
             else:
                 view = chat_view(self.store, chat)
                 prepare_view(view, snapshot, authorized_checkpoint)
-                self.verify_authorization(kb, principal_id)
+                self.verify_authorization(kb, principal_id, chat)
                 authorized_checkpoint(force=True)
                 self.store.mark_running(run_id, self.worker_id)
                 phase = "ACP 问答"
@@ -306,7 +337,7 @@ class QueryWorker:
                 answer = HostAnswer.model_validate(raw)
             bound = bind_answer(answer.model_dump(), snapshot)
             control.progress("validating", "正在核对答案引用及 Wiki 快照。")
-            self.verify_authorization(kb, principal_id)
+            self.verify_authorization(kb, principal_id, chat)
             authorized_checkpoint(force=True)
             # Clean up before publishing success so the next turn cannot race with view deletion.
             cwd = str(view) if view is not None else None
