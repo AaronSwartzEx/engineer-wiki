@@ -142,7 +142,7 @@ def build_candidate_manifests(
             if len(matches) == 1:
                 lineage_path = matches[0]
                 inherited = base_dependencies.get(lineage_path)
-                relation = "moved"
+                relation = "copied" if lineage_path in candidate_inventory else "moved"
             elif len(matches) > 1:
                 inherited_items = [base_dependencies.get(item) for item in matches]
                 inherited_items = [item for item in inherited_items if item]
