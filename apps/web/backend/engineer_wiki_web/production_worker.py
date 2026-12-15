@@ -686,8 +686,10 @@ class ProductionWorker:
                 "findings": [item.model_dump() for item in result.findings],
                 "outcome": result.outcome,
                 "independent_context": True,
+                "independent_model": False,
+                "review_runtime": "same_trae_acp_model",
                 "raw_evidence_reopened": False,
-                "limitation": "本次独立 Review 未重新读取 Raw 历史 Revision；来源内容核验由 Source Verification 单独门禁。",
+                "limitation": "本次使用独立 ACP Session，但仍是同一 TRAE 配置模型；未重新读取 Raw 历史 Revision，不能视为独立模型复核。",
             }
         finally:
             _cleanup_tree(review_root)
@@ -755,6 +757,8 @@ class ProductionWorker:
             "summary": "独立 AI Review 未执行。",
             "findings": [],
             "independent_context": False,
+            "independent_model": False,
+            "review_runtime": "not_run",
             "raw_evidence_reopened": False,
         }
         try:
