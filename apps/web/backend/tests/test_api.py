@@ -989,37 +989,55 @@ def test_knowledge_base_catalog_hides_raw_sources_without_raw_grant(tmp_path, mo
     assert reader_detail["knowledge_base"]["raw_sources"] == []
 
 
-def test_system_admin_user_management_api_creates_and_disables_users(tmp_path, monkeypatch):
+def test_system_admin_user_management_api_creates_resets_disables_and_protects_last_admin(
+    tmp_path, monkeypatch,
+):
     from test_auth_helpers import authenticated_client
 
     _use_test_workspace(tmp_path, monkeypatch)
-    client = authenticated_client(tmp_path)
-    csrf = client.cookies.get("__Host-ewauth-csrf") or client.cookies.get("ewauth_csrf_dev")
-    headers = {"Origin": "https://testserver", "X-CSRF-Token": csrf}
-
-    created = client.post(
+    admin = authenticated_client(tmp_path)
+    created = admin.post(
         "/api/v1/admin/users",
-        headers=headers,
         json={
             "username": "wiki.new",
             "password": "new user password phrase",
             "display_name": "New User",
-            "reason": "Add new engineer",
         },
     )
     assert created.status_code == 201
     user = created.json()["user"]
     assert user["username"] == "wiki.new"
+    assert user["is_admin"] is False
     assert "password_hash" not in user
 
-    listed = client.get("/api/v1/admin/users")
+    listed = admin.get("/api/v1/admin/users")
     assert listed.status_code == 200
     assert any(item["user_id"] == user["user_id"] for item in listed.json()["users"])
 
-    disabled = client.patch(
-        "/api/v1/admin/users/" + user["user_id"],
-        headers=headers,
-        json={"enabled": False, "reason": "Access no longer required"},
+    reader = authenticated_client(
+        tmp_path, username="wiki.new", password="new user password phrase",
+        role=None, raw_access=False,
+    )
+    reset = admin.post(
+        f"/api/v1/admin/users/{user['user_id']}/password",
+        json={"password": "replacement user password"},
+    )
+    assert reset.status_code == 200
+    assert reader.get("/api/v1/auth/principal").status_code == 401
+
+    replacement_reader = authenticated_client(
+        tmp_path, username="wiki.new", password="replacement user password",
+        role=None, raw_access=False,
+    )
+    disabled = admin.patch(
+        f"/api/v1/admin/users/{user['user_id']}",
+        json={"enabled": False},
     )
     assert disabled.status_code == 200
-    assert disabled.json()["user"]["enabled"] is False
+    assert replacement_reader.get("/api/v1/auth/principal").status_code == 401
+
+    last_admin = admin.patch(
+        f"/api/v1/admin/users/{admin._test_user['user_id']}",
+        json={"enabled": False},
+    )
+    assert last_admin.status_code == 409
