@@ -76,11 +76,13 @@ def test_directory_reader_search_and_page_graph_share_markdown_snapshot(tmp_path
     assert not (tmp_path / "runtime/workspaces").exists()
     _write(root, "modules/core.md", "# Core\n\nnew content")
     newer = client.get(base + "/snapshot").json()
-    assert newer["snapshot_id"] != snapshot["snapshot_id"]
+    assert newer["snapshot_id"] == snapshot["snapshot_id"]
     assert newer["pages"][1]["page_id"] == core["page_id"]
+    published_page = client.get(base + "/pages/" + core["page_id"])
+    assert "启动流程 startup" in published_page.json()["markdown"]
     assert client.get(base + "/search", params={
         "q": "startup", "snapshot_id": snapshot["snapshot_id"],
-    }).status_code == 409
+    }).status_code == 200
 
 
 def test_reader_uses_markdown_without_frontmatter_and_skips_internal_paths(tmp_path):
