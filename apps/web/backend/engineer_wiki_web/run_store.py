@@ -394,7 +394,7 @@ class RunStore:
     @staticmethod
     def _upgrade_snapshot_publication(connection: sqlite3.Connection) -> None:
         """Add immutable Snapshot metadata, initial Import idempotency and the published Head."""
-        connection.execute("""CREATE TABLE snapshots (
+        connection.execute("""CREATE TABLE IF NOT EXISTS snapshots (
             knowledge_base_id TEXT NOT NULL,
             snapshot_id TEXT NOT NULL,
             snapshot_scheme TEXT NOT NULL CHECK (snapshot_scheme='wiki-inventory-v1'),
@@ -406,7 +406,7 @@ class RunStore:
             source_path TEXT NOT NULL,
             PRIMARY KEY(knowledge_base_id,snapshot_id)
         )""")
-        connection.execute("""CREATE TABLE snapshot_dependency_manifests (
+        connection.execute("""CREATE TABLE IF NOT EXISTS snapshot_dependency_manifests (
             dependency_manifest_id TEXT PRIMARY KEY,
             knowledge_base_id TEXT NOT NULL,
             snapshot_id TEXT NOT NULL,
@@ -418,7 +418,7 @@ class RunStore:
             FOREIGN KEY(knowledge_base_id,snapshot_id)
                 REFERENCES snapshots(knowledge_base_id,snapshot_id)
         )""")
-        connection.execute("""CREATE TABLE snapshot_visibility_manifests (
+        connection.execute("""CREATE TABLE IF NOT EXISTS snapshot_visibility_manifests (
             visibility_manifest_id TEXT PRIMARY KEY,
             knowledge_base_id TEXT NOT NULL,
             snapshot_id TEXT NOT NULL,
@@ -440,7 +440,7 @@ class RunStore:
             FOREIGN KEY(knowledge_base_id,dependency_manifest_id)
                 REFERENCES snapshot_dependency_manifests(knowledge_base_id,dependency_manifest_id)
         )""")
-        connection.execute("""CREATE TABLE knowledge_base_heads (
+        connection.execute("""CREATE TABLE IF NOT EXISTS knowledge_base_heads (
             knowledge_base_id TEXT PRIMARY KEY,
             current_snapshot_id TEXT NOT NULL,
             current_visibility_manifest_id TEXT NOT NULL,
@@ -453,7 +453,7 @@ class RunStore:
             FOREIGN KEY(knowledge_base_id,current_visibility_manifest_id)
                 REFERENCES snapshot_visibility_manifests(knowledge_base_id,visibility_manifest_id)
         )""")
-        connection.execute("""CREATE TABLE release_events (
+        connection.execute("""CREATE TABLE IF NOT EXISTS release_events (
             release_id TEXT PRIMARY KEY,
             knowledge_base_id TEXT NOT NULL,
             sequence INTEGER NOT NULL CHECK (sequence >= 1),
@@ -476,7 +476,7 @@ class RunStore:
             FOREIGN KEY(knowledge_base_id,target_visibility_manifest_id)
                 REFERENCES snapshot_visibility_manifests(knowledge_base_id,visibility_manifest_id)
         )""")
-        connection.execute("""CREATE TABLE initial_import_requests (
+        connection.execute("""CREATE TABLE IF NOT EXISTS initial_import_requests (
             knowledge_base_id TEXT NOT NULL,
             idempotency_key TEXT NOT NULL,
             request_digest TEXT NOT NULL,
@@ -488,10 +488,10 @@ class RunStore:
             created_at TEXT NOT NULL,
             PRIMARY KEY(knowledge_base_id,idempotency_key)
         )""")
-        connection.execute("CREATE INDEX idx_snapshots_created ON snapshots(knowledge_base_id,created_at)")
-        connection.execute("CREATE INDEX idx_release_events_sequence ON release_events(knowledge_base_id,sequence)")
-        connection.execute("CREATE INDEX idx_visibility_snapshot ON snapshot_visibility_manifests(knowledge_base_id,snapshot_id)")
-        connection.execute("CREATE INDEX idx_import_requests_created ON initial_import_requests(knowledge_base_id,created_at)")
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_snapshots_created ON snapshots(knowledge_base_id,created_at)")
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_release_events_sequence ON release_events(knowledge_base_id,sequence)")
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_visibility_snapshot ON snapshot_visibility_manifests(knowledge_base_id,snapshot_id)")
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_import_requests_created ON initial_import_requests(knowledge_base_id,created_at)")
 
     @staticmethod
     def _upgrade_production_jobs(connection: sqlite3.Connection) -> None:
