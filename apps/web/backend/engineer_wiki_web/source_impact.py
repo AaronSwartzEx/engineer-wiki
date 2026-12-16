@@ -358,8 +358,13 @@ def analyze_raw_revision_impact(
                     record["reason"] = "Evidence 缺少有效 Revision 或 Locator，无法建立来源映射。"
                     continue
                 if previous_revision == current_source.revision:
-                    record["status"] = "unaffected"
-                    record["reason"] = "引用 Revision 与当前 Raw Source Revision 一致。"
+                    current_file = current_source.files.get(record["raw_path"])
+                    if current_file is None:
+                        record["status"] = "unknown"
+                        record["reason"] = "Evidence Locator 在其声明的当前 Revision 中无法定位。"
+                    else:
+                        record["status"] = "unaffected"
+                        record["reason"] = "引用 Revision 与当前 Raw Source Revision 一致。"
                     continue
                 if source.adapter == "git":
                     historical_source = revision_catalogs.get(previous_revision)
@@ -386,15 +391,16 @@ def analyze_raw_revision_impact(
                         record["status"] = "unaffected"
                         record["reason"] = "Raw Source Revision 已变化，但 Evidence 指向的文件内容保持不变。"
                 else:
+                    current_file = current_source.files.get(record["raw_path"])
+                    if current_file is None:
+                        record["status"] = "affected"
+                        record["reason"] = "Evidence 引用的 Raw 文件已从当前 Revision 删除。"
+                        continue
                     expected_file_sha = record.get("file_sha256")
                     if not isinstance(expected_file_sha, str) or not _SHA256.fullmatch(expected_file_sha):
                         record["status"] = "unknown"
                         record["reason"] = "Filesystem 历史内容未归档，且 Evidence 未记录 file_sha256，无法确认文件是否变化。"
                         continue
-                    current_file = current_source.files.get(record["raw_path"])
-                    if current_file is None:
-                        record["status"] = "affected"
-                        record["reason"] = "Evidence 引用的 Raw 文件已从当前 Revision 删除。"
                     elif current_file.sha256 != expected_file_sha:
                         record["status"] = "affected"
                         record["reason"] = "Evidence 引用的 Raw 文件 SHA-256 已变化。"
@@ -502,6 +508,7 @@ def analyze_raw_revision_impact(
         "影响分析只根据已记录的 Evidence Source / Revision / Locator 建立映射，不推断未声明的语义依赖。",
         "Git 以文件级 Blob SHA 比较；文件发生变化即标记引用受影响，不声称已证明具体行或段落的语义变化。",
         "Filesystem 不保存历史文件内容；Revision 变化后仅能用 Evidence 的 file_sha256 比较，缺少摘要时标记未知。",
+        "当前 Revision 取自本地已配置的 Raw Source；分析不会自动 fetch 远程 Git 更新。",
         f"每个 Git Raw Source 最多重开 {_MAX_HISTORICAL_REVISION_CATALOGS_PER_SOURCE} 个历史 Revision；超出部分标记为未知。",
     ]
     return {
