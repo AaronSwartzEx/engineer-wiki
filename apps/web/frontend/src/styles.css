@@ -56,6 +56,18 @@ button:disabled { cursor: not-allowed; opacity: .55; }
   padding-inline-start: 1.1rem; color: var(--muted); font-size: .88rem; overflow-wrap: anywhere;
 }
 .workspace-book svg { flex: none; }
+.workspace-header-nav { display: flex; align-items: center; margin-inline-start: auto; }
+.workspace-header-switch { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; }
+.workspace-header-switch button {
+  display: inline-flex; align-items: center; gap: .4rem; min-block-size: 2.35rem;
+  padding: .38rem .65rem; border: 1px solid transparent; border-radius: .5rem;
+  background: transparent; color: var(--muted); font-size: .84rem;
+}
+.workspace-header-switch button:hover { background: var(--raised); color: #f4f8fa; }
+.workspace-header-switch button[aria-current="page"] {
+  border-color: #3d6758; background: var(--accent-wash); color: var(--accent); font-weight: 700;
+}
+
 .workspace-header select { max-inline-size: 100%; }
 .workspace-toolbar {
   display: flex; flex-direction: column; gap: .8rem;
