@@ -725,7 +725,13 @@ class ProductionWorker:
     def _finalize_intent(
         self, intent: dict, *, checkpoint: Callable[[], None] | None = None,
     ) -> dict:
-        if intent.get("cancel_requested_at") is not None or intent.get("job_status") not in {"freezing", "interrupted"}:
+        # The caller may have loaded this Intent before a concurrent cancel request.
+        # Re-read the authoritative Job state before doing any validation or review.
+        current_job = self.jobs.get_job(intent["job_id"], owner_id=intent["owner_id"])
+        if (
+            current_job.get("cancel_requested_at") is not None
+            or current_job.get("status") not in {"freezing", "interrupted"}
+        ):
             return {"skipped": True}
         checkpoint = checkpoint or (lambda: self.jobs.announce_worker(self.worker_id))
         checkpoint()
