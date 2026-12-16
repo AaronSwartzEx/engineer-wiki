@@ -370,6 +370,12 @@ export default function ReviewCenter({ knowledgeBaseId }: { knowledgeBaseId: str
           <span className="review-finding-state">{statusLabel(status)}</span>
         </div>
         <p>{findingTitle(finding)}</p>
+        {kind === 'source' && finding.statement_excerpt && (
+          <blockquote className="review-evidence-statement">
+            <strong>对应 Wiki 陈述{finding.footnote_id ? ' · 脚注 ' + finding.footnote_id : ''}</strong>
+            <p>{finding.statement_excerpt}</p>
+          </blockquote>
+        )}
         {kind === 'source' && (
           <dl className="review-evidence-meta">
             <div><dt>Source</dt><dd>{textValue(finding.source_id)}</dd></div>
