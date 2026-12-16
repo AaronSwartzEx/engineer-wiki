@@ -70,16 +70,18 @@ class ProductionProcessSupervisor:
     def _group_active(group_id: int) -> bool:
         """Return true only while a process in the group can still execute."""
         try:
-            for process in psutil.process_iter(["pid", "status"]):
+            for process in psutil.process_iter(["pid"]):
                 try:
-                    if (
-                        os.getpgid(process.info["pid"]) == group_id
-                        and process.info["status"] != psutil.STATUS_ZOMBIE
-                    ):
-                        return True
-                except (ProcessLookupError, psutil.NoSuchProcess):
+                    if os.getpgid(process.pid) != group_id:
+                        continue
+                except (ProcessLookupError, psutil.NoSuchProcess, PermissionError, OSError):
                     continue
-                except (PermissionError, psutil.AccessDenied, OSError):
+                try:
+                    if process.status() != psutil.STATUS_ZOMBIE:
+                        return True
+                except psutil.NoSuchProcess:
+                    continue
+                except psutil.AccessDenied:
                     return True
             return False
         except (psutil.Error, OSError):
