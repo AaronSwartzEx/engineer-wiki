@@ -5,6 +5,7 @@ import type {
   WikiSnapshot,
   SearchResponse,
   WikiPage,
+  RawRevisionImpact,
 } from './types';
 
 let authCsrfToken: string | null = null;
@@ -146,6 +147,18 @@ export async function fetchKnowledgeBases(signal?: AbortSignal): Promise<Knowled
   const response = await fetch('/api/v1/knowledge-bases', { signal });
   if (!response.ok) throw await readApiError(response);
   return (await response.json()) as KnowledgeBaseCatalog;
+}
+
+export async function fetchRawRevisionImpact(
+  knowledgeBaseId: string,
+  signal?: AbortSignal,
+): Promise<RawRevisionImpact> {
+  const response = await sessionFetch(
+    '/api/v1/knowledge-bases/' + encodeURIComponent(knowledgeBaseId) + '/raw-impact',
+    { signal, cache: 'no-store' },
+  );
+  if (!response.ok) throw await readApiError(response);
+  return await response.json() as RawRevisionImpact;
 }
 
 export async function fetchWikiSnapshot(
