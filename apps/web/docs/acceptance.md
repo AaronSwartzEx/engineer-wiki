@@ -147,3 +147,118 @@ AI Review 的 `PARTIAL` 表示 Review 已执行且没有要求返工的 Finding�
 | Published Head / Release Sequence 是否保持不变 | 待填写 |
 | 结果、日志位置及未解决问题 | 待填写 |
 
+## 5. Phase 0 / Phase 1 真实 ACP 与旧实例迁移验收
+
+本节补齐 Issue #2、#4 中不能由 CI 代替的现场验收，并与第 4 节 Production Job 验收组成一次完整的迁移验收。建议在同一台目标机器、同一份隔离测试 Wiki 上连续执行。Windows 和 Linux 分别记录；未执行的平台保持 NOT_RUN。
+
+### 5.1 旧 Web 实例配置与 SQLite v6 迁移（Issue #4）
+
+**迁移前准备**
+
+1. 记录旧 Web 仓库 commit、启动命令、监听地址、浏览器访问地址，以及 TRAE CLI 版本。
+2. 备份旧 config.yaml。逐项记录旧配置实际解析后的绝对 workspace_root、每个 Knowledge Base 的实际 Wiki 目录、Raw Source 位置和 Revision 配置。不要只记录相对路径文本。
+3. 使用旧实例当前使用的浏览器 Profile，记录可访问的历史 Chat / Session 数量。不要清理 Cookie 或更换浏览器 Profile。
+4. 正常停止旧 Web API、Query Worker 和 DeepQuery Worker，确认进程已退出。备份整个 runtime/state 目录；搜索索引可重建，不作为会话备份的替代品。
+5. 对 runtime/state/runs.sqlite3 使用 SQLite Backup API 创建一致性备份，并记录：
+   - PRAGMA integrity_check
+   - PRAGMA user_version（迁移基线预期为 6）
+   - chat_sessions、chat_turns、runs、run_events、browser_identities 的行数
+   - 备份文件路径及 SHA-256
+
+备份和恢复命令以 [Phase 1 Web 数据兼容说明](../../../docs/migration/phase1-web.md) 为准。不要在服务运行时只复制 SQLite 主文件；如果数据库启用了 WAL，必须先停止全部使用者，再进行目录备份。
+
+**迁移后验证**
+
+1. 按 README 在 Monorepo 根目录安装 Web，创建 apps/web/config.yaml。
+2. 将 workspace_root 设置为迁移前记录的同一个绝对路径。核对每个 Wiki path 和 Raw Source location 解析后与旧实例完全一致。特别注意：旧配置中的相对 workspace_root: .. 不能原样复制到 apps/web/config.yaml。
+3. 不要为了“迁移”而重建、清空或覆盖原数据库。若 workspace 路径不变，新实例应继续打开原来的 runtime/state/runs.sqlite3。
+4. 使用完整启动命令（不要使用 --web-only），确认健康接口正常、Knowledge Base ID / 路径正确、Query / DeepQuery Worker 心跳就绪。
+5. 在同一个浏览器 Profile 和相同访问 Origin 下打开迁移前记录的历史 Chat，抽查至少 3 个会话（如总数不足则全部检查）；确认消息顺序、回答、时间和历史引用入口可读。确认旧 Chat 不会被错误地绑定到新的 Wiki Snapshot。
+6. 再次记录 SQLite user_version、完整性检查和上述表行数。不得出现历史会话或 Turn 数量意外减少。
+7. 将 SQLite 备份恢复到一个**隔离的临时 workspace 副本**，对副本执行 integrity_check、schema 和行数核对；验证成功后删除临时副本。不要在这一步覆盖仍在使用的正式 workspace 数据库。
+
+**通过标准：** 配置解析结果一致；新实例使用预期的原数据库；schema 保持兼容；历史 Chat 可打开；SQLite 备份可在隔离副本中恢复并通过完整性检查。只做了文件复制但没有打开历史会话和恢复备份，不算完成验收。
+
+### 5.2 真实 TRAE ACP Query / DeepQuery（Issue #2）
+
+**前置检查**
+
+- 使用当前目标用户实际使用的 TRAE 全局 Skill 目录，安装 wiki-query 和 wiki-deepquery。
+- 通过 GET /api/v1/skills 检查状态为 available，记录 scope 和 Fingerprint；若同名 Skill 在 ~/.trae-cn/skills 与 ~/.trae/skills 中内容不同，先消除冲突。
+- available 只代表发现了有效 Skill 文件，不代表 ACP Agent 已加载或调用 Skill。不要把它写成 Skill Loaded = PASS。
+- 完整启动工作台，确认启动器的 acp_probe 通过，Query Worker 和配置所需的 DeepQuery Worker 均已就绪。
+
+**真实任务**
+
+| ID | 操作 | 通过标准 |
+|---|---|---|
+| S01 | 使用包含已知事实的共享测试 Wiki，发起普通 Query | 回答与 Markdown 内容一致，至少一个页面引用可解析到当前 Snapshot |
+| S02 | 追问上一轮中的一个细节 | 沿用原 ACP Session 上下文；不能静默新建 Session 或跨 Snapshot 继续 |
+| S03 | 提问一个 Wiki 中不存在、但只存在于 Raw Source 的事实 | 普通 Query 不读取 Raw、不编造答案；明确说明 Wiki 证据不足 |
+| S04 | 对同一事实发起 DeepQuery | 仅访问配置 allow-list 且当前账号获授权的 Raw Source；返回的 Evidence 绑定本轮固定 Revision 和精确文件 Locator |
+| S05 | 对含段落和表格的 DOCX 发起 DeepQuery | 读取结构化 blocks；引用使用原文 paragraph / table Locator，不把解析 JSON 行号当作原文位置 |
+| S06 | 尝试查询未授权的 Raw Source | 服务端拒绝访问；不返回受限文件内容或证据 |
+| S07 | 取消一条正在执行的 Query / DeepQuery | 不发布取消后的答案；确认 ACP 进程与临时工作目录按安全规则回收 |
+
+测试问题、预期答案、Chat / Run ID、页面引用、Raw Source ID、Revision 和 Locator 应记录在验收表中。不要只凭模型回复中“我使用了 Skill”就判定 Skill 已真实加载；若 TRAE 没有提供可验证的 Skill Loaded 事件，Agent Runtime 应保留 UNKNOWN。
+
+### 5.3 干净环境与离线 DOCX Parser 验收（Issue #4）
+
+此项验证 Skills 安装器会同时安装 Monorepo 内的共享 Parser，不依赖旧的独立 Parser 仓库或预先安装的 Parser 包。
+
+1. 准备一个全新的 Python 虚拟环境和隔离的 Skill target。确认环境中没有预装 engineer-wiki-document，也没有从旧 Parser Git 仓库安装的残留。
+2. 在线构建完整、与目标 OS / CPU / Python 主次版本匹配的离线包：
+
+   ~~~bash
+   python packages/wiki-skills/scripts/build_offline.py --output dist/wiki-skills-offline
+   ~~~
+
+3. 将完整 dist/wiki-skills-offline 目录复制到断网测试机。在该目录内使用目标虚拟环境的 Python 执行：
+
+   ~~~bash
+   python packages/wiki-skills/scripts/install.py --target <agent-skills-directory> --offline
+   ~~~
+
+4. 断开网络，确认五个独立 Skills 和聚合入口安装成功，Parser 可通过 CLI / Python API 使用；安装过程不得访问 PyPI、GitHub 或其他外部源。
+5. 使用共享 DOCX fixture 执行一次真实 Ingest 和一次 Update。检查段落、表格单元格、原始文件 SHA-256、Parser Contract Version 和 Evidence Locator 与 Phase 0 基线一致。
+6. 将在线安装与离线安装结果逐项比较。不能只验证包安装成功；必须实际解析 DOCX 并检查 Locator。
+
+目标平台不支持的 Wheel ABI / OS / CPU 组合应明确记录为未覆盖，不得用其他平台的成功结果代替。
+
+### 5.4 与其他 Issue 的验收映射
+
+| Issue | 对应验收 | 关闭条件 |
+|---|---|---|
+| #2 Phase 0 | Phase 0 自动化报告 + S01–S07 | 真实 TRAE ACP Query / DeepQuery 完成记录 |
+| #4 Phase 1 | 迁移自动化 CI + 5.1 + 5.3 + 真实 Skill 调用 | 配置、SQLite 备份恢复、历史 Chat 和干净 / 离线 DOCX 验收完成 |
+| #5 Phase 2 | 第 4 节 P01–P09 | 真实 TRAE ACP Ingest / Update 交付记录 |
+| #1 总体迁移 | #2、#4、#5 及其他子 Issue | 子 Issue 验收完成；旧仓库归档另行确认 |
+
+### 5.5 现场验收记录
+
+每个 OS / Python 环境单独填写；未执行项写 NOT_RUN，不得留空后默认为通过。
+
+| 项目 | 实际记录 |
+|---|---|
+| OS / CPU / Python / Node | 待填写 |
+| Monorepo commit / 旧 Web commit | 待填写 |
+| 旧 / 新 workspace_root 绝对路径是否一致 | 待填写 |
+| Wiki 与 Raw Source 实际解析路径 | 待填写 |
+| 旧 / 新 SQLite 路径与 user_version | 待填写 |
+| 备份 SHA-256 / 恢复副本检查结果 | 待填写 |
+| 迁移前后 Chat / Turn / Run 行数 | 待填写 |
+| 历史 Chat 抽查结果 / Browser Profile | 待填写 |
+| Query / DeepQuery Skill scope 与 Fingerprint | 待填写 |
+| Query Chat ID / 页面引用 | 待填写 |
+| DeepQuery Run ID / Raw Revision / Locator | 待填写 |
+| 离线 Bundle Manifest / Parser 版本 | 待填写 |
+| Ingest / Update Job ID / Candidate ID | 待填写 |
+| 每项结果（PASS / FAIL / NOT_RUN）及日志位置 | 待填写 |
+
+### 验收安全边界
+
+- 只在隔离测试 Knowledge Base 和测试 Raw Source 上执行；不要在正式知识库上做故障注入。
+- 本轮只验收候选生成，不批准或发布测试 Candidate；验收前后 Published Head / Release Sequence 必须保持不变。
+- 不要直接编辑 SQLite 状态、删除 Worker Lease、手工改写 Candidate 或清空旧数据库来制造“通过”。
+- 真实 ACP、模型调用和本机权限必须在实际目标机器验证；GitHub CI / Fake ACP Host 不构成实机验收证据。
+
