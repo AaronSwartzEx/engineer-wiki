@@ -166,7 +166,7 @@ export default function ReviewCenter({ knowledgeBaseId }: { knowledgeBaseId: str
   const [reworkPaths, setReworkPaths] = useState<string[]>([]);
   const [reworkJob, setReworkJob] = useState<ProductionJob | null>(null);
   const [reworkJobSourceCandidateId, setReworkJobSourceCandidateId] = useState<string | null>(null);
-  const [focusPath] = useState(() => new URLSearchParams(window.location.search).get('path'));
+  const [focusPath, setFocusPath] = useState(() => new URLSearchParams(window.location.search).get('path'));
   const [loading, setLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -508,6 +508,7 @@ export default function ReviewCenter({ knowledgeBaseId }: { knowledgeBaseId: str
     url.searchParams.delete('path');
     window.history.replaceState(window.history.state, '', url);
     setSelectedId(candidateId);
+    setFocusPath(null);
     setFilter('all');
     setPane('review');
   }
@@ -674,7 +675,7 @@ export default function ReviewCenter({ knowledgeBaseId }: { knowledgeBaseId: str
                   <li key={item.candidate_id}>
                     <button type="button" className="review-candidate-button"
                       aria-current={selectedId === item.candidate_id ? 'true' : undefined}
-                      onClick={() => setSelectedId(item.candidate_id)}>
+                      onClick={() => openCandidate(item.candidate_id)}>
                       <span className={'review-status ' + reportTone(item.status === 'pending_review' ? 'PARTIAL' : item.status === 'approved' ? 'PASS' : item.status === 'rejected' ? 'FAIL' : 'UNKNOWN')}>
                         {statusLabel(item.status)}
                       </span>
