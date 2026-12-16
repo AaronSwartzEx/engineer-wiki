@@ -419,11 +419,17 @@ def _cleanup_tree(root: Path) -> None:
         raise ProductionFailure("拒绝清理非普通 Attempt 目录")
 
     def on_error(function, path, _error):
-        try:
-            os.chmod(path, 0o700)
-            function(path)
-        except OSError:
-            raise
+        target = Path(path)
+        # Read-only Review trees need their containing directory writable before
+        # unlink/rmdir can succeed. Restore permissions without following links.
+        for directory in (target, target.parent):
+            try:
+                info = directory.lstat()
+            except OSError:
+                continue
+            if stat.S_ISDIR(info.st_mode) and not stat.S_ISLNK(info.st_mode):
+                os.chmod(directory, 0o700)
+        function(path)
 
     shutil.rmtree(root, onerror=on_error)
 
