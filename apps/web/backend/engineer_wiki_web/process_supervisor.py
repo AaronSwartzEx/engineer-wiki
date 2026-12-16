@@ -119,54 +119,6 @@ class ProductionProcessSupervisor:
         _, alive = psutil.wait_procs(alive, timeout=self.kill_timeout)
         return not alive
 
-    def _capture_posix_descendant_groups(self, record: dict) -> list[dict] | None:
-        """Snapshot Worker descendants that escaped its own process group.
-
-        ACP launchers are deliberately isolated into their own sessions. The durable
-        Agent registry normally owns them, but this snapshot closes the spawn-to-register
-        race: a gated launcher is still a Worker descendant and cannot execute the Agent
-        until its registry callback has committed.
-        """
-        if os.name == "nt":
-            return []
-        pid = int(record["pid"])
-        expected_start = float(record["process_start_time"])
-        worker_group = record["process_group_id"]
-        identity = self._same_process(pid, expected_start)
-        if identity is None:
-            return []
-        if identity is not True:
-            return None
-        try:
-            descendants = psutil.Process(pid).children(recursive=True)
-        except psutil.NoSuchProcess:
-            return []
-        except (psutil.AccessDenied, OSError):
-            return None
-
-        groups: dict[int, dict] = {}
-        for child in descendants:
-            try:
-                group_id = os.getpgid(child.pid)
-                if group_id == worker_group:
-                    continue
-                start_time = child.create_time()
-            except (ProcessLookupError, psutil.NoSuchProcess):
-                continue
-            except (PermissionError, psutil.AccessDenied, OSError):
-                return None
-            if group_id <= 0:
-                return None
-            groups.setdefault(
-                group_id,
-                {
-                    "pid": child.pid,
-                    "process_group_id": group_id,
-                    "process_start_time": start_time,
-                },
-            )
-        return list(groups.values())
-
     def _stop_posix_group(self, record: dict) -> bool:
         pid = int(record["pid"])
         group_id = record["process_group_id"]
@@ -292,12 +244,7 @@ class ProductionProcessSupervisor:
             return False
 
         worker = workers[0]
-        descendant_groups = []
         if worker["state"] == "active":
-            if os.name != "nt":
-                descendant_groups = self._capture_posix_descendant_groups(worker)
-                if descendant_groups is None:
-                    return False
             try:
                 if not self._stop_record(worker):
                     return False
@@ -308,12 +255,6 @@ class ProductionProcessSupervisor:
                 pid=worker["pid"],
                 process_start_time=worker["process_start_time"],
             )
-            for descendant in descendant_groups:
-                try:
-                    if not self._stop_posix_group(descendant):
-                        return False
-                except (psutil.Error, OSError):
-                    return False
 
         # The Worker may have restarted and be reconciling a frozen Intent. Its
         # separate registry row is stopped before any ACP Agent rows.
