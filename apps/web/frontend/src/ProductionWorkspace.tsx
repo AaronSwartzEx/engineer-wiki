@@ -6,6 +6,7 @@ import {
   createProductionJob,
   fetchProductionJobEvents,
   fetchProductionJobs,
+  retryProductionJob,
 } from './api';
 import type { ProductionJob, ProductionJobEvent } from './api';
 
@@ -46,6 +47,7 @@ export default function ProductionWorkspace({ knowledgeBaseId }: { knowledgeBase
   const [pathsText, setPathsText] = useState('');
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -144,6 +146,21 @@ export default function ProductionWorkspace({ knowledgeBaseId }: { knowledgeBase
     }
   }
 
+  async function retry(job: ProductionJob) {
+    setRetrying(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await retryProductionJob(job.job_id, 'web-retry-' + crypto.randomUUID());
+      setNotice('Supervisor 已确认旧进程停止，新的 Attempt 已排队。');
+      await loadJobs();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '安全重试失败');
+    } finally {
+      setRetrying(false);
+    }
+  }
+
   const canCancel = selectedJob && ['queued', 'starting', 'running', 'cancel_requested', 'freezing'].includes(selectedJob.status);
 
   return (
@@ -227,12 +244,20 @@ export default function ProductionWorkspace({ knowledgeBaseId }: { knowledgeBase
               <h2>任务详情</h2>
               <span>{selectedJob.job_id}</span>
             </div>
-            {canCancel && (
-              <button type="button" className="production-cancel"
-                onClick={() => void cancel(selectedJob)} disabled={selectedJob.status === 'cancel_requested'}>
-                <Ban size={15} /> 取消任务
-              </button>
-            )}
+            <div className="production-actions">
+              {selectedJob.status === 'interrupted' && (
+                <button type="button" className="production-retry"
+                  onClick={() => void retry(selectedJob)} disabled={retrying}>
+                  <RefreshCw size={15} /> {retrying ? '正在确认进程…' : '安全重试'}
+                </button>
+              )}
+              {canCancel && (
+                <button type="button" className="production-cancel"
+                  onClick={() => void cancel(selectedJob)} disabled={selectedJob.status === 'cancel_requested'}>
+                  <Ban size={15} /> 取消任务
+                </button>
+              )}
+            </div>
           </div>
           <dl className="production-meta">
             <div><dt>状态</dt><dd><span className={statusClass(selectedJob.status)}>{statusLabels[selectedJob.status] ?? selectedJob.status}</span></dd></div>
