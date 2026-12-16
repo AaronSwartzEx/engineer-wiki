@@ -391,6 +391,41 @@ def _make_candidate(
     }
 
 
+def test_candidate_evidence_finding_includes_the_citing_markdown_statement(tmp_path):
+    store, kb, actor, _, _, snapshot_service, _ = _setup(
+        tmp_path,
+        raw_sources=[{
+            "id": "source-a",
+            "adapter": "filesystem",
+            "location": "raw/source-a",
+        }],
+    )
+    revision = "sha256:" + "a" * 64
+    locator = "filesystem.line_range(README.md#L1-L1)"
+    statement = "The startup manager initializes the service graph.[^startup]"
+    footnote = (
+        "[^startup]: source=source-a; revision=" + revision
+        + "; locator=" + locator
+    )
+    created = _make_candidate(
+        tmp_path, store, kb, actor, snapshot_service,
+        key="evidence-statement",
+        content_text=statement + "\n\n" + footnote,
+        raw_evidence=True,
+    )
+
+    detail = PublicationService(store, tmp_path, kb).get_candidate(
+        created["candidate"]["candidate_id"], actor,
+    )
+    finding = detail["reports"]["source_verification"]["findings"][0]
+    assert finding["path"] == "index.md"
+    assert finding["source_id"] == "source-a"
+    assert finding["revision"] == revision
+    assert finding["locator"] == locator
+    assert finding["footnote_id"] == "startup"
+    assert finding["statement_excerpt"] == statement
+
+
 def _approve(service, candidate_id: str, actor: Principal, *, key: str = "approve-0001", extra=None):
     detail = service.get_candidate(candidate_id, actor)
     scope = (

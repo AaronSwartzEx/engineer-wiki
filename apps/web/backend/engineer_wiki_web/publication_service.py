@@ -3,6 +3,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
+import re
 import sqlite3
 import uuid
 from pathlib import Path, PurePosixPath
@@ -853,6 +854,101 @@ class PublicationService:
             "diff_budget_bytes": 512 * 1024,
         }
 
+    def _build_evidence_statement_context(self, bundle: dict) -> dict[tuple[str, str, str, str], dict]:
+        """Map immutable Evidence references to the Markdown statement that cites them."""
+        contexts = {}
+        wiki_root = bundle["artifact_bundle"]["wiki_root"]
+        for path_item in bundle["dependency"].get("path_dependencies", []):
+            if not isinstance(path_item, dict):
+                continue
+            relative = path_item.get("path")
+            references = path_item.get("evidence_refs", [])
+            if not isinstance(relative, str) or not isinstance(references, list) or not references:
+                continue
+            safe_relative = PurePosixPath(relative)
+            if (
+                safe_relative.is_absolute()
+                or "\\" in relative
+                or any(part in {"", ".", ".."} for part in safe_relative.parts)
+            ):
+                raise SnapshotError("Evidence 页面路径不安全。", "SNAPSHOT_PATH_UNSAFE", 503)
+            source = wiki_root.joinpath(*safe_relative.parts)
+            self.snapshot._assert_safe_artifact_path(source, expect_directory=False)
+            try:
+                if source.stat().st_size > 1024 * 1024:
+                    continue
+                lines = source.read_text(encoding="utf-8-sig").splitlines()
+            except (OSError, UnicodeError):
+                continue
+
+            definitions: dict[str, str] = {}
+            definition_lines: set[int] = set()
+            current_id: str | None = None
+            for line_number, line in enumerate(lines):
+                definition = re.match(r"^\s{0,3}\[\^([^\]]+)\]:\s*(.*)$", line)
+                if definition:
+                    current_id, body = definition.groups()
+                    definitions[current_id] = body
+                    definition_lines.add(line_number)
+                elif current_id and (line.startswith("    ") or line.startswith("\t")):
+                    definitions[current_id] += " " + line.strip()
+                    definition_lines.add(line_number)
+                else:
+                    current_id = None
+
+            for reference in references:
+                if not isinstance(reference, dict):
+                    continue
+                key = (
+                    relative,
+                    reference.get("source_id"),
+                    reference.get("revision_id"),
+                    reference.get("locator"),
+                )
+                if not all(isinstance(value, str) and value for value in key):
+                    continue
+                matching_ids = []
+                for footnote_id, body in definitions.items():
+                    fields = {}
+                    valid = True
+                    for part in body.split(";"):
+                        if not part.strip():
+                            continue
+                        match = re.fullmatch(r"\s*([a-z_][a-z_0-9]*)\s*=\s*(.*?)\s*", part)
+                        if not match:
+                            valid = False
+                            break
+                        name, value = match.groups()
+                        if name in fields:
+                            valid = False
+                            break
+                        fields[name] = value
+                    if valid and (
+                        fields.get("source") == reference.get("source_id")
+                        and fields.get("revision") == reference.get("revision_id")
+                        and fields.get("locator") == reference.get("locator")
+                    ):
+                        matching_ids.append(footnote_id)
+
+                excerpts = []
+                for footnote_id in matching_ids:
+                    marker = re.compile(r"\[\^" + re.escape(footnote_id) + r"\]")
+                    for line_number, line in enumerate(lines):
+                        if line_number in definition_lines or not marker.search(line):
+                            continue
+                        excerpt = line.strip()
+                        if excerpt:
+                            excerpts.append(excerpt[:600])
+                        if len(excerpts) >= 3:
+                            break
+                    if len(excerpts) >= 3:
+                        break
+                contexts[key] = {
+                    "footnote_id": matching_ids[0] if matching_ids else None,
+                    "statement_excerpt": " … ".join(excerpts) if excerpts else None,
+                }
+        return contexts
+
     def get_candidate(self, candidate_id: str, actor: Principal, *, include_diff: bool = True) -> dict:
         self._preflight_candidate_access(candidate_id, actor)
         bundle = self._load_candidate_bundle(candidate_id)
@@ -871,6 +967,7 @@ class PublicationService:
                    ORDER BY created_at,decision_id""",
                 (candidate_id,),
             ).fetchall()
+        evidence_context = self._build_evidence_statement_context(bundle)
         public_reports = {}
         for report_type, payload in bundle["reports"].items():
             public_payload = dict(payload)
@@ -878,9 +975,19 @@ class PublicationService:
                 findings = []
                 for index, finding in enumerate(payload.get("findings", [])):
                     if isinstance(finding, dict):
-                        findings.append({**finding, "finding_id": _finding_id(
-                            bundle["report_rows"][report_type]["report_id"], index, finding,
-                        )})
+                        evidence_key = (
+                            finding.get("path"),
+                            finding.get("source_id"),
+                            finding.get("revision"),
+                            finding.get("locator"),
+                        )
+                        findings.append({
+                            **finding,
+                            **evidence_context.get(evidence_key, {}),
+                            "finding_id": _finding_id(
+                                bundle["report_rows"][report_type]["report_id"], index, finding,
+                            ),
+                        })
                 public_payload["findings"] = findings
             elif report_type == "ai_review":
                 findings = []

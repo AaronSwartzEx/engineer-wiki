@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
-import { BookOpen, Network, RefreshCw } from 'lucide-react';
+import { BookOpen, ClipboardCheck, Network, RefreshCw } from 'lucide-react';
 import { fetchAuthSession, fetchKnowledgeBases, login, logout } from './api';
 import type { AuthSession } from './api';
 import type { KnowledgeBaseCatalog } from './types';
 import ReaderView from './Reader';
+import ReviewCenter from './ReviewCenter';
 
 export default function App() {
   const [catalog, setCatalog] = useState<KnowledgeBaseCatalog | null>(null);
@@ -15,6 +16,9 @@ export default function App() {
   const [loginPending, setLoginPending] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState(() => new URLSearchParams(window.location.search).get('kb'));
+  const [activeTab, setActiveTab] = useState<'reader' | 'review'>(() =>
+    new URLSearchParams(window.location.search).get('tab') === 'review' ? 'review' : 'reader',
+  );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -107,6 +111,14 @@ export default function App() {
   const selected = books.find(book => book.knowledge_base_id === selectedId)
     ?? books.find(book => book.validation.status === 'ready') ?? books[0];
 
+  function selectTab(tab: 'reader' | 'review') {
+    const url = new URL(window.location.href);
+    if (tab === 'review') url.searchParams.set('tab', 'review');
+    else url.searchParams.delete('tab');
+    window.history.replaceState(window.history.state, '', url);
+    setActiveTab(tab);
+  }
+
   function selectBook(id: string) {
     const url = new URL(window.location.href);
     url.searchParams.set('kb', id);
@@ -131,6 +143,20 @@ export default function App() {
         ) : selected && (
           <span className="workspace-book"><BookOpen size={16} aria-hidden="true" /> {selected.display_name}</span>
         )}
+        {selected && (
+          <nav className="workspace-header-nav" aria-label="主导航">
+            <div className="workspace-header-switch">
+              <button type="button" aria-current={activeTab === 'reader' ? 'page' : undefined}
+                onClick={() => selectTab('reader')}>
+                <BookOpen size={16} aria-hidden="true" />知识阅读
+              </button>
+              <button type="button" aria-current={activeTab === 'review' ? 'page' : undefined}
+                onClick={() => selectTab('review')}>
+                <ClipboardCheck size={16} aria-hidden="true" />审核中心
+              </button>
+            </div>
+          </nav>
+        )}
         {auth.user && <span className="workspace-user">{auth.user.display_name}</span>}
         <button className="icon-button" onClick={() => void signOut()} aria-label="退出登录" title="退出登录">
           退出
@@ -143,7 +169,9 @@ export default function App() {
       </header>
       {error && <p className="workspace-notice" role="alert">{error}</p>}
       {selected ? (
-        <ReaderView key={selected.knowledge_base_id} knowledgeBaseId={selected.knowledge_base_id} />
+        activeTab === 'review'
+          ? <ReviewCenter key={selected.knowledge_base_id} knowledgeBaseId={selected.knowledge_base_id} />
+          : <ReaderView key={selected.knowledge_base_id} knowledgeBaseId={selected.knowledge_base_id} />
       ) : loading ? (
         <p className="workspace-notice" role="status">正在打开知识库…</p>
       ) : !error && (

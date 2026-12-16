@@ -7,10 +7,89 @@ const core = { page_id: 'core', title: '核心模块', path: 'modules/core.md' }
 const pages = [overview, core];
 
 async function fixture(page, { authenticated = true } = {}) {
+  const candidateId = 'candidate_' + '1'.repeat(32);
+  const approvalId = 'approval_' + '2'.repeat(32);
+  const baseSnapshotId = 'sha256:' + 'a'.repeat(64);
+  const candidateSnapshotId = 'sha256:' + 'b'.repeat(64);
+  const candidate = {
+    candidate_id: candidateId, job_id: 'job_' + '3'.repeat(32), knowledge_base_id: kb,
+    operation: 'update', base_snapshot_id: baseSnapshotId, base_release_sequence: 1,
+    candidate_snapshot_id: candidateSnapshotId, job_input_revision_set_id: 'c'.repeat(64),
+    candidate_evidence_revision_set_id: 'd'.repeat(64), dependency_manifest_id: 'e'.repeat(64),
+    visibility_manifest_id: 'f'.repeat(64), base_dependency_manifest_id: '1'.repeat(64),
+    base_visibility_manifest_id: '2'.repeat(64), status: 'pending_review',
+    created_at: '2026-12-16T00:00:00Z',
+  };
+  const aiFindingId = 'ai_finding_' + '3'.repeat(64);
+  const reviewDetail = {
+    candidate,
+    dependency_manifest: { raw_source_ids: ['source-a'], path_dependencies: [] },
+    visibility_manifest: {
+      visibility_mode: 'source_intersection', target_scope: 'kb_readers_with_all_raw_grants',
+      raw_source_ids: ['source-a'], classification_status: 'complete',
+    },
+    base_dependency_manifest: { raw_source_ids: [], path_dependencies: [] },
+    base_visibility_manifest: { visibility_mode: 'kb_readers' },
+    diff: {
+      summary: { added: 0, modified: 1, deleted: 0 },
+      files: [{
+        path: 'index.md', change_type: 'modified', base_sha256: 'a'.repeat(64),
+        candidate_sha256: 'b'.repeat(64),
+        diff: '--- base/index.md\\n+++ candidate/index.md\\n@@ -1 +1 @@\\n-# Old\\n+# Updated Wiki\\n',
+        diff_unavailable_reason: null,
+      }],
+      truncated: false, diff_budget_bytes: 524288,
+    },
+    review_round: { review_round_id: 'review_round_' + '4'.repeat(32), round_number: 1, status: 'open', policy_version: '1' },
+    reports: {
+      lint: { report_id: 'report_' + '5'.repeat(32), report_type: 'lint', status: 'PASS',
+        deterministic_status: 'PASS', summary: { errors: 0, warnings: 0 }, findings: [], limitations: [] },
+      source_verification: { report_id: 'report_' + '6'.repeat(32), report_type: 'source_verification',
+        status: 'BLOCKED', summary: 'One historical Evidence revision is unavailable.',
+        coverage: { total: 1, verified: 0, unverified: 1, contradicted: 0 },
+        findings: [{
+          finding_id: 'finding_' + '4'.repeat(64), path: 'index.md', source_id: 'source-a',
+          revision: 'sha256:' + 'a'.repeat(64),
+          locator: 'filesystem.line_range(README.md#L1-L1)',
+          status: 'unverified', failure_code: 'REVISION_UNAVAILABLE',
+          criticality: 'unclassified', reason: 'The exact historical revision is unavailable.',
+          footnote_id: 'startup',
+          statement_excerpt: 'The startup manager initializes the service graph.[^startup]',
+        }],
+        unknown_paths: [] },
+      ai_review: { report_id: 'report_' + '7'.repeat(32), report_type: 'ai_review',
+        status: 'PARTIAL', outcome: 'PASS', summary: 'Independent review completed.',
+        findings: [{ finding_id: aiFindingId, severity: 'minor', path: 'index.md', message: 'Minor wording suggestion.' }] },
+      agent_runtime: { report_id: 'report_' + '8'.repeat(32), report_type: 'agent_runtime',
+        status: 'UNKNOWN', agent_load_state: 'unknown', summary: 'Skill load event is not observable.' },
+    },
+    decisions: [],
+  };
+  const releaseHead = {
+    current_snapshot_id: baseSnapshotId, current_visibility_manifest_id: '2'.repeat(64),
+    release_sequence: 1, status: 'published', updated_at: '2026-12-15T00:00:00Z',
+    updated_by: 'user-test',
+  };
+  const initialRelease = {
+    release_id: 'release_' + '9'.repeat(32), knowledge_base_id: kb, sequence: 1,
+    action: 'initial_import', from_snapshot_id: null, to_snapshot_id: baseSnapshotId,
+    target_visibility_manifest_id: '2'.repeat(64), rollback_target_release_id: null,
+    base_release_sequence: null, candidate_id: null, approval_id: null,
+    idempotency_key: 'initial-import-001', actor_principal_id: 'user-test',
+    reason: 'Initial test import', created_at: '2026-12-15T00:00:00Z',
+  };
   const state = {
     snapshot: original, chats: [], runs: [], deepRuns: [], deepEvents: [],
     reads: [], retiredViewRequests: [], online: true, deepqueryReady: true,
     authenticated,
+    reviewCandidates: [candidate],
+    reviewDetail,
+    releaseHead,
+    releases: [initialRelease],
+    reviewDecisionRequest: null,
+    publishRequest: null,
+    approvalId,
+    aiFindingId,
   };
   const session = (chat, after = 0) => {
     const turns = state.runs.filter(run => run.request.input.chat_id === chat.chat_id);
@@ -89,6 +168,64 @@ async function fixture(page, { authenticated = true } = {}) {
       if (path === deepSessions) return send({ sessions: sessions.map(({ runs, ...summary }) => summary) });
       const sessionId = path.slice(deepSessions.length + 1);
       return send(sessions.find(item => item.session_id === sessionId));
+    }
+    if (path === base + '/candidates') return send({
+      knowledge_base_id: kb, candidates: state.reviewCandidates,
+    });
+    if (path === base + '/releases') return send({
+      knowledge_base_id: kb, head: state.releaseHead, releases: state.releases,
+    });
+    if (path === '/api/v1/candidates/' + state.reviewDetail.candidate.candidate_id && method === 'GET') {
+      return send(state.reviewDetail);
+    }
+    if (path.endsWith('/review-decisions') && method === 'POST') {
+      const request = route.request().postDataJSON();
+      state.reviewDecisionRequest = request;
+      const decision = {
+        decision_id: 'decision_' + 'a'.repeat(32),
+        approval_id: request.decision === 'approve' ? state.approvalId : null,
+        candidate_id: state.reviewDetail.candidate.candidate_id,
+        decision: request.decision, principal_id: 'user-test',
+        target_visibility_scope: request.target_visibility_scope ?? 'kb_readers',
+        reason: request.reason, report_summary: {}, evidence_classifications: [],
+        waivers: [], ai_review_acknowledgements: request.ai_review_acknowledgements ?? [],
+        created_at: '2026-12-16T00:10:00Z',
+      };
+      state.reviewDetail.decisions.push(decision);
+      state.reviewDetail.candidate.status = request.decision === 'approve'
+        ? 'approved' : request.decision === 'reject' ? 'rejected' : 'changes_requested';
+      state.reviewCandidates[0].status = state.reviewDetail.candidate.status;
+      return send({
+        decision_id: decision.decision_id, approval_id: decision.approval_id,
+        candidate_id: decision.candidate_id, decision: decision.decision,
+        candidate_status: state.reviewDetail.candidate.status,
+        review_round_id: state.reviewDetail.review_round.review_round_id,
+        created_at: decision.created_at,
+      });
+    }
+    if (path.endsWith('/publish') && method === 'POST') {
+      state.publishRequest = route.request().postDataJSON();
+      const release = {
+        release_id: 'release_' + 'b'.repeat(32), knowledge_base_id: kb, sequence: 2,
+        action: 'publish', from_snapshot_id: state.releaseHead.current_snapshot_id,
+        to_snapshot_id: state.reviewDetail.candidate.candidate_snapshot_id,
+        target_visibility_manifest_id: state.reviewDetail.candidate.visibility_manifest_id,
+        rollback_target_release_id: null, base_release_sequence: 1,
+        candidate_id: state.reviewDetail.candidate.candidate_id,
+        approval_id: state.publishRequest.approval_id,
+        idempotency_key: state.publishRequest.idempotency_key,
+        actor_principal_id: 'user-test', reason: state.publishRequest.reason,
+        created_at: '2026-12-16T00:15:00Z',
+      };
+      state.releases.unshift(release);
+      state.releaseHead = {
+        ...state.releaseHead, current_snapshot_id: release.to_snapshot_id,
+        current_visibility_manifest_id: release.target_visibility_manifest_id,
+        release_sequence: 2, updated_at: release.created_at, updated_by: 'user-test',
+      };
+      state.reviewDetail.candidate.status = 'published';
+      state.reviewCandidates[0].status = 'published';
+      return send({ release, head: state.releaseHead, created: true });
     }
     if (path === base + '/snapshot') return send({
       knowledge_base_id: kb, display_name: '演示知识库', snapshot_id: state.snapshot,
@@ -212,6 +349,35 @@ async function openWorkspace(page) {
   await expect(page.getByRole('heading', { name: '对话', exact: true })).toBeVisible();
   await expect(page.getByRole('combobox', { name: '对话模式' })).toHaveValue('query');
 }
+
+test('Review Center inspects reports, records an approval and publishes the bound candidate', async ({ page }) => {
+  const state = await fixture(page);
+  await page.goto('/?kb=demo&tab=review');
+  await expect(page.getByRole('heading', { name: '知识审核中心' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '候选 Diff' })).toBeVisible();
+  await expect(page.getByText('Independent review completed.')).toBeVisible();
+  await expect(page.getByText('Minor wording suggestion.')).toBeVisible();
+  await expect(page.getByText('The startup manager initializes the service graph.[^startup]')).toBeVisible();
+
+  await page.getByLabel('Evidence 关键性').selectOption('non_critical');
+  await page.getByLabel('非关键 Evidence 放行理由').fill('该条历史 Revision 暂不可恢复，但此项为非关键背景描述。');
+  await page.getByRole('checkbox', { name: '我已阅读并确认此项' }).check();
+  await page.getByLabel('审核意见 / 决策理由').fill('已检查 Diff、Lint、Evidence 和 AI Review，批准该候选。');
+  await page.getByRole('button', { name: '批准' }).click();
+  await expect.poll(() => state.reviewDecisionRequest?.decision).toBe('approve');
+  expect(state.reviewDecisionRequest.target_visibility_scope).toBe('source_intersection');
+  expect(state.reviewDecisionRequest.ai_review_acknowledgements).toContain(state.aiFindingId);
+  expect(state.reviewDecisionRequest.evidence_classifications[0].criticality).toBe('non_critical');
+  expect(state.reviewDecisionRequest.waivers[0].reason).toContain('非关键背景描述');
+  await expect(page.getByRole('heading', { name: '发布候选' })).toBeVisible();
+
+  await page.getByLabel('发布理由').fill('审核完成，发布到正式知识库。');
+  await page.getByRole('button', { name: '发布到正式 Wiki' }).click();
+  await expect.poll(() => state.publishRequest?.approval_id).toBe(state.approvalId);
+  await expect(page.getByRole('tab', { name: /发布历史/ })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByText('发布到正式知识库。')).toBeVisible();
+  expect(state.releaseHead.release_sequence).toBe(2);
+});
 
 test('Workspace retires the graph view and keeps legacy article links usable', async ({ page }) => {
   const state = await fixture(page);
