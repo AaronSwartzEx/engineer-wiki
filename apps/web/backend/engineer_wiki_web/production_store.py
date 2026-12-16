@@ -1488,13 +1488,24 @@ class ProductionJobStore:
             if (
                 intent is None
                 or intent["state"] != "FROZEN"
-                or intent["status"] not in {"freezing", "interrupted"}
+                or intent["status"] != "interrupted"
                 or intent["active_attempt_id"] != intent["attempt_id"]
                 or intent["cancel_requested_at"] is not None
             ):
                 raise RunStateConflict(
                     "Freeze Intent 已取消、失效或不再属于当前 Attempt。",
                     code="FREEZE_INTENT_STALE",
+                )
+            active_reconciler = connection.execute(
+                """SELECT 1 FROM attempt_processes
+                   WHERE attempt_id=? AND process_kind='reconciler' AND state='active'
+                   LIMIT 1""",
+                (intent["attempt_id"],),
+            ).fetchone()
+            if process_kind == "reconciler" and active_reconciler is not None:
+                raise RunStateConflict(
+                    "该 Attempt 已有活动 Reconciler，拒绝并发接管。",
+                    code="RECONCILER_ALREADY_ACTIVE",
                 )
             connection.execute(
                 """INSERT INTO attempt_processes (
