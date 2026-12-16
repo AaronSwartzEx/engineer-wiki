@@ -1,13 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  AlertTriangle,
   CheckCircle2,
   Clock3,
   FileWarning,
   GitBranch,
   RefreshCw,
   Send,
-  ShieldAlert,
 } from 'lucide-react';
 import {
   createProductionJob,
