@@ -23,7 +23,7 @@ def _spawn_process_group():
     )
     script = (
         "import subprocess,sys,time; "
-        "child=subprocess.Popen([sys.executable,'-c','import os,time; os.setsid() if hasattr(os, \\"setsid\\") else None; time.sleep(120)']); "
+        "child=subprocess.Popen([sys.executable,'-c','import os,time; os.setsid() if os.name != chr(110)+chr(116) else None; time.sleep(120)']); "
         "print(child.pid, flush=True); time.sleep(120)"
     )
     process = subprocess.Popen(
