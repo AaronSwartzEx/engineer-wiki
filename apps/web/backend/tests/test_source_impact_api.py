@@ -291,3 +291,50 @@ def test_update_job_rejects_a_stale_impact_snapshot_and_release_sequence(tmp_pat
 
     assert response.status_code == 409, response.text
     assert response.json()["detail"]["code"] == "HEAD_CHANGED"
+
+
+def test_update_job_rejects_raw_revision_drift_since_impact_analysis(tmp_path, monkeypatch):
+    source, analyzed_revision = _configure_git_workspace(tmp_path, monkeypatch)
+    client = authenticated_client(
+        tmp_path, username=_test_username(tmp_path), role="producer", raw_access=True,
+    )
+    from engineer_wiki_web.snapshot_service import SnapshotService
+    import engineer_wiki_web.main as main_module
+
+    head = SnapshotService(client._test_store, tmp_path).get_head("demo")
+    (source / "src" / "boot.cpp").write_text(
+        "int boot() {\n  return 2;\n}\n", encoding="utf-8",
+    )
+    _git(source, "add", ".")
+    _git(source, "commit", "-qm", "source changed after impact analysis")
+    monkeypatch.setattr(
+        main_module,
+        "discover_skill",
+        lambda _name: {
+            "name": "wiki-update",
+            "status": "available",
+            "fingerprint": "b" * 64,
+            "message": "available",
+        },
+    )
+
+    response = client.post(
+        "/api/v1/production-jobs",
+        json={
+            "contract_version": "1",
+            "idempotency_key": "stale-impact-revision-001",
+            "knowledge_base_id": "demo",
+            "operation": "update",
+            "expected_base_snapshot_id": head["current_snapshot_id"],
+            "expected_base_release_sequence": head["release_sequence"],
+            "expected_raw_revisions": {"source-a": analyzed_revision},
+            "request": {
+                "goal": "更新受 Raw Revision 影响的页面",
+                "selected_paths": ["index.md"],
+            },
+        },
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "RAW_REVISION_CHANGED"
+    assert response.json()["detail"]["source_ids"] == ["source-a"]
