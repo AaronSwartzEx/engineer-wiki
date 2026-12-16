@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { FormEvent } from 'react';
 import { Activity, Ban, ClipboardList, Play, RefreshCw } from 'lucide-react';
 import {
   cancelProductionJob,
@@ -91,7 +92,7 @@ export default function ProductionWorkspace({ knowledgeBaseId }: { knowledgeBase
     return () => controller.abort();
   }, [selectedJob?.job_id, selectedJob?.updated_at]);
 
-  async function submit(event: React.FormEvent<HTMLFormElement>) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!goal.trim()) return;
     setSubmitting(true);
