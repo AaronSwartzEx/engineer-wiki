@@ -166,7 +166,7 @@ def test_schema_v6_upgrade_adds_job_tables_without_rewriting_chat_data(tmp_path)
 
     assert upgraded.get_chat(chat["chat_id"])["snapshot_id"] == "a" * 64
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 13
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 14
         tables = {
             row[0] for row in connection.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'"
