@@ -185,7 +185,7 @@ class ProductionProcessSupervisor:
         except Exception:
             return False
         workers = [item for item in records if item["process_kind"] == "worker"]
-        if len(workers) != 1 or workers[0]["state"] not in {"active", "stopped"}:
+        if len(workers) != 1 or workers[0]["state"] not in {"active", "stopped", "released"}:
             return False
 
         worker = workers[0]
@@ -201,28 +201,29 @@ class ProductionProcessSupervisor:
                 process_start_time=worker["process_start_time"],
             )
 
-        # The ACP launch gate writes its registry row before releasing the Agent.
-        # Once the Worker is gone, no additional Agent can be launched.
-        try:
-            agents = [
-                item for item in self.jobs.list_attempt_processes(
-                    job_id, attempt_id, active_only=True
-                )
-                if item["process_kind"] == "agent"
-            ]
-        except Exception:
-            return False
-        for agent in agents:
+        # The Worker may have restarted and be reconciling a frozen Intent. Its
+        # separate registry row is stopped before any ACP Agent rows.
+        for process_kind in ("reconciler", "agent"):
             try:
-                if not self._stop_record(agent):
-                    return False
-            except (psutil.Error, OSError):
+                owned_processes = [
+                    item for item in self.jobs.list_attempt_processes(
+                        job_id, attempt_id, active_only=True
+                    )
+                    if item["process_kind"] == process_kind
+                ]
+            except Exception:
                 return False
-            self.jobs.mark_attempt_process_stopped(
-                attempt_id,
-                pid=agent["pid"],
-                process_start_time=agent["process_start_time"],
-            )
+            for process in owned_processes:
+                try:
+                    if not self._stop_record(process):
+                        return False
+                except (psutil.Error, OSError):
+                    return False
+                self.jobs.mark_attempt_process_stopped(
+                    attempt_id,
+                    pid=process["pid"],
+                    process_start_time=process["process_start_time"],
+                )
 
         try:
             remaining = self.jobs.list_attempt_processes(
