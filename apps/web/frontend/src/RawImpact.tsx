@@ -121,6 +121,8 @@ export default function RawImpactAnalysis({ knowledgeBaseId }: { knowledgeBaseId
         idempotency_key: idempotencyKey(),
         knowledge_base_id: knowledgeBaseId,
         operation: 'update',
+        expected_base_snapshot_id: analysis.snapshot_id,
+        expected_base_release_sequence: analysis.release_sequence,
         request: {
           goal: [
             '根据 Raw Revision 影响分析更新选定的 Wiki 页面。',
