@@ -257,7 +257,7 @@ def test_cancel_requested_after_candidate_freeze_is_acknowledged_and_aborts_inte
     tmp_path, monkeypatch,
 ):
     _configure_workspace(tmp_path, monkeypatch)
-    client, queued = _create_job(tmp_path, monkeypatch)
+    _, queued = _create_job(tmp_path, monkeypatch)
     store = RunStore.for_workspace(tmp_path)
     host = _FakeProductionHost()
     settings = Settings.from_project()
