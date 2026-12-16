@@ -66,6 +66,25 @@ class ProductionProcessSupervisor:
         except OSError:
             return True
 
+    @staticmethod
+    def _group_active(group_id: int) -> bool:
+        """Return true only while a process in the group can still execute."""
+        try:
+            for process in psutil.process_iter(["pid", "status"]):
+                try:
+                    if (
+                        os.getpgid(process.info["pid"]) == group_id
+                        and process.info["status"] != psutil.STATUS_ZOMBIE
+                    ):
+                        return True
+                except (ProcessLookupError, psutil.NoSuchProcess):
+                    continue
+                except (PermissionError, psutil.AccessDenied, OSError):
+                    return True
+            return False
+        except (psutil.Error, OSError):
+            return True
+
     def _stop_posix_group(self, record: dict) -> bool:
         pid = int(record["pid"])
         group_id = record["process_group_id"]
@@ -78,6 +97,8 @@ class ProductionProcessSupervisor:
             return False
         if same is None and not self._group_exists(group_id):
             return True
+        if not self._group_active(group_id):
+            return True
         # A PGID cannot be reused while any member of that process group remains.
         try:
             os.killpg(group_id, signal.SIGTERM)
@@ -88,7 +109,7 @@ class ProductionProcessSupervisor:
 
         deadline = time.monotonic() + self.terminate_timeout
         while time.monotonic() < deadline:
-            if not self._group_exists(group_id):
+            if not self._group_active(group_id):
                 return True
             time.sleep(0.05)
         try:
@@ -103,7 +124,7 @@ class ProductionProcessSupervisor:
             if not self._group_exists(group_id):
                 return True
             time.sleep(0.05)
-        return not self._group_exists(group_id)
+        return not self._group_active(group_id)
 
     def _stop_windows_tree(self, record: dict) -> bool:
         pid = int(record["pid"])
