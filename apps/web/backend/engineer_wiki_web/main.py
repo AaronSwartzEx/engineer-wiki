@@ -2095,12 +2095,10 @@ def get_authorization_audit_events(
 @app.middleware("http")
 async def prevent_private_response_caching(request: Request, call_next):
     response = await call_next(request)
-    path = request.url.path
-    if path.startswith(("/api/v1/chats/", "/api/v1/runs", "/api/v1/session",
-                        "/api/v1/auth/", "/api/v1/admin/", "/api/v1/production-jobs/")) or (
-        path.startswith("/api/v1/knowledge-bases/") and
-        ("/chats" in path or "/deepquery-sessions" in path or "/production-jobs" in path)
-    ):
+    # API responses may contain user-, role-, or Raw-grant-scoped data.
+    # Default the whole versioned API to private/no-store so newly added
+    # Reader routes cannot accidentally bypass a path allowlist.
+    if request.url.path.startswith("/api/v1/"):
         response.headers["Cache-Control"] = "no-store"
         response.headers.add_vary_header("Cookie")
     return response

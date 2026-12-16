@@ -252,3 +252,51 @@ def test_worker_recovers_frozen_candidate_and_delivers_once_with_blocked_source_
             "SELECT COUNT(*) FROM candidates WHERE job_id=?",
             (queued["job_id"],),
         ).fetchone()[0] == 1
+
+def test_cancel_requested_after_candidate_freeze_is_acknowledged_and_aborts_intent(
+    tmp_path, monkeypatch,
+):
+    _configure_workspace(tmp_path, monkeypatch)
+    _, queued = _create_job(tmp_path, monkeypatch)
+    store = RunStore.for_workspace(tmp_path)
+    host = _FakeProductionHost()
+    settings = Settings.from_project()
+
+    class _CancelBeforeFinalizeWorker(ProductionWorker):
+        def _finalize_intent(self, intent, *, checkpoint=None):
+            requested = self.jobs.request_cancel(
+                intent["job_id"],
+                owner_id=intent["owner_id"],
+            )
+            assert requested["status"] == "cancel_requested"
+            return super()._finalize_intent(intent, checkpoint=checkpoint)
+
+    worker = _CancelBeforeFinalizeWorker(
+        tmp_path, store, host, "worker-cancel-after-freeze", settings=settings,
+    )
+    result = worker.run_once()
+    worker.close()
+
+    assert result["job_id"] == queued["job_id"]
+    assert result["status"] == "cancelled"
+    assert host.review_calls == []
+
+    with store._connection() as connection:
+        intent = connection.execute(
+            "SELECT state FROM freeze_intents WHERE job_id=?",
+            (queued["job_id"],),
+        ).fetchone()
+        assert intent["state"] == "ABORTED"
+        assert connection.execute(
+            "SELECT COUNT(*) FROM candidates WHERE job_id=?",
+            (queued["job_id"],),
+        ).fetchone()[0] == 0
+        event_types = [
+            row["event_type"]
+            for row in connection.execute(
+                "SELECT event_type FROM job_events WHERE job_id=? ORDER BY cursor",
+                (queued["job_id"],),
+            ).fetchall()
+        ]
+    assert "job.cancel_requested" in event_types
+    assert "job.cancelled" in event_types

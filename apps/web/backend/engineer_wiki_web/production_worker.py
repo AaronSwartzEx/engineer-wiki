@@ -725,7 +725,13 @@ class ProductionWorker:
     def _finalize_intent(
         self, intent: dict, *, checkpoint: Callable[[], None] | None = None,
     ) -> dict:
-        if intent.get("cancel_requested_at") is not None or intent.get("job_status") not in {"freezing", "interrupted"}:
+        # The caller may have loaded this Intent before a concurrent cancel request.
+        # Re-read the authoritative Job state before doing any validation or review.
+        current_job = self.jobs.get_job(intent["job_id"], owner_id=intent["owner_id"])
+        if (
+            current_job.get("cancel_requested_at") is not None
+            or current_job.get("status") not in {"freezing", "interrupted"}
+        ):
             return {"skipped": True}
         checkpoint = checkpoint or (lambda: self.jobs.announce_worker(self.worker_id))
         checkpoint()
@@ -884,6 +890,14 @@ class ProductionWorker:
                 nonlocal last_heartbeat
                 now = time.monotonic()
                 if now - last_heartbeat >= 5:
+                    current_job = self.jobs.get_job(
+                        intent["job_id"], owner_id=intent["owner_id"],
+                    )
+                    if (
+                        current_job.get("cancel_requested_at") is not None
+                        or current_job.get("status") not in {"freezing", "interrupted"}
+                    ):
+                        raise QueryCancelled()
                     self.jobs.announce_worker(self.worker_id)
                     last_heartbeat = time.monotonic()
 
@@ -1041,13 +1055,18 @@ class ProductionWorker:
                 dependency_manifest_id=frozen["dependency_manifest"]["dependency_manifest_id"],
                 visibility_manifest_id=frozen["visibility_manifest"]["visibility_manifest_id"],
             )
-            self._finalize_intent(
+            finalized = self._finalize_intent(
                 next(
                     item for item in self.jobs.list_frozen_intents(limit=100)
                     if item["intent_id"] == intent["intent_id"]
                 ),
                 checkpoint=control.checkpoint,
             )
+            if finalized.get("skipped"):
+                current = self.jobs.get_job(job["job_id"], owner_id=job["owner_id"])
+                if current["status"] == "cancel_requested":
+                    return self.jobs.acknowledge_cancel(**control.lease)
+                return current
             return self.jobs.get_job(job["job_id"], owner_id=job["owner_id"])
         except (HostStopUnconfirmed, KeyboardInterrupt):
             stopped = False
