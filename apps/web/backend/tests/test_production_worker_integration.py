@@ -427,7 +427,7 @@ def test_retry_api_uses_supervisor_is_idempotent_and_audits_actor(
         ).fetchall()
         assert len(audit) == 1
         assert audit[0]["actor_principal_id"] == client._test_principal.principal_id
-        assert audit[0]["outcome"] == "success"
+        assert audit[0]["outcome"] == "changed"
         assert audit[0]["target_id"] == queued["job_id"]
         assert connection.execute(
             "SELECT COUNT(*) FROM job_attempts WHERE job_id=?",
