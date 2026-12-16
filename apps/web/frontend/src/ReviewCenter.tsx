@@ -195,8 +195,26 @@ export default function ReviewCenter({ knowledgeBaseId }: { knowledgeBaseId: str
           candidateError instanceof ApiError
           && (candidateError.status === 403 || candidateError.code === 'PERMISSION_DENIED')
         ) {
-          if (!signal?.aborted) setAccessMode('publisher');
-          return;
+          // A 403 on the review list is not sufficient to assume Publisher access:
+          // Candidate owners may still be allowed to open a directly linked detail.
+          try {
+            await fetchPublishableCandidates(knowledgeBaseId, signal);
+            if (!signal?.aborted) setAccessMode('publisher');
+            return;
+          } catch (publishError) {
+            if (publishError instanceof DOMException && publishError.name === 'AbortError') return;
+            if (
+              publishError instanceof ApiError
+              && (publishError.status === 403 || publishError.code === 'PERMISSION_DENIED')
+            ) {
+              if (!signal?.aborted) {
+                setAccessMode('review');
+                setError(candidateError.message);
+              }
+              return;
+            }
+            throw publishError;
+          }
         }
         throw candidateError;
       }
