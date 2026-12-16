@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -115,7 +116,7 @@ function ReportCard({
 }: {
   title: string;
   report: ReviewReport | undefined;
-  children?: React.ReactNode;
+  children?: ReactNode;
 }) {
   const status = report?.status ?? 'MISSING';
   return (
