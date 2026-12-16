@@ -1225,7 +1225,16 @@ class ProductionWorker:
             try:
                 current = self.jobs.get_job(job["job_id"], owner_id=job["owner_id"])
                 if current["status"] == "cancel_requested":
-                    return self.jobs.acknowledge_cancel(**control.lease)
+                    try:
+                        return self.jobs.acknowledge_cancel(**control.lease)
+                    except RunStateConflict:
+                        pass
+                if current["status"] in {"cancel_requested", "interrupted"}:
+                    stopped = False
+                    self.close()
+                    raise HostStopUnconfirmed(
+                        "Worker 已失去 Attempt Lease；必须由 Supervisor 独立停止其进程树。"
+                    )
                 if current["status"] in {"claimed", "running", "validating", "freezing"}:
                     return self.jobs.fail_job(
                         **control.lease,
