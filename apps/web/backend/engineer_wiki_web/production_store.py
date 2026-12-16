@@ -1387,24 +1387,179 @@ class ProductionJobStore:
                 )
             return len(rows)
 
+    def register_attempt_process(
+        self,
+        job_id: str,
+        attempt_id: str,
+        worker_id: str,
+        *,
+        attempt_generation: int,
+        lease_generation: int,
+        process_kind: str,
+        pid: int,
+        process_group_id: int | None,
+        process_start_time: float,
+    ) -> str:
+        if process_kind not in {"worker", "agent"}:
+            raise ValueError("process_kind 仅允许 worker 或 agent")
+        if not isinstance(pid, int) or pid <= 0:
+            raise ValueError("pid 必须为正整数")
+        if process_group_id is not None and (
+            not isinstance(process_group_id, int) or process_group_id <= 0
+        ):
+            raise ValueError("process_group_id 必须为正整数或 None")
+        if not isinstance(process_start_time, (int, float)) or process_start_time <= 0:
+            raise ValueError("process_start_time 必须为正数")
+        process_id = "process_" + uuid.uuid4().hex
+        now = _timestamp()
+        with self.run_store._transaction() as connection:
+            self._require_lease(
+                connection,
+                job_id=job_id,
+                attempt_id=attempt_id,
+                worker_id=worker_id,
+                attempt_generation=attempt_generation,
+                lease_generation=lease_generation,
+                allowed_statuses={
+                    "claimed", "running", "validating", "freezing", "cancel_requested"
+                },
+            )
+            connection.execute(
+                """INSERT INTO attempt_processes (
+                    process_id,attempt_id,process_kind,pid,process_group_id,
+                    process_start_time,state,created_at
+                ) VALUES (?,?,?,?,?,?,'active',?)""",
+                (
+                    process_id, attempt_id, process_kind, pid, process_group_id,
+                    float(process_start_time), now,
+                ),
+            )
+        return process_id
+
+    def mark_attempt_process_stopped(
+        self,
+        attempt_id: str,
+        *,
+        pid: int,
+        process_start_time: float,
+    ) -> bool:
+        now = _timestamp()
+        with self.run_store._transaction() as connection:
+            cursor = connection.execute(
+                """UPDATE attempt_processes SET state='stopped',stopped_at=?
+                   WHERE attempt_id=? AND pid=? AND process_start_time=? AND state='active'""",
+                (now, attempt_id, pid, float(process_start_time)),
+            )
+            return cursor.rowcount > 0
+
+    def release_attempt_processes(self, attempt_id: str) -> None:
+        """Detach a still-running long-lived Worker from a completed Attempt."""
+        now = _timestamp()
+        with self.run_store._transaction() as connection:
+            connection.execute(
+                """UPDATE attempt_processes SET state='released',stopped_at=?
+                   WHERE attempt_id=? AND state='active' AND process_kind='worker'""",
+                (now, attempt_id),
+            )
+
+    def list_attempt_processes(
+        self,
+        job_id: str,
+        attempt_id: str,
+        *,
+        active_only: bool = True,
+    ) -> list[dict]:
+        with self.run_store._connection() as connection:
+            self._get_job_row(connection, job_id)
+            attempt = self._get_attempt_row(connection, attempt_id)
+            if attempt["job_id"] != job_id:
+                raise RunNotFound("Attempt 不属于该 Job")
+            query = (
+                "SELECT process_id,attempt_id,process_kind,pid,process_group_id,"
+                "process_start_time,state,created_at,stopped_at "
+                "FROM attempt_processes WHERE attempt_id=?"
+            )
+            if active_only:
+                query += " AND state='active'"
+            query += " ORDER BY CASE process_kind WHEN 'worker' THEN 0 ELSE 1 END,created_at"
+            return [dict(row) for row in connection.execute(query, (attempt_id,)).fetchall()]
+
     def retry_job(
         self,
         job_id: str,
         *,
         owner_id: str,
+        idempotency_key: str | None = None,
+        actor: Principal | None = None,
     ) -> dict:
-        """Create a new Attempt only after the injected supervisor verifies process exit."""
+        """Retry only after the Supervisor has stopped every process for the old Attempt."""
+        request_digest = hashlib.sha256(
+            json.dumps(
+                {"job_id": job_id, "operation": "production.retry"},
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()
+        if idempotency_key is not None and (
+            not isinstance(idempotency_key, str)
+            or not 8 <= len(idempotency_key) <= 128
+            or not _WORKER_ID_RE.fullmatch(idempotency_key)
+        ):
+            raise ValueError("Retry idempotency_key 格式无效")
+        if actor is not None and actor.principal_id != owner_id:
+            raise AuthorizationDenied("production.retry")
+
         with self.run_store._connection() as connection:
+            if idempotency_key is not None:
+                existing = connection.execute(
+                    """SELECT request_digest FROM production_retry_requests
+                       WHERE job_id=? AND owner_id=? AND idempotency_key=?""",
+                    (job_id, owner_id, idempotency_key),
+                ).fetchone()
+                if existing is not None:
+                    if existing["request_digest"] != request_digest:
+                        raise IdempotencyConflict("Retry idempotency_key 已用于不同请求")
+                    return self._job_with_attempt(
+                        connection, self._get_job_row(connection, job_id, owner_id)
+                    )
             observed = self._get_job_row(connection, job_id, owner_id)
             if observed["status"] != "interrupted":
                 raise RunStateConflict("只有 interrupted Job 可以 Retry", "JOB_NOT_RETRYABLE")
             if observed["cancel_requested_at"] is not None:
                 raise RunStateConflict("Job 已请求取消，不能 Retry", "JOB_CANCEL_PENDING")
             observed_attempt_id = observed["active_attempt_id"]
+            frozen = connection.execute(
+                """SELECT 1 FROM freeze_intents
+                   WHERE job_id=? AND state='FROZEN' LIMIT 1""",
+                (job_id,),
+            ).fetchone()
+            if frozen is not None:
+                raise RunStateConflict(
+                    "存在完整 FROZEN Intent，必须先由 Reconciler 仲裁交付。",
+                    code="FROZEN_INTENT_PENDING",
+                )
+        if not observed_attempt_id:
+            raise RunStateConflict(
+                "Interrupted Job 缺少 active Attempt，无法证明进程停止。",
+                code="AGENT_STOP_NOT_CONFIRMED",
+            )
         self._require_process_stopped(job_id, observed_attempt_id)
 
         now = _timestamp()
         with self.run_store._transaction() as connection:
+            # Concurrent duplicate requests may both have completed process verification.
+            if idempotency_key is not None:
+                existing = connection.execute(
+                    """SELECT request_digest FROM production_retry_requests
+                       WHERE job_id=? AND owner_id=? AND idempotency_key=?""",
+                    (job_id, owner_id, idempotency_key),
+                ).fetchone()
+                if existing is not None:
+                    if existing["request_digest"] != request_digest:
+                        raise IdempotencyConflict("Retry idempotency_key 已用于不同请求")
+                    return self._job_with_attempt(
+                        connection, self._get_job_row(connection, job_id, owner_id)
+                    )
             job = self._get_job_row(connection, job_id, owner_id)
             if (
                 job["status"] != "interrupted"
@@ -1422,10 +1577,15 @@ class ProductionJobStore:
             ).fetchone()
             if frozen is not None:
                 raise RunStateConflict(
-                    "存在完整 FROZEN Intent，必须先由 Reconciler 仲裁交付。",
+                    "停止确认期间出现 FROZEN Intent，必须先由 Reconciler 仲裁。",
                     code="FROZEN_INTENT_PENDING",
                 )
             old_attempt = self._get_attempt_row(connection, observed_attempt_id)
+            connection.execute(
+                """UPDATE attempt_processes SET state='stopped',stopped_at=?
+                   WHERE attempt_id=? AND state='active'""",
+                (now, observed_attempt_id),
+            )
             connection.execute(
                 """UPDATE job_attempts SET status='superseded',completed_at=?,updated_at=?
                    WHERE attempt_id=?""",
@@ -1460,15 +1620,39 @@ class ProductionJobStore:
                    attempt_generation=?,lease_generation=?,updated_at=? WHERE job_id=?""",
                 (attempt_id, attempt_generation, lease_generation, now, job_id),
             )
+            if idempotency_key is not None:
+                connection.execute(
+                    """INSERT INTO production_retry_requests (
+                        job_id,owner_id,idempotency_key,request_digest,result_attempt_id,created_at
+                    ) VALUES (?,?,?,?,?,?)""",
+                    (job_id, owner_id, idempotency_key, request_digest, attempt_id, now),
+                )
             self._append_event(
                 connection,
                 job_id=job_id,
                 event_type="job.retried",
                 status="queued",
-                message=f"旧 Attempt 已废弃，已创建 Attempt {attempt_no}；Job 固定输入和基线保持不变。",
+                message=(
+                    f"Supervisor 已确认旧 Attempt 的 Worker / ACP 进程树停止，"
+                    f"已创建 Attempt {attempt_no}；固定输入和正式基线保持不变。"
+                ),
                 level="warning",
                 created_at=now,
             )
+            if actor is not None:
+                AuthorizationStore._audit(
+                    connection,
+                    actor,
+                    "production.retry",
+                    "production_job",
+                    job_id,
+                    "success",
+                    metadata={
+                        "old_attempt_id": observed_attempt_id,
+                        "new_attempt_id": attempt_id,
+                        "attempt_no": attempt_no,
+                    },
+                )
             return self._job_with_attempt(connection, self._get_job_row(connection, job_id))
 
     def begin_freeze(
