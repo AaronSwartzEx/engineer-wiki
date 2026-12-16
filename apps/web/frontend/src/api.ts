@@ -627,6 +627,7 @@ export interface ReviewReport {
   };
   findings?: ReviewFinding[];
   limitations?: string[];
+  unknown_paths?: string[];
   [key: string]: unknown;
 }
 
