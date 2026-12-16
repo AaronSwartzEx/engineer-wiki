@@ -238,11 +238,13 @@ class ProductionProcessSupervisor:
                 if item["process_kind"] == "reconciler" and item["state"] == "active"
             ]
             for reconciler in active_reconcilers:
-                # None means the recorded process identity is gone. A live process,
-                # inaccessible PID, or PID reuse must block takeover.
+                # A live or reused PID means another Reconciler still owns the Intent.
+                # If its root exited, independently verify its process group before takeover.
                 if self._same_process(
                     reconciler["pid"], reconciler["process_start_time"],
                 ) is not None:
+                    return False
+                if not self._stop_record(reconciler):
                     return False
                 self.jobs.mark_attempt_process_stopped(
                     attempt_id,
