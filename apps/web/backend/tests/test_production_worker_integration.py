@@ -270,7 +270,9 @@ def test_cancel_requested_after_candidate_freeze_is_acknowledged_and_aborts_inte
                 owner_id=intent["owner_id"],
             )
             assert requested["status"] == "cancel_requested"
-            return super()._finalize_intent(\n                intent, checkpoint=checkpoint, process_callbacks=process_callbacks,\n            )
+            return super()._finalize_intent(
+                intent, checkpoint=checkpoint, process_callbacks=process_callbacks,
+            )
 
     worker = _CancelBeforeFinalizeWorker(
         tmp_path, store, host, "worker-cancel-after-freeze", settings=settings,
