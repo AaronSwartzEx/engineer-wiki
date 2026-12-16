@@ -300,7 +300,8 @@ export default function ReviewCenter({ knowledgeBaseId }: { knowledgeBaseId: str
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [reworkJob?.job_id, reworkJob?.runner_available, reworkJob?.status, selectedId, knowledgeBaseId]);
+  }, [reworkJob?.job_id, reworkJob?.runner_available, reworkJob?.status,
+    reworkJobSourceCandidateId, selectedId, knowledgeBaseId]);
 
   useEffect(() => {
     if (!focusPath || !detail) return;
