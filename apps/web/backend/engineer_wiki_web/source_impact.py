@@ -86,6 +86,60 @@ def _page_evidence_metadata(markdown_path: Path) -> dict[tuple[str, str, str], d
     return result
 
 
+def _statement_paragraph(markdown_path: Path, footnote_id: str | None) -> str | None:
+    if not isinstance(footnote_id, str) or not footnote_id:
+        return None
+    try:
+        if markdown_path.stat().st_size > _MAX_MARKDOWN_BYTES:
+            return None
+        lines = markdown_path.read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeError):
+        return None
+
+    definition_lines: set[int] = set()
+    current_id: str | None = None
+    for index, line in enumerate(lines):
+        definition = re.match(r"^\s{0,3}\[\^([^\]]+)\]:\s*(.*)$", line)
+        if definition:
+            current_id = definition.group(1)
+            definition_lines.add(index)
+        elif current_id and (line.startswith("    ") or line.startswith("\t")):
+            definition_lines.add(index)
+        else:
+            current_id = None
+
+    marker = re.compile(r"\[\^" + re.escape(footnote_id) + r"\]")
+    excerpts: list[str] = []
+    for index, line in enumerate(lines):
+        if index in definition_lines or not marker.search(line):
+            continue
+        start = end = index
+        while start > 0:
+            previous = lines[start - 1]
+            if (
+                not previous.strip()
+                or start - 1 in definition_lines
+                or re.match(r"^\s{0,3}#{1,6}\s", previous)
+            ):
+                break
+            start -= 1
+        while end + 1 < len(lines):
+            following = lines[end + 1]
+            if (
+                not following.strip()
+                or end + 1 in definition_lines
+                or re.match(r"^\s{0,3}#{1,6}\s", following)
+            ):
+                break
+            end += 1
+        paragraph = " ".join(item.strip() for item in lines[start:end + 1] if item.strip())
+        if paragraph:
+            excerpts.append(paragraph[:600])
+        if len(excerpts) >= 3:
+            break
+    return " … ".join(excerpts) if excerpts else None
+
+
 def _title(markdown_path: Path, relative: str) -> str:
     try:
         if markdown_path.stat().st_size > _MAX_MARKDOWN_BYTES:
@@ -230,7 +284,10 @@ def analyze_raw_revision_impact(
                 "locator": locator,
                 "raw_path": raw_path,
                 "footnote_id": context.get("footnote_id"),
-                "statement_excerpt": context.get("statement_excerpt"),
+                "statement_excerpt": (
+                    _statement_paragraph(page_file, context.get("footnote_id"))
+                    or context.get("statement_excerpt")
+                ),
                 "file_sha256": fields.get("file_sha256"),
                 "status": "unknown",
                 "reason": "尚未完成来源版本比较。",
