@@ -90,6 +90,7 @@ async function fixture(page, { authenticated = true, auditTrace = false } = {}) 
     publishRequest: null,
     productionJobRequest: null,
     productionJob: null,
+    productionJobPolls: 0,
     reworkCandidate: null,
     reworkCandidateDetail: null,
     approvalId,
@@ -238,6 +239,7 @@ async function fixture(page, { authenticated = true, auditTrace = false } = {}) 
     }
     if (state.productionJob
       && path === '/api/v1/production-jobs/' + state.productionJob.job_id && method === 'GET') {
+      state.productionJobPolls += 1;
       if (state.productionJob.status !== 'delivered') {
         state.productionJob.status = 'delivered';
         state.productionJob.delivered_at = '2026-12-16T00:32:00Z';
@@ -432,6 +434,7 @@ test('Review Center resubmits a fresh Update Candidate after request changes', a
 
   await page.getByRole('button', { name: '创建新的 Update Job' }).click();
   await expect.poll(() => state.productionJobRequest?.operation).toBe('update');
+  await expect.poll(() => state.productionJobPolls).toBeGreaterThan(0);
   expect(state.productionJobRequest.request.goal).toContain('请补充启动模块的证据');
   expect(state.productionJobRequest.request.selected_paths).toContain('index.md');
   await expect(page.getByText('candidate_' + '5'.repeat(32), { exact: true })).toBeVisible({ timeout: 15000 });
