@@ -51,7 +51,8 @@ def _configure_git_workspace(tmp_path: Path, monkeypatch) -> tuple[Path, str]:
     wiki = tmp_path / "knowledge" / "wiki"
     wiki.mkdir(parents=True)
     (wiki / "index.md").write_text(
-        "# Startup\n\nThe startup manager initializes the service graph.[^boot]\n\n"
+        "# Startup\n\nThe startup manager initializes the service graph\n"
+        "and coordinates lifecycle hooks.[^boot]\n\n"
         f"[^boot]: source=source-a; revision={revision}; "
         "locator=git.line_range(src/boot.cpp#L1-L3)\n",
         encoding="utf-8",
@@ -158,6 +159,7 @@ def test_git_revision_change_maps_to_the_published_statement_and_page(tmp_path, 
     assert reference["current_revision"] != old_revision
     assert reference["raw_path"] == "src/boot.cpp"
     assert "startup manager initializes" in reference["statement_excerpt"].lower()
+    assert "coordinates lifecycle hooks" in reference["statement_excerpt"].lower()
     assert "发生变化" in reference["reason"]
 
 
