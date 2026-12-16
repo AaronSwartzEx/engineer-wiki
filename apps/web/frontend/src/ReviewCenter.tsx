@@ -318,6 +318,9 @@ export default function ReviewCenter({ knowledgeBaseId }: { knowledgeBaseId: str
   const sourceFindings = findings(sourceReport);
   const aiFindings = findings(aiReport);
   const candidate = detail?.candidate;
+  const candidateReleases = candidate
+    ? releases.filter(item => item.candidate_id === candidate.candidate_id)
+    : [];
   const visibilityMode = textValue(detail?.visibility_manifest?.visibility_mode, '');
   const targetScope: 'source_intersection' | 'kb_readers' = visibilityMode === 'source_intersection'
     ? 'source_intersection' : 'kb_readers';
@@ -882,6 +885,36 @@ export default function ReviewCenter({ knowledgeBaseId }: { knowledgeBaseId: str
                       </button>
                     </div>
                     <p className="review-form-note">服务端会在提交时重新核验候选绑定、报告完整性、当前 Raw 授权和发布范围；前端展示不替代后端门禁。</p>
+                  </section>
+                )}
+
+                {!!candidateReleases.length && (
+                  <section className="review-section review-candidate-releases" aria-labelledby="review-candidate-releases-title">
+                    <div className="review-section-heading">
+                      <div>
+                        <h3 id="review-candidate-releases-title"><History size={17} /> 关联发布记录</h3>
+                        <p>以下 Release 事件明确引用当前 Candidate；回滚事件仍保留在全量发布历史中。</p>
+                      </div>
+                    </div>
+                    <ol className="review-release-list">
+                      {candidateReleases.map(release => (
+                        <li key={release.release_id} className="review-release-item">
+                          <span className="review-release-sequence">#{release.sequence}</span>
+                          <div className="review-release-content">
+                            <div className="review-release-title">
+                              <strong>{actionLabel(release.action)}</strong>
+                              <time dateTime={release.created_at}>{formatDate(release.created_at)}</time>
+                            </div>
+                            <p>{release.reason}</p>
+                            <dl className="review-release-meta">
+                              <div><dt>发布人</dt><dd>{shortId(release.actor_principal_id, 18)}</dd></div>
+                              <div><dt>Snapshot</dt><dd><code>{shortId(release.to_snapshot_id, 24)}</code></dd></div>
+                              {release.approval_id && <div><dt>Approval</dt><dd><code>{shortId(release.approval_id, 20)}</code></dd></div>}
+                            </dl>
+                          </div>
+                        </li>
+                      ))}
+                    </ol>
                   </section>
                 )}
 
