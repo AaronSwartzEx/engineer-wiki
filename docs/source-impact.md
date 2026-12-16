@@ -45,6 +45,7 @@ Git comparison is file-level. A changed file is conservatively considered releva
 ## Update boundary
 
 - Selected paths are passed as \`ProductionJobInput.selected_paths\`; no special production path or alternate Candidate format is introduced.
-- The Job is pinned by the existing server-side production API to the current Published Head and Raw Revision Set.
+- The UI sends the analyzed `snapshot_id` and `release_sequence` as an expected-Head precondition. The Job is created only if the existing Production Job transaction still sees that exact Head; otherwise the API returns `HEAD_CHANGED` and the maintainer must refresh the analysis.
+- The Job is pinned by the existing server-side production API to that Published Head and the current Raw Revision Set.
 - A new Candidate is created in the existing isolated workspace and re-runs the existing validation / review pipeline.
 - The analysis itself is read-only and does not modify the source, Wiki, manifests, or Evidence.
