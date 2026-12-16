@@ -139,6 +139,7 @@ def run(args: argparse.Namespace) -> None:
     production_worker_id = None
     deepquery_enabled = False
     production_enabled = False
+    production_worker_command = None
     if not args.web_only:
         _find_trae()
         print("正在验证 TRAE ACP。诊断使用合成 Wiki，包含两轮问答。", flush=True)
@@ -182,10 +183,14 @@ def run(args: argparse.Namespace) -> None:
                     "DeepQuery Worker 心跳", processes,
                 )
             if production_enabled and production_worker_id is not None:
-                processes["TRAE Production Worker"] = _start([
+                production_worker_command = [
                     sys.executable, "-m", "engineer_wiki_web.production_worker",
                     "--worker-id", production_worker_id,
-                ], project, cleanup)
+                    "--supervisor-managed",
+                ]
+                processes["TRAE Production Worker"] = _start(
+                    production_worker_command, project, cleanup,
+                )
                 production_jobs = ProductionJobStore(store)
                 _wait_for(
                     lambda: production_jobs.worker_available(production_worker_id),
@@ -197,7 +202,31 @@ def run(args: argparse.Namespace) -> None:
             )
         )
         print(f"工作台已就绪（{mode}） {url}。按 Ctrl+C 停止。", flush=True)
+        worker_restart_times: list[float] = []
         while True:
+            if (
+                production_worker_command is not None
+                and production_worker_id is not None
+                and "TRAE Production Worker" in processes
+                and processes["TRAE Production Worker"].poll() is not None
+            ):
+                now = time.monotonic()
+                worker_restart_times = [
+                    value for value in worker_restart_times if now - value < 60
+                ]
+                if len(worker_restart_times) >= 3:
+                    raise RuntimeError("Production Worker 在 60 秒内连续退出 3 次，已停止自动重启。")
+                worker_restart_times.append(now)
+                delay = min(2 ** (len(worker_restart_times) - 1), 5)
+                print(
+                    f"Production Worker 已退出，{delay} 秒后重新启动（第 {len(worker_restart_times)} 次）。",
+                    flush=True,
+                )
+                time.sleep(delay)
+                processes["TRAE Production Worker"] = _start(
+                    production_worker_command, project, cleanup,
+                )
+                time.sleep(0.5)
             _check_processes(processes)
             time.sleep(0.5)
 
