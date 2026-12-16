@@ -69,6 +69,34 @@ class ProductionProcessSupervisor:
     @staticmethod
     def _group_active(group_id: int) -> bool:
         """Return true only while a process in the group can still execute."""
+        if os.path.isdir("/proc"):
+            inaccessible = False
+            try:
+                for entry in os.scandir("/proc"):
+                    if not entry.name.isdigit():
+                        continue
+                    try:
+                        with open(
+                            os.path.join(entry.path, "stat"), "r", encoding="ascii",
+                        ) as stream:
+                            stat = stream.read()
+                        # comm is parenthesized and may contain spaces or ')'.
+                        fields = stat[stat.rfind(")") + 2:].split()
+                        state = fields[0]
+                        process_group = int(fields[2])
+                    except (FileNotFoundError, ProcessLookupError):
+                        continue
+                    except PermissionError:
+                        inaccessible = True
+                        continue
+                    except (IndexError, ValueError, OSError):
+                        continue
+                    if process_group == group_id and state != "Z":
+                        return True
+                return inaccessible and ProductionProcessSupervisor._group_exists(group_id)
+            except OSError:
+                return True
+
         inaccessible = False
         try:
             for process in psutil.process_iter(["pid"]):
@@ -87,8 +115,6 @@ class ProductionProcessSupervisor:
                     continue
                 except psutil.AccessDenied:
                     return True
-            # Only a target-group existence check may turn an unrelated access error
-            # into a conservative "still active" result.
             return inaccessible and ProductionProcessSupervisor._group_exists(group_id)
         except (psutil.Error, OSError):
             return True
