@@ -185,6 +185,17 @@ def test_worker_recovers_frozen_candidate_and_delivers_once_with_blocked_source_
         queued["job_id"], owner_id=client._test_principal.principal_id,
     )["status"] == "interrupted"
 
+    unmanaged_host = _FakeProductionHost()
+    unmanaged_worker = ProductionWorker(
+        tmp_path, store, unmanaged_host, "worker-without-supervisor", settings=settings,
+    )
+    assert unmanaged_worker.run_once() is None
+    unmanaged_worker.close()
+    assert unmanaged_host.review_calls == []
+    assert jobs.get_job(
+        queued["job_id"], owner_id=client._test_principal.principal_id,
+    )["status"] == "interrupted"
+
     import engineer_wiki_web.production_worker as worker_module
 
     class _ConfirmedSupervisor:
