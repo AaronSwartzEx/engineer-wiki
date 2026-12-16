@@ -109,7 +109,7 @@ class AgentProcess:
             args = command
         options = (
             {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
-            if windows else {"start_new_session": True}
+            if windows else {"process_group": 0}
         )
         proc = await asyncio.create_subprocess_exec(
             *args, cwd=cwd, env=env, stdin=asyncio.subprocess.PIPE,
