@@ -374,7 +374,10 @@ def test_retry_api_uses_supervisor_is_idempotent_and_audits_actor(
 
     monkeypatch.setattr(main_module, "ProductionProcessSupervisor", _supervisor_factory)
     store = RunStore.for_workspace(tmp_path)
+    from engineer_wiki_web.local_auth import LocalAuthStore
     monkeypatch.setattr(main_module, "_load_run_store", lambda settings: store)
+    monkeypatch.setattr(main_module, "_auth_store", lambda: LocalAuthStore(store))
+    monkeypatch.setattr(main_module, "_authorization_store", lambda: AuthorizationStore(store))
     jobs = ProductionJobStore(store)
     claimed = jobs.claim_next_job("worker-api-retry", lease_seconds=5)
     lease = {
