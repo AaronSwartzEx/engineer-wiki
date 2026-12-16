@@ -199,6 +199,12 @@ def test_schema_v13_migration_adds_process_supervisor_tables(tmp_path):
             )
         }
         assert {"attempt_processes", "production_retry_requests"} <= tables
+        indexes = {
+            row[0] for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='index'"
+            )
+        }
+        assert "idx_attempt_processes_one_active_reconciler" in indexes
         assert not connection.execute("PRAGMA foreign_key_check").fetchall()
 
 
