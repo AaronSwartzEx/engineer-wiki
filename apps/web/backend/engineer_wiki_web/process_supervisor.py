@@ -206,12 +206,35 @@ class ProductionProcessSupervisor:
             return self._stop_windows_tree(record)
         return self._stop_posix_group(record)
 
-    def stop_attempt(self, job_id: str, attempt_id: str) -> bool:
-        """Stop the Worker first, then all ACP groups registered by its launch gate."""
+    def stop_attempt(
+        self,
+        job_id: str,
+        attempt_id: str,
+        *,
+        preserve_reconciler: bool = False,
+    ) -> bool:
+        """Stop registered process trees; optionally defer to a live Reconciler owner."""
         try:
             records = self.jobs.list_attempt_processes(job_id, attempt_id, active_only=False)
         except Exception:
             return False
+        if preserve_reconciler:
+            active_reconcilers = [
+                item for item in records
+                if item["process_kind"] == "reconciler" and item["state"] == "active"
+            ]
+            for reconciler in active_reconcilers:
+                # None means the recorded process identity is gone. A live process,
+                # inaccessible PID, or PID reuse must block takeover.
+                if self._same_process(
+                    reconciler["pid"], reconciler["process_start_time"],
+                ) is not None:
+                    return False
+                self.jobs.mark_attempt_process_stopped(
+                    attempt_id,
+                    pid=reconciler["pid"],
+                    process_start_time=reconciler["process_start_time"],
+                )
         workers = [item for item in records if item["process_kind"] == "worker"]
         if len(workers) != 1 or workers[0]["state"] not in {"active", "stopped", "released"}:
             return False
