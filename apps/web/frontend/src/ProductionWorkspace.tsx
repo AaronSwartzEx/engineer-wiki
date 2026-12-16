@@ -247,7 +247,8 @@ export default function ProductionWorkspace({ knowledgeBaseId }: { knowledgeBase
             <div className="production-actions">
               {selectedJob.status === 'interrupted' && (
                 <button type="button" className="production-retry"
-                  onClick={() => void retry(selectedJob)} disabled={retrying}>
+                  onClick={() => void retry(selectedJob)}
+                  disabled={retrying || selectedJob.active_attempt?.supervisor?.state === 'unregistered'}>
                   <RefreshCw size={15} /> {retrying ? '正在确认进程…' : '安全重试'}
                 </button>
               )}
@@ -267,6 +268,20 @@ export default function ProductionWorkspace({ knowledgeBaseId }: { knowledgeBase
             <div><dt>Attempt</dt><dd>{selectedJob.active_attempt?.attempt_no ?? '—'}</dd></div>
             <div><dt>候选交付</dt><dd>{formatTime(selectedJob.delivered_at)}</dd></div>
           </dl>
+          {selectedJob.status === 'interrupted' && (
+            <p className="production-supervisor-status" role="status">
+              {selectedJob.active_attempt?.supervisor?.state === 'unregistered'
+                ? '未登记可验证的进程身份；为避免误杀其他进程，系统禁止自动重试。'
+                : selectedJob.active_attempt?.supervisor?.state === 'stopped'
+                  ? 'Supervisor 已确认本 Attempt 的进程树停止。'
+                  : selectedJob.active_attempt?.supervisor?.state === 'partially_stopped'
+                    ? '部分进程已确认停止，仍有进程需要核验。'
+                    : '旧 Worker / ACP Agent 仍有活动进程；重试时将先终止并核验完整进程树。'}
+              {selectedJob.active_attempt?.supervisor && (
+                <span>（已登记 {selectedJob.active_attempt.supervisor.registered_processes} 个进程，活动 {selectedJob.active_attempt.supervisor.active_processes} 个）</span>
+              )}
+            </p>
+          )}
           {selectedJob.active_attempt?.error_message && (
             <p className="production-notice is-error">{selectedJob.active_attempt.error_message}</p>
           )}
