@@ -254,12 +254,15 @@ async def _request(awaitable, *, checkpoint, deadline, owner, client, stderr_tas
 
 
 async def run_turn(command, *, workspace, env, prompt, checkpoint, timeout,
-                   expected_session=None, on_preview=None):
+                   expected_session=None, on_preview=None, on_process_started=None,
+                   on_process_stopped=None):
     client = WikiClient(on_preview)
     deadline = time.monotonic() + timeout
     checkpoint()
     try:
-        owner = await AgentProcess.start(command, cwd=workspace, env=env)
+        owner = await AgentProcess.start(
+            command, cwd=workspace, env=env, on_started=on_process_started,
+        )
     except HostStopUnconfirmed:
         raise
     except OSError as error:
@@ -321,19 +324,29 @@ async def run_turn(command, *, workspace, env, prompt, checkpoint, timeout,
         raise AcpFailure(f"ACP {phase} 调用失败{diagnostics.summary()}") from error
     finally:
         # Chat resumes only after a clean process exit, never silently starts a new session.
+        stopped = False
+        persistence_error = None
         try:
             await owner.stop(graceful=successful)
-        except SessionPersistenceError:
+            stopped = True
+        except SessionPersistenceError as error:
             # The process is known stopped; fail this turn, not the Worker.
-            raise
+            stopped = True
+            persistence_error = error
         except Exception as error:
             raise HostStopUnconfirmed("无法确认 ACP 进程树已停止") from error
         finally:
             try:
-                if conn is not None:
-                    with contextlib.suppress(Exception):
-                        await asyncio.wait_for(conn.close(), 2)
+                if stopped and on_process_stopped is not None:
+                    on_process_stopped(proc.pid, owner.process_start_time)
             finally:
-                stderr_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await stderr_task
+                try:
+                    if conn is not None:
+                        with contextlib.suppress(Exception):
+                            await asyncio.wait_for(conn.close(), 2)
+                finally:
+                    stderr_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await stderr_task
+        if persistence_error is not None:
+            raise persistence_error

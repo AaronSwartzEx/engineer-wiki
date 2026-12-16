@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import yaml
@@ -143,7 +144,7 @@ def test_worker_recovers_frozen_candidate_and_delivers_once_with_blocked_source_
     settings = Settings.from_project()
 
     class _InterruptAfterFreezeWorker(ProductionWorker):
-        def _finalize_intent(self, intent, *, checkpoint=None):
+        def _finalize_intent(self, intent, *, checkpoint=None, process_callbacks=None):
             raise RuntimeError("simulated process interruption after Candidate freeze")
 
     interrupted_worker = _InterruptAfterFreezeWorker(
@@ -263,13 +264,15 @@ def test_cancel_requested_after_candidate_freeze_is_acknowledged_and_aborts_inte
     settings = Settings.from_project()
 
     class _CancelBeforeFinalizeWorker(ProductionWorker):
-        def _finalize_intent(self, intent, *, checkpoint=None):
+        def _finalize_intent(self, intent, *, checkpoint=None, process_callbacks=None):
             requested = self.jobs.request_cancel(
                 intent["job_id"],
                 owner_id=intent["owner_id"],
             )
             assert requested["status"] == "cancel_requested"
-            return super()._finalize_intent(intent, checkpoint=checkpoint)
+            return super()._finalize_intent(
+                intent, checkpoint=checkpoint, process_callbacks=process_callbacks,
+            )
 
     worker = _CancelBeforeFinalizeWorker(
         tmp_path, store, host, "worker-cancel-after-freeze", settings=settings,
@@ -300,3 +303,122 @@ def test_cancel_requested_after_candidate_freeze_is_acknowledged_and_aborts_inte
         ]
     assert "job.cancel_requested" in event_types
     assert "job.cancelled" in event_types
+
+def test_retry_api_uses_supervisor_is_idempotent_and_audits_actor(
+    tmp_path, monkeypatch,
+):
+    _configure_workspace(tmp_path, monkeypatch)
+    client, queued = _create_job(tmp_path, monkeypatch)
+    import engineer_wiki_web.main as main_module
+
+    class _ConfirmedSupervisor:
+        def __init__(self, run_store):
+            self.run_store = run_store
+            self.calls = []
+
+        def stop_attempt(self, job_id, attempt_id):
+            self.calls.append((job_id, attempt_id))
+            return True
+
+    supervisors = []
+
+    def _supervisor_factory(run_store):
+        supervisor = _ConfirmedSupervisor(run_store)
+        supervisors.append(supervisor)
+        return supervisor
+
+    monkeypatch.setattr(main_module, "ProductionProcessSupervisor", _supervisor_factory)
+    store = RunStore.for_workspace(tmp_path)
+    jobs = ProductionJobStore(store)
+    claimed = jobs.claim_next_job("worker-api-retry", lease_seconds=5)
+    lease = {
+        "job_id": claimed["job_id"],
+        "attempt_id": claimed["active_attempt"]["attempt_id"],
+        "worker_id": "worker-api-retry",
+        "attempt_generation": claimed["active_attempt"]["attempt_generation"],
+        "lease_generation": claimed["active_attempt"]["lease_generation"],
+    }
+    jobs.mark_running(**lease)
+    jobs.interrupt_expired_leases(
+        now=datetime.now(timezone.utc) + timedelta(seconds=10),
+    )
+
+    payload = {"idempotency_key": "api-retry-key-001"}
+    first = client.post(
+        f"/api/v1/production-jobs/{queued['job_id']}/retry",
+        json=payload,
+    )
+    assert first.status_code == 202, first.text
+    assert first.json()["status"] == "queued"
+    assert first.json()["active_attempt"]["attempt_no"] == 2
+
+    repeated = client.post(
+        f"/api/v1/production-jobs/{queued['job_id']}/retry",
+        json=payload,
+    )
+    assert repeated.status_code == 202, repeated.text
+    assert repeated.json()["active_attempt"]["attempt_id"] == (
+        first.json()["active_attempt"]["attempt_id"]
+    )
+    assert len(supervisors) == 2
+    assert supervisors[0].calls == [(queued["job_id"], lease["attempt_id"])]
+
+    with store._connection() as connection:
+        audit = connection.execute(
+            """SELECT action,actor_principal_id,outcome,target_id
+               FROM audit_events WHERE action='production.retry'""",
+        ).fetchall()
+        assert len(audit) == 1
+        assert audit[0]["actor_principal_id"] == client._test_principal.principal_id
+        assert audit[0]["outcome"] == "success"
+        assert audit[0]["target_id"] == queued["job_id"]
+        assert connection.execute(
+            "SELECT COUNT(*) FROM job_attempts WHERE job_id=?",
+            (queued["job_id"],),
+        ).fetchone()[0] == 2
+
+def test_cancel_api_uses_supervisor_for_interrupted_attempt(
+    tmp_path, monkeypatch,
+):
+    _configure_workspace(tmp_path, monkeypatch)
+    client, queued = _create_job(tmp_path, monkeypatch)
+    import engineer_wiki_web.main as main_module
+
+    class _ConfirmedSupervisor:
+        def __init__(self, run_store):
+            self.calls = []
+
+        def stop_attempt(self, job_id, attempt_id):
+            self.calls.append((job_id, attempt_id))
+            return True
+
+    supervisors = []
+
+    def _supervisor_factory(run_store):
+        supervisor = _ConfirmedSupervisor(run_store)
+        supervisors.append(supervisor)
+        return supervisor
+
+    monkeypatch.setattr(main_module, "ProductionProcessSupervisor", _supervisor_factory)
+    store = RunStore.for_workspace(tmp_path)
+    jobs = ProductionJobStore(store)
+    claimed = jobs.claim_next_job("worker-api-cancel", lease_seconds=5)
+    lease = {
+        "job_id": claimed["job_id"],
+        "attempt_id": claimed["active_attempt"]["attempt_id"],
+        "worker_id": "worker-api-cancel",
+        "attempt_generation": claimed["active_attempt"]["attempt_generation"],
+        "lease_generation": claimed["active_attempt"]["lease_generation"],
+    }
+    jobs.mark_running(**lease)
+    jobs.interrupt_expired_leases(
+        now=datetime.now(timezone.utc) + timedelta(seconds=10),
+    )
+
+    response = client.post(
+        f"/api/v1/production-jobs/{queued['job_id']}/cancel",
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "cancelled"
+    assert supervisors[0].calls == [(queued["job_id"], lease["attempt_id"])]
+

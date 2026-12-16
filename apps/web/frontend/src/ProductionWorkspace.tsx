@@ -6,6 +6,7 @@ import {
   createProductionJob,
   fetchProductionJobEvents,
   fetchProductionJobs,
+  retryProductionJob,
 } from './api';
 import type { ProductionJob, ProductionJobEvent } from './api';
 
@@ -46,6 +47,7 @@ export default function ProductionWorkspace({ knowledgeBaseId }: { knowledgeBase
   const [pathsText, setPathsText] = useState('');
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -144,7 +146,25 @@ export default function ProductionWorkspace({ knowledgeBaseId }: { knowledgeBase
     }
   }
 
-  const canCancel = selectedJob && ['queued', 'starting', 'running', 'cancel_requested', 'freezing'].includes(selectedJob.status);
+  async function retry(job: ProductionJob) {
+    setRetrying(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await retryProductionJob(job.job_id, 'web-retry-' + crypto.randomUUID());
+      setNotice('Supervisor 已确认旧进程停止，新的 Attempt 已排队。');
+      await loadJobs();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '安全重试失败');
+    } finally {
+      setRetrying(false);
+    }
+  }
+
+  const canCancel = selectedJob && (
+    ['queued', 'starting', 'running', 'cancel_requested', 'freezing'].includes(selectedJob.status)
+    || selectedJob.status === 'interrupted' && Boolean(selectedJob.cancel_requested_at)
+  );
 
   return (
     <main className="production-workspace">
@@ -227,12 +247,21 @@ export default function ProductionWorkspace({ knowledgeBaseId }: { knowledgeBase
               <h2>任务详情</h2>
               <span>{selectedJob.job_id}</span>
             </div>
-            {canCancel && (
-              <button type="button" className="production-cancel"
-                onClick={() => void cancel(selectedJob)} disabled={selectedJob.status === 'cancel_requested'}>
-                <Ban size={15} /> 取消任务
-              </button>
-            )}
+            <div className="production-actions">
+              {selectedJob.status === 'interrupted' && !selectedJob.cancel_requested_at && (
+                <button type="button" className="production-retry"
+                  onClick={() => void retry(selectedJob)}
+                  disabled={retrying || selectedJob.active_attempt?.supervisor?.state === 'unregistered'}>
+                  <RefreshCw size={15} /> {retrying ? '正在确认进程…' : '安全重试'}
+                </button>
+              )}
+              {canCancel && (
+                <button type="button" className="production-cancel"
+                  onClick={() => void cancel(selectedJob)} disabled={selectedJob.status === 'cancel_requested'}>
+                  <Ban size={15} /> {selectedJob.status === 'interrupted' ? '确认停止并取消' : '取消任务'}
+                </button>
+              )}
+            </div>
           </div>
           <dl className="production-meta">
             <div><dt>状态</dt><dd><span className={statusClass(selectedJob.status)}>{statusLabels[selectedJob.status] ?? selectedJob.status}</span></dd></div>
@@ -242,6 +271,22 @@ export default function ProductionWorkspace({ knowledgeBaseId }: { knowledgeBase
             <div><dt>Attempt</dt><dd>{selectedJob.active_attempt?.attempt_no ?? '—'}</dd></div>
             <div><dt>候选交付</dt><dd>{formatTime(selectedJob.delivered_at)}</dd></div>
           </dl>
+          {selectedJob.status === 'interrupted' && (
+            <p className="production-supervisor-status" role="status">
+              {selectedJob.cancel_requested_at
+                ? '取消请求已记录；必须由 Supervisor 确认 Worker / ACP 进程树停止后才能完成取消。'
+                : selectedJob.active_attempt?.supervisor?.state === 'unregistered'
+                ? '未登记可验证的进程身份；为避免误杀其他进程，系统禁止自动重试。'
+                : selectedJob.active_attempt?.supervisor?.state === 'stopped'
+                  ? 'Supervisor 已确认本 Attempt 的进程树停止。'
+                  : selectedJob.active_attempt?.supervisor?.state === 'partially_stopped'
+                    ? '部分进程已确认停止，仍有进程需要核验。'
+                    : '旧 Worker / ACP Agent 仍有活动进程；重试时将先终止并核验完整进程树。'}
+              {selectedJob.active_attempt?.supervisor && (
+                <span>（已登记 {selectedJob.active_attempt.supervisor.registered_processes} 个进程，活动 {selectedJob.active_attempt.supervisor.active_processes} 个）</span>
+              )}
+            </p>
+          )}
           {selectedJob.active_attempt?.error_message && (
             <p className="production-notice is-error">{selectedJob.active_attempt.error_message}</p>
           )}

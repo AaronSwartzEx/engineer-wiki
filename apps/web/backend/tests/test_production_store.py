@@ -155,7 +155,8 @@ def test_schema_v6_upgrade_adds_job_tables_without_rewriting_chat_data(tmp_path)
             "principal_permissions", "raw_source_grants", "principal_kb_roles", "audit_events",
             "auth_sessions", "auth_login_attempts", "users",
             "validation_reports", "candidates", "freeze_intents",
-            "job_events", "job_attempts", "production_jobs",
+            "job_events", "attempt_processes", "production_retry_requests",
+            "job_attempts", "production_jobs",
             "initial_import_requests", "release_events", "knowledge_base_heads",
             "snapshot_visibility_manifests", "snapshot_dependency_manifests", "snapshots",
         ):
@@ -166,19 +167,39 @@ def test_schema_v6_upgrade_adds_job_tables_without_rewriting_chat_data(tmp_path)
 
     assert upgraded.get_chat(chat["chat_id"])["snapshot_id"] == "a" * 64
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 13
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 14
         tables = {
             row[0] for row in connection.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'"
             )
         }
         assert {
-            "production_jobs", "job_attempts", "job_events",
-            "freeze_intents", "candidates", "validation_reports",
+            "production_jobs", "job_attempts", "job_events", "attempt_processes",
+            "production_retry_requests", "freeze_intents", "candidates", "validation_reports",
             "snapshots", "snapshot_dependency_manifests",
             "snapshot_visibility_manifests", "knowledge_base_heads",
             "release_events", "initial_import_requests", "review_rounds", "review_decisions",
         } <= tables
+
+
+def test_schema_v13_migration_adds_process_supervisor_tables(tmp_path):
+    database = tmp_path / "runs.sqlite3"
+    RunStore(database)
+    with sqlite3.connect(database) as connection:
+        connection.execute("DROP TABLE production_retry_requests")
+        connection.execute("DROP TABLE attempt_processes")
+        connection.execute("PRAGMA user_version=13")
+
+    RunStore(database)
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 14
+        tables = {
+            row[0] for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
+        assert {"attempt_processes", "production_retry_requests"} <= tables
+        assert not connection.execute("PRAGMA foreign_key_check").fetchall()
 
 
 def test_job_creation_fails_closed_until_published_head_exists(tmp_path):
@@ -287,6 +308,78 @@ def test_retry_fails_closed_without_process_supervisor(tmp_path):
     with pytest.raises(RunStateConflict) as error:
         jobs.retry_job(job["job_id"], owner_id="legacy")
     assert error.value.code == "AGENT_STOP_NOT_CONFIRMED"
+
+
+def test_retry_request_is_idempotent_and_creates_only_one_new_attempt(tmp_path):
+    run_store, _ = _store(tmp_path)
+    jobs = ProductionJobStore(run_store, stop_verifier=lambda job_id, attempt_id: True)
+    job, _ = _create(jobs)
+    claimed = jobs.claim_next_job("worker-retry-idempotent", lease_seconds=5)
+    lease = _lease(claimed, "worker-retry-idempotent")
+    jobs.mark_running(**lease)
+    jobs.interrupt_expired_leases(
+        now=datetime.now(timezone.utc) + timedelta(seconds=10),
+    )
+
+    first = jobs.retry_job(
+        job["job_id"],
+        owner_id="legacy",
+        idempotency_key="retry-key-001",
+    )
+    repeated = jobs.retry_job(
+        job["job_id"],
+        owner_id="legacy",
+        idempotency_key="retry-key-001",
+    )
+
+    assert first["status"] == "queued"
+    assert first["active_attempt"]["attempt_no"] == 2
+    assert repeated["active_attempt"]["attempt_id"] == first["active_attempt"]["attempt_id"]
+    with run_store._connection() as connection:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM job_attempts WHERE job_id=?",
+            (job["job_id"],),
+        ).fetchone()[0] == 2
+        assert connection.execute(
+            "SELECT COUNT(*) FROM production_retry_requests WHERE job_id=?",
+            (job["job_id"],),
+        ).fetchone()[0] == 1
+        assert connection.execute(
+            "SELECT COUNT(*) FROM job_events WHERE job_id=? AND event_type='job.retried'",
+            (job["job_id"],),
+        ).fetchone()[0] == 1
+
+
+def test_attempt_process_registration_is_lease_fenced_and_not_public(tmp_path):
+    run_store, jobs = _store(tmp_path)
+    job, _ = _create(jobs)
+    claimed = jobs.claim_next_job("worker-process-registry")
+    lease = _lease(claimed, "worker-process-registry")
+    process_id = jobs.register_attempt_process(
+        **lease,
+        process_kind="worker",
+        pid=12345,
+        process_group_id=12345,
+        process_start_time=123.5,
+    )
+    assert process_id.startswith("process_")
+    current = jobs.list_attempt_processes(job["job_id"], lease["attempt_id"])
+    assert len(current) == 1
+    assert current[0]["pid"] == 12345
+    assert "processes" not in jobs.get_job(job["job_id"], owner_id="legacy")["active_attempt"]
+
+    jobs.interrupt_expired_leases(
+        now=datetime.now(timezone.utc) + timedelta(seconds=130),
+    )
+    with pytest.raises(RunStateConflict) as error:
+        jobs.register_attempt_process(
+            **lease,
+            process_kind="agent",
+            pid=12346,
+            process_group_id=12346,
+            process_start_time=124.5,
+        )
+    assert error.value.code == "JOB_LEASE_LOST"
 
 
 def test_production_worker_never_claims_import_jobs(tmp_path):
