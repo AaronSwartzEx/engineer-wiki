@@ -420,15 +420,36 @@ def _cleanup_tree(root: Path) -> None:
 
     def on_error(function, path, _error):
         target = Path(path)
-        # Read-only Review trees need their containing directory writable before
-        # unlink/rmdir can succeed. Restore permissions without following links.
-        for directory in (target, target.parent):
-            try:
-                info = directory.lstat()
-            except OSError:
-                continue
-            if stat.S_ISDIR(info.st_mode) and not stat.S_ISLNK(info.st_mode):
-                os.chmod(directory, 0o700)
+        # Windows refuses to unlink read-only files even when the parent
+        # directory is writable. POSIX also needs writable parent directories.
+        # Use lstat so permission restoration never follows a symlink.
+        try:
+            target_info = target.lstat()
+        except OSError:
+            target_info = None
+        if target_info is not None:
+            if stat.S_ISREG(target_info.st_mode):
+                os.chmod(target, stat.S_IMODE(target_info.st_mode) | stat.S_IWUSR)
+            elif stat.S_ISDIR(target_info.st_mode) and not stat.S_ISLNK(target_info.st_mode):
+                os.chmod(
+                    target,
+                    stat.S_IMODE(target_info.st_mode) | stat.S_IWUSR | stat.S_IXUSR,
+                )
+
+        parent = target.parent
+        try:
+            parent_info = parent.lstat()
+        except OSError:
+            parent_info = None
+        if (
+            parent_info is not None
+            and stat.S_ISDIR(parent_info.st_mode)
+            and not stat.S_ISLNK(parent_info.st_mode)
+        ):
+            os.chmod(
+                parent,
+                stat.S_IMODE(parent_info.st_mode) | stat.S_IWUSR | stat.S_IXUSR,
+            )
         function(path)
 
     shutil.rmtree(root, onerror=on_error)
