@@ -18,6 +18,7 @@ from .snapshot_service import SnapshotError, SnapshotService
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _GIT_REVISION = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 _MAX_MARKDOWN_BYTES = 1024 * 1024
+_MAX_HISTORICAL_REVISION_CATALOGS_PER_SOURCE = 20
 
 
 class SourceImpactError(RuntimeError):
@@ -259,8 +260,6 @@ def analyze_raw_revision_impact(
 
     revision_records = _revision_records(dependency)
     source_results: list[dict] = []
-    changed_source_ids: set[str] = set()
-    unknown_source_ids: set[str] = set()
     temporary = tempfile.TemporaryDirectory(prefix="engineer-wiki-source-impact-")
     temporary_root = Path(temporary.name)
     catalog_roots: list[Path] = []
@@ -294,7 +293,6 @@ def analyze_raw_revision_impact(
                 source_summary["current_revision"] = current_source.revision
             except Exception as error:
                 source_summary["message"] = f"无法读取当前 Raw Revision（{type(error).__name__}）。"
-                unknown_source_ids.add(source_id)
                 for record in source_references:
                     record["status"] = "unknown"
                     record["reason"] = source_summary["message"]
@@ -308,7 +306,6 @@ def analyze_raw_revision_impact(
                     if not previous_revisions
                     else "Source 依赖没有映射到具体 Wiki 页面和 Evidence。"
                 )
-                unknown_source_ids.add(source_id)
                 for record in source_references:
                     record["status"] = "unknown"
                     record["current_revision"] = current_source.revision
@@ -329,6 +326,9 @@ def analyze_raw_revision_impact(
                     continue
                 if not _GIT_REVISION.fullmatch(previous_revision):
                     revision_catalogs[previous_revision] = False
+                    continue
+                if revision_index >= _MAX_HISTORICAL_REVISION_CATALOGS_PER_SOURCE:
+                    revision_catalogs[previous_revision] = "limit"
                     continue
                 try:
                     historical_root = temporary_root / f"historical-{index}-{revision_index}"
@@ -363,6 +363,10 @@ def analyze_raw_revision_impact(
                     continue
                 if source.adapter == "git":
                     historical_source = revision_catalogs.get(previous_revision)
+                    if historical_source == "limit":
+                        record["status"] = "unknown"
+                        record["reason"] = "单个 Raw Source 的历史 Revision 比较超过安全上限，影响未知。"
+                        continue
                     if historical_source is False or historical_source is None:
                         record["status"] = "unknown"
                         record["reason"] = "无法重新打开 Evidence 对应的历史 Git Commit。"
@@ -403,7 +407,7 @@ def analyze_raw_revision_impact(
             source_summary["affected_reference_count"] = affected_count
             source_summary["unknown_reference_count"] = unknown_count
             source_summary["changed_file_count"] = (
-                None if source.adapter == "git" and any(value is False for value in revision_catalogs.values())
+                None if source.adapter == "git" and any(value is False or value == "limit" for value in revision_catalogs.values())
                 else len(changed_paths) if source.adapter == "git"
                 else None if unknown_count and current_source.revision not in previous_revisions
                 else len({item["raw_path"] for item in source_references if item["status"] == "affected"})
@@ -412,7 +416,6 @@ def analyze_raw_revision_impact(
             if affected_count:
                 source_summary["status"] = "changed"
                 source_summary["message"] = "至少一条已引用 Evidence 的 Raw 文件发生变化。"
-                changed_source_ids.add(source_id)
             elif unknown_count:
                 source_summary["status"] = "unknown"
                 source_summary["message"] = "部分 Evidence 无法与当前来源内容可靠比较。"
@@ -434,7 +437,14 @@ def analyze_raw_revision_impact(
         temporary.cleanup()
 
     # Pages with incomplete classification cannot be safely mapped to one Source.
-    any_source_changed = bool(changed_source_ids or unknown_source_ids)
+    any_source_changed = any(
+        not isinstance(source.get("current_revision"), str)
+        or any(
+            revision != source["current_revision"]
+            for revision in source.get("previous_revisions", [])
+        )
+        for source in source_results
+    )
     if any_source_changed:
         for item in path_dependencies:
             if not isinstance(item, dict) or item.get("classification") != "unknown":
@@ -494,6 +504,7 @@ def analyze_raw_revision_impact(
         "影响分析只根据已记录的 Evidence Source / Revision / Locator 建立映射，不推断未声明的语义依赖。",
         "Git 以文件级 Blob SHA 比较；文件发生变化即标记引用受影响，不声称已证明具体行或段落的语义变化。",
         "Filesystem 不保存历史文件内容；Revision 变化后仅能用 Evidence 的 file_sha256 比较，缺少摘要时标记未知。",
+        f"每个 Git Raw Source 最多重开 {_MAX_HISTORICAL_REVISION_CATALOGS_PER_SOURCE} 个历史 Revision；超出部分标记为未知。",
     ]
     return {
         "knowledge_base_id": knowledge_base.knowledge_base_id,
