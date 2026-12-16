@@ -139,9 +139,9 @@ class RunStore:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 version = int(connection.execute("PRAGMA user_version").fetchone()[0])
-                if version not in {0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}:
+                if version not in {0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14}:
                     raise RunStoreError(f"Run Store schema {version} 不支持直接升级；请先备份并使用 v3 版本升级")
-                if version not in {4, 5, 6, 7, 8, 9, 10, 11, 12, 13}:
+                if version not in {4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14}:
                     table = "runs_v4" if version == 3 else "runs"
                     connection.execute(f"""CREATE TABLE {table} (
                         run_id TEXT PRIMARY KEY, knowledge_base_id TEXT NOT NULL,
@@ -233,10 +233,14 @@ class RunStore:
                 if version < 13:
                     self._upgrade_historical_visibility_bindings(connection)
                     connection.execute("PRAGMA user_version=13")
+                if version < 14:
+                    self._upgrade_production_supervisor(connection)
+                    connection.execute("PRAGMA user_version=14")
                 required = {
                     "runs", "run_events", "query_workers", "deepquery_workers",
                     "chat_sessions", "chat_turns", "browser_identities",
                     "production_jobs", "job_attempts", "job_events", "production_workers",
+                    "attempt_processes", "production_retry_requests",
                     "freeze_intents", "candidates", "validation_reports",
                     "users", "auth_sessions", "auth_login_attempts",
                     "principal_kb_roles", "raw_source_grants",
@@ -255,6 +259,49 @@ class RunStore:
                 raise
             finally:
                 connection.execute("PRAGMA foreign_keys=ON")
+
+    @staticmethod
+    def _upgrade_production_supervisor(connection: sqlite3.Connection) -> None:
+        """Persist OS process identities and idempotent Retry requests for each Attempt."""
+        connection.execute("""CREATE TABLE IF NOT EXISTS attempt_processes (
+            process_id TEXT PRIMARY KEY,
+            attempt_id TEXT NOT NULL REFERENCES job_attempts(attempt_id) ON DELETE CASCADE,
+            process_kind TEXT NOT NULL CHECK (process_kind IN ('worker','reconciler','agent')),
+            pid INTEGER NOT NULL CHECK (pid > 0),
+            process_group_id INTEGER,
+            process_start_time REAL NOT NULL,
+            state TEXT NOT NULL CHECK (state IN ('active','stopped','released')),
+            created_at TEXT NOT NULL,
+            stopped_at TEXT
+        )""")
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_attempt_processes_attempt_state "
+            "ON attempt_processes(attempt_id,state,process_kind)"
+        )
+        connection.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_attempt_processes_one_active_worker "
+            "ON attempt_processes(attempt_id) "
+            "WHERE process_kind='worker' AND state='active'"
+        )
+        connection.execute("""CREATE TABLE IF NOT EXISTS production_retry_requests (
+            job_id TEXT NOT NULL REFERENCES production_jobs(job_id) ON DELETE CASCADE,
+            owner_id TEXT NOT NULL REFERENCES browser_identities(owner_id),
+            idempotency_key TEXT NOT NULL,
+            request_digest TEXT NOT NULL,
+            result_attempt_id TEXT NOT NULL REFERENCES job_attempts(attempt_id),
+            created_at TEXT NOT NULL,
+            PRIMARY KEY(job_id,owner_id,idempotency_key)
+        )""")
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_production_retry_requests_attempt "
+            "ON production_retry_requests(result_attempt_id)"
+        )
+        connection.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_attempt_processes_one_active_reconciler "
+            "ON attempt_processes(attempt_id) "
+            "WHERE process_kind='reconciler' AND state='active'"
+        )
+
 
     @staticmethod
     def _upgrade_historical_visibility_bindings(connection: sqlite3.Connection) -> None:

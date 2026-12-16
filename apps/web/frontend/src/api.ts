@@ -597,11 +597,17 @@ export interface ProductionJob {
   base_snapshot_id: string;
   base_release_sequence: number;
   status: string;
+  cancel_requested_at?: string | null;
   active_attempt?: {
     attempt_id: string;
     attempt_no: number;
     status: string;
     error_message?: string | null;
+    supervisor?: {
+      state: 'unregistered' | 'running' | 'partially_stopped' | 'stopped';
+      registered_processes: number;
+      active_processes: number;
+    };
   } | null;
   created_at: string;
   updated_at: string;
@@ -684,6 +690,22 @@ export async function cancelProductionJob(jobId: string): Promise<ProductionJob>
   const response = await sessionFetch(
     '/api/v1/production-jobs/' + encodeURIComponent(jobId) + '/cancel',
     { method: 'POST' },
+  );
+  if (!response.ok) throw await readApiError(response);
+  return await response.json() as ProductionJob;
+}
+
+export async function retryProductionJob(
+  jobId: string,
+  idempotencyKey: string,
+): Promise<ProductionJob> {
+  const response = await sessionFetch(
+    '/api/v1/production-jobs/' + encodeURIComponent(jobId) + '/retry',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idempotency_key: idempotencyKey }),
+    },
   );
   if (!response.ok) throw await readApiError(response);
   return await response.json() as ProductionJob;

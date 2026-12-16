@@ -28,6 +28,7 @@ from .acp_client import (
     run_turn,
 )
 from .acp_process import SessionPersistenceError
+from .process_supervisor import ProductionProcessSupervisor
 from .authorization import AuthorizationDenied, AuthorizationStore
 from .config import load_config
 from .deepquery_snapshot import (
@@ -158,11 +159,13 @@ class ProductionReviewResult(BaseModel):
 class ProductionHost(Protocol):
     def execute(
         self, workspace: Path, prompt: str, checkpoint: Callable[[], None],
-        expected_session: str | None = None,
+        expected_session: str | None = None, on_process_started=None,
+        on_process_stopped=None,
     ) -> tuple[dict, str]: ...
 
     def review(
         self, workspace: Path, prompt: str, checkpoint: Callable[[], None],
+        on_process_started=None, on_process_stopped=None,
     ) -> dict: ...
 
 
@@ -183,7 +186,8 @@ class TraeProductionHost:
         self.read_command = _acp_command(executable, read_only=True)
         self.timeout = timeout
 
-    def execute(self, workspace, prompt, checkpoint, expected_session=None):
+    def execute(self, workspace, prompt, checkpoint, expected_session=None,
+                on_process_started=None, on_process_stopped=None):
         output, session_id = asyncio.run(run_turn(
             self.write_command,
             workspace=str(workspace),
@@ -192,13 +196,15 @@ class TraeProductionHost:
             checkpoint=checkpoint,
             timeout=self.timeout,
             expected_session=expected_session,
+            on_process_started=on_process_started,
+            on_process_stopped=on_process_stopped,
         ))
         try:
             return parse_final_answer(output), session_id
         except (ValueError, RecursionError) as error:
             raise ProductionFailure("Production ACP 最终回复不是唯一且有效的 JSON 对象") from error
 
-    def review(self, workspace, prompt, checkpoint):
+    def review(self, workspace, prompt, checkpoint, on_process_started=None, on_process_stopped=None):
         output, _ = asyncio.run(run_turn(
             self.read_command,
             workspace=str(workspace),
@@ -206,6 +212,8 @@ class TraeProductionHost:
             prompt=prompt,
             checkpoint=checkpoint,
             timeout=min(self.timeout, 900),
+            on_process_started=on_process_started,
+            on_process_stopped=on_process_stopped,
         ))
         try:
             return parse_final_answer(output)
@@ -480,6 +488,7 @@ class ProductionWorker:
         worker_id: str,
         *,
         settings: Settings,
+        supervisor_managed: bool = False,
     ):
         self.root = root.resolve(strict=True)
         self.store = store
@@ -487,12 +496,38 @@ class ProductionWorker:
         self.host = host
         self.worker_id = worker_id
         self.settings = settings
+        self.supervisor_managed = supervisor_managed
         self.authorization = AuthorizationStore(store)
         if self.settings.workspace_root.resolve() != self.root:
             raise ValueError("Production Worker 与配置的授权工作区不一致")
 
     def close(self) -> None:
         self.jobs.withdraw_worker(self.worker_id)
+
+    def _process_callbacks(self, control: "ProductionControl") -> dict:
+        if not self.supervisor_managed:
+            return {}
+
+        def started(pid: int, process_group_id: int | None, process_start_time: float) -> None:
+            self.jobs.register_attempt_process(
+                **control.lease,
+                process_kind="agent",
+                pid=pid,
+                process_group_id=process_group_id,
+                process_start_time=process_start_time,
+            )
+
+        def stopped(pid: int, process_start_time: float) -> None:
+            self.jobs.mark_attempt_process_stopped(
+                control.lease["attempt_id"],
+                pid=pid,
+                process_start_time=process_start_time,
+            )
+
+        return {
+            "on_process_started": started,
+            "on_process_stopped": stopped,
+        }
 
     def _verify_authorization(
         self,
@@ -582,7 +617,11 @@ class ProductionWorker:
         for _ in range(MAX_AGENT_TURNS):
             checkpoint()
             raw, session_id = self.host.execute(
-                candidate_wiki, prompt, checkpoint, expected_session=session_id
+                candidate_wiki,
+                prompt,
+                checkpoint,
+                expected_session=session_id,
+                **self._process_callbacks(control),
             )
             if raw.get("status") == "search":
                 if search_rounds >= MAX_SEARCH_ROUNDS:
@@ -675,6 +714,7 @@ class ProductionWorker:
         base_snapshot_id: str,
         candidate_snapshot_id: str,
         checkpoint: Callable[[], None],
+        process_callbacks: dict | None = None,
     ) -> dict:
         if not hasattr(self.host, "review"):
             return {
@@ -706,6 +746,7 @@ class ProductionWorker:
                 review_root,
                 make_review_prompt(base_snapshot_id, candidate_snapshot_id),
                 checkpoint,
+                **(process_callbacks or {}),
             )
             result = ProductionReviewResult.model_validate(raw)
             return {
@@ -723,7 +764,11 @@ class ProductionWorker:
             _cleanup_tree(review_root)
 
     def _finalize_intent(
-        self, intent: dict, *, checkpoint: Callable[[], None] | None = None,
+        self,
+        intent: dict,
+        *,
+        checkpoint: Callable[[], None] | None = None,
+        process_callbacks: dict | None = None,
     ) -> dict:
         # The caller may have loaded this Intent before a concurrent cancel request.
         # Re-read the authoritative Job state before doing any validation or review.
@@ -817,6 +862,7 @@ class ProductionWorker:
                 intent["base_snapshot_id"],
                 intent["snapshot_id"],
                 checkpoint,
+                process_callbacks=process_callbacks,
             )
         except (QueryCancelled, HostStopUnconfirmed):
             raise
@@ -885,6 +931,10 @@ class ProductionWorker:
         reconciled = 0
         for intent in self.jobs.list_frozen_intents(limit=100):
             last_heartbeat = 0.0
+            process_identity = None
+            process_registered = False
+            release_safe = True
+            process_callbacks = {}
 
             def reconciliation_checkpoint():
                 nonlocal last_heartbeat
@@ -895,19 +945,95 @@ class ProductionWorker:
                     )
                     if (
                         current_job.get("cancel_requested_at") is not None
-                        or current_job.get("status") not in {"freezing", "interrupted"}
+                        or current_job.get("status") != "interrupted"
                     ):
                         raise QueryCancelled()
                     self.jobs.announce_worker(self.worker_id)
                     last_heartbeat = time.monotonic()
 
             try:
-                result = self._finalize_intent(intent, checkpoint=reconciliation_checkpoint)
+                # A live Worker owns a valid Lease while the Job is freezing.
+                # Reconciliation may take over only after lease expiry moved it to interrupted.
+                if (
+                    intent.get("cancel_requested_at") is not None
+                    or intent.get("job_status") != "interrupted"
+                ):
+                    continue
+                if not self.supervisor_managed:
+                    logger.warning(
+                        "Freeze Intent %s: 非 Supervisor-managed Worker 不得接管 Reconciler",
+                        intent["intent_id"],
+                    )
+                    continue
+                if self.supervisor_managed:
+                    process_identity = ProductionProcessSupervisor.capture_current_process()
+                    existing_processes = self.jobs.list_attempt_processes(
+                        intent["job_id"], intent["attempt_id"], active_only=True,
+                    )
+                    if any(
+                        item["process_kind"] in {"worker", "reconciler"}
+                        and item["pid"] == process_identity["pid"]
+                        and abs(
+                            item["process_start_time"]
+                            - process_identity["process_start_time"]
+                        ) <= 1e-6
+                        for item in existing_processes
+                    ):
+                        self.close()
+                        raise HostStopUnconfirmed(
+                            "当前 Worker 仍属于待恢复 Attempt；先退出，再由新 Worker 接管 Reconciler。"
+                        )
+                    if not ProductionProcessSupervisor(self.store).stop_attempt(
+                        intent["job_id"],
+                        intent["attempt_id"],
+                        preserve_reconciler=True,
+                    ):
+                        logger.warning(
+                            "Freeze Intent %s: 旧 Worker / Agent 进程停止未确认，暂缓 Reconcile",
+                            intent["intent_id"],
+                        )
+                        continue
+                    self.jobs.register_reconciliation_process(
+                        intent["intent_id"],
+                        process_kind="reconciler",
+                        **process_identity,
+                    )
+                    process_registered = True
+
+                    def agent_started(
+                        pid: int, process_group_id: int | None, process_start_time: float,
+                    ) -> None:
+                        self.jobs.register_reconciliation_process(
+                            intent["intent_id"],
+                            process_kind="agent",
+                            pid=pid,
+                            process_group_id=process_group_id,
+                            process_start_time=process_start_time,
+                        )
+
+                    def agent_stopped(pid: int, process_start_time: float) -> None:
+                        self.jobs.mark_attempt_process_stopped(
+                            intent["attempt_id"],
+                            pid=pid,
+                            process_start_time=process_start_time,
+                        )
+
+                    process_callbacks = {
+                        "on_process_started": agent_started,
+                        "on_process_stopped": agent_stopped,
+                    }
+
+                result = self._finalize_intent(
+                    intent,
+                    checkpoint=reconciliation_checkpoint,
+                    process_callbacks=process_callbacks,
+                )
                 if not result.get("skipped"):
                     reconciled += 1
-            except (RunStateConflict, RunNotFound):
+            except (RunStateConflict, RunNotFound, QueryCancelled):
                 continue
-            except HostStopUnconfirmed:
+            except (HostStopUnconfirmed, KeyboardInterrupt):
+                release_safe = False
                 self.close()
                 raise
             except Exception as error:
@@ -915,6 +1041,32 @@ class ProductionWorker:
                     "Freeze Intent %s reconciliation deferred (%s)",
                     intent["intent_id"], type(error).__name__,
                 )
+            finally:
+                if process_registered and release_safe:
+                    try:
+                        self.jobs.release_reconciliation_process(
+                            intent["attempt_id"],
+                            pid=process_identity["pid"],
+                            process_start_time=process_identity["process_start_time"],
+                        )
+                        records = self.jobs.list_attempt_processes(
+                            intent["job_id"], intent["attempt_id"], active_only=False,
+                        )
+                        if any(
+                            item["process_kind"] == "worker"
+                            and item["pid"] == process_identity["pid"]
+                            and abs(
+                                item["process_start_time"]
+                                - process_identity["process_start_time"]
+                            ) <= 1e-6
+                            for item in records
+                        ):
+                            self.jobs.release_attempt_processes(intent["attempt_id"])
+                    except Exception:
+                        logger.warning(
+                            "Freeze Intent %s: Reconciler 进程登记释放失败",
+                            intent["intent_id"],
+                        )
         return reconciled
 
     def run_once(self) -> dict | None:
@@ -922,17 +1074,25 @@ class ProductionWorker:
         self.jobs.interrupt_expired_leases()
         self.jobs.abort_interrupted_import_preparing()
         self.reconcile_frozen_intents()
-        job = self.jobs.claim_next_job(self.worker_id, lease_seconds=300)
+        identity = (
+            ProductionProcessSupervisor.capture_current_process()
+            if self.supervisor_managed else None
+        )
+        job = self.jobs.claim_next_job(
+            self.worker_id,
+            lease_seconds=300,
+            process_identity=identity,
+        )
         if job is None:
             return None
 
         control = ProductionControl(self.jobs, job, self.worker_id)
-        control.start()
         attempt_root = None
         raw_catalog = None
         stopped = True
         phase = "准备 Production Attempt"
         try:
+            control.start()
             control.checkpoint(force=True)
             settings_result = load_config(self.settings)
             if settings_result.config is None:
@@ -1061,11 +1221,18 @@ class ProductionWorker:
                     if item["intent_id"] == intent["intent_id"]
                 ),
                 checkpoint=control.checkpoint,
+                process_callbacks=self._process_callbacks(control),
             )
             if finalized.get("skipped"):
                 current = self.jobs.get_job(job["job_id"], owner_id=job["owner_id"])
                 if current["status"] == "cancel_requested":
                     return self.jobs.acknowledge_cancel(**control.lease)
+                if current["status"] == "interrupted":
+                    stopped = False
+                    self.close()
+                    raise HostStopUnconfirmed(
+                        "Attempt 已中断；Worker 必须退出以便 Supervisor 确认进程树停止。"
+                    )
                 return current
             return self.jobs.get_job(job["job_id"], owner_id=job["owner_id"])
         except (HostStopUnconfirmed, KeyboardInterrupt):
@@ -1080,7 +1247,21 @@ class ProductionWorker:
             try:
                 return self.jobs.acknowledge_cancel(**control.lease)
             except RunStateConflict:
-                return self.jobs.get_job(job["job_id"], owner_id=job["owner_id"])
+                current = self.jobs.get_job(job["job_id"], owner_id=job["owner_id"])
+                if current["status"] in {"cancel_requested", "interrupted"}:
+                    stopped = False
+                    self.close()
+                    raise HostStopUnconfirmed(
+                        "Worker 已失去取消确认 Lease；必须由 Supervisor 独立停止进程树。"
+                    )
+                return current
+        except HostStopUnconfirmed:
+            # Never acknowledge cancellation or delete the workspace while an ACP
+            # process tree may still be alive. Exit so the independent Supervisor
+            # can stop and verify the OS process tree.
+            stopped = False
+            self.close()
+            raise
         except Exception as error:
             if isinstance(error, (AcpFailure, SessionPersistenceError, ProductionFailure, RawSnapshotError, SnapshotError)):
                 message = str(error)
@@ -1096,7 +1277,16 @@ class ProductionWorker:
             try:
                 current = self.jobs.get_job(job["job_id"], owner_id=job["owner_id"])
                 if current["status"] == "cancel_requested":
-                    return self.jobs.acknowledge_cancel(**control.lease)
+                    try:
+                        return self.jobs.acknowledge_cancel(**control.lease)
+                    except RunStateConflict:
+                        pass
+                if current["status"] in {"cancel_requested", "interrupted"}:
+                    stopped = False
+                    self.close()
+                    raise HostStopUnconfirmed(
+                        "Worker 已失去 Attempt Lease；必须由 Supervisor 独立停止其进程树。"
+                    )
                 if current["status"] in {"claimed", "running", "validating", "freezing"}:
                     return self.jobs.fail_job(
                         **control.lease,
@@ -1106,6 +1296,16 @@ class ProductionWorker:
                 pass
         finally:
             control.close()
+            if self.supervisor_managed and stopped:
+                try:
+                    current = self.jobs.get_job(job["job_id"], owner_id=job["owner_id"])
+                    if current["status"] not in {"interrupted", "cancel_requested"}:
+                        self.jobs.release_attempt_processes(control.lease["attempt_id"])
+                except Exception:
+                    logger.warning(
+                        "Production Job %s: Supervisor 进程登记清理失败",
+                        job["job_id"],
+                    )
             if raw_catalog is not None:
                 try:
                     cleanup_raw_snapshot(raw_catalog.root)
@@ -1130,6 +1330,7 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=1800)
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--worker-id", help="由启动器指定的 Worker ID")
+    parser.add_argument("--supervisor-managed", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
         host = TraeProductionHost(args.timeout)
@@ -1143,6 +1344,7 @@ def main() -> int:
         host,
         args.worker_id or "production-" + uuid.uuid4().hex,
         settings=settings,
+        supervisor_managed=args.supervisor_managed,
     )
     try:
         while True:
