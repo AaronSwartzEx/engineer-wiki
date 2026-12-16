@@ -9,7 +9,8 @@ import {
   RefreshCw,
   X,
 } from 'lucide-react';
-import { fetchWikiPage, fetchWikiSnapshot } from './api';
+import { fetchReleaseHistory, fetchWikiPage, fetchWikiSnapshot } from './api';
+import type { ReleaseRecord } from './api';
 import type { WikiSnapshot, WikiPage, WikiPageSummary } from './types';
 
 interface ReaderProps {
@@ -150,6 +151,7 @@ function MarkdownContent({
 export default function ReaderView({ knowledgeBaseId }: ReaderProps) {
   const articleDialog = useRef<HTMLDialogElement>(null);
   const [snapshot, setSnapshot] = useState<WikiSnapshot | null>(null);
+  const [auditRelease, setAuditRelease] = useState<ReleaseRecord | null>(null);
   const [page, setPage] = useState<WikiPage | null>(null);
   const [selectedPageId, setSelectedPageId] = useState(pageFromUrl);
   const [snapshotLoading, setSnapshotLoading] = useState(true);
@@ -182,6 +184,29 @@ export default function ReaderView({ knowledgeBaseId }: ReaderProps) {
     void loadSnapshot(controller.signal);
     return () => controller.abort();
   }, [knowledgeBaseId]);
+
+  useEffect(() => {
+    if (!snapshot) {
+      setAuditRelease(null);
+      return;
+    }
+    const controller = new AbortController();
+    setAuditRelease(null);
+    void fetchReleaseHistory(knowledgeBaseId, controller.signal)
+      .then(history => {
+        if (controller.signal.aborted) return;
+        const release = history.releases.find(item =>
+          item.action === 'publish'
+          && item.to_snapshot_id === snapshot.snapshot_id
+          && !!item.candidate_id,
+        );
+        setAuditRelease(release ?? null);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setAuditRelease(null);
+      });
+    return () => controller.abort();
+  }, [knowledgeBaseId, snapshot?.snapshot_id]);
 
   useEffect(() => {
     const restoreView = () => {
@@ -243,6 +268,17 @@ export default function ReaderView({ knowledgeBaseId }: ReaderProps) {
     if (!selectedPageId && dialog.open) dialog.close();
   }, [snapshot, selectedPageId]);
 
+  function openAuditTrace() {
+    if (!auditRelease?.candidate_id || !page) return;
+    const url = new URL(window.location.href);
+    url.searchParams.set('kb', knowledgeBaseId);
+    url.searchParams.set('tab', 'review');
+    url.searchParams.set('candidate', auditRelease.candidate_id);
+    url.searchParams.set('path', page.path);
+    url.hash = '';
+    window.location.assign(url.toString());
+  }
+
   function closeArticle() {
     if (!selectedPageId) return;
     setSelectedPageId(null);
@@ -276,6 +312,17 @@ export default function ReaderView({ knowledgeBaseId }: ReaderProps) {
             <p className="workspace-notice" role="alert">{pageError}</p>
           ) : page && snapshot && (
             <article className="reader-article">
+              {auditRelease?.candidate_id && (
+                <aside className="reader-audit-trace" aria-label="发布审核追溯">
+                  <div>
+                    <strong>正式版本 · Release #{auditRelease.sequence}</strong>
+                    <span>Candidate {auditRelease.candidate_id}</span>
+                  </div>
+                  <button type="button" className="review-inline-link" onClick={openAuditTrace}>
+                    查看审核与 Evidence 追溯
+                  </button>
+                </aside>
+              )}
               {page.markdown.trimStart().split(/\r?\n/, 1)[0]?.trimEnd() !== '# ' + page.title && <h1>{page.title}</h1>}
               <MarkdownContent page={page} pages={snapshot.pages} knowledgeBaseId={knowledgeBaseId} onNavigate={handleNavigate} />
             </article>
