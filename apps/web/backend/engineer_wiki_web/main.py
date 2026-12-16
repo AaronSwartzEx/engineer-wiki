@@ -60,6 +60,7 @@ from .run_store import (
     RunStoreError,
 )
 from .snapshot_service import InitialImportRequest, SnapshotError, SnapshotService
+from .source_impact import SourceImpactError, analyze_raw_revision_impact
 
 app = FastAPI(
     title="Engineer Wiki Web API",
@@ -281,6 +282,43 @@ def _reader_error(error: ReaderError) -> HTTPException:
         status_code=status_code,
         detail={"code": error.code, "message": str(error)},
     )
+
+
+@app.get("/api/v1/knowledge-bases/{knowledge_base_id}/raw-impact")
+def get_raw_revision_impact(
+    knowledge_base_id: str,
+    principal: Principal = Depends(_principal_dependency),
+) -> dict:
+    """Compare published Evidence references with the current authorized Raw Revisions."""
+    settings, knowledge_base, head = _load_reader_knowledge_base(
+        knowledge_base_id, principal, include_head=True
+    )
+    _require_kb_permission(principal, knowledge_base_id, "kb.produce")
+    source_ids = set(head["dependency_manifest"].get("raw_source_ids", []))
+    _require_raw_source_grants(principal, knowledge_base, source_ids)
+    run_store = _load_run_store(settings)
+    try:
+        return analyze_raw_revision_impact(
+            knowledge_base,
+            settings.workspace_root,
+            run_store,
+            head,
+        )
+    except SourceImpactError as error:
+        raise HTTPException(
+            status_code=error.status_code,
+            detail={"code": error.code, "message": str(error)},
+        ) from error
+    except SnapshotError as error:
+        raise HTTPException(
+            status_code=error.status_code,
+            detail={"code": error.code, "message": str(error)},
+        ) from error
+    except (OSError, sqlite3.Error, RunStoreError) as error:
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "SOURCE_IMPACT_UNAVAILABLE", "message": "Raw Revision 影响分析暂不可用。"},
+        ) from error
 
 
 @app.get("/api/v1/knowledge-bases/{knowledge_base_id}/snapshot")
