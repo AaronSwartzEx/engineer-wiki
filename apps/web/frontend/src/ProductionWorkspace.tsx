@@ -84,13 +84,23 @@ export default function ProductionWorkspace({ knowledgeBaseId }: { knowledgeBase
       return;
     }
     const controller = new AbortController();
-    void fetchProductionJobEvents(selectedJob.job_id, controller.signal)
-      .then(result => setEvents(result))
-      .catch(cause => {
-        if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : '无法读取任务事件');
-      });
-    return () => controller.abort();
-  }, [selectedJob?.job_id, selectedJob?.updated_at]);
+    const loadEvents = async () => {
+      try {
+        const result = await fetchProductionJobEvents(selectedJob.job_id, controller.signal);
+        if (!controller.signal.aborted) setEvents(result);
+      } catch (cause) {
+        if (!controller.signal.aborted) {
+          setError(cause instanceof Error ? cause.message : '无法读取任务事件');
+        }
+      }
+    };
+    void loadEvents();
+    const timer = window.setInterval(() => void loadEvents(), 4000);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [selectedJob?.job_id]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
