@@ -1,0 +1,223 @@
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+import subprocess
+
+import yaml
+
+from engineer_wiki_web.deepquery_snapshot import build_raw_catalog, cleanup_raw_snapshot
+from engineer_wiki_web.models import KnowledgeBase, RawSource
+from test_auth_helpers import authenticated_client
+
+
+def _git(repo: Path, *args: str) -> str:
+    result = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.strip()
+
+
+def _configure_git_workspace(tmp_path: Path) -> tuple[Path, str]:
+    source = tmp_path / "raw" / "source-a"
+    (source / "src").mkdir(parents=True)
+    _git(tmp_path, "--version") if False else None
+    subprocess.run(["git", "init", "-q", str(source)], check=True)
+    _git(source, "config", "user.name", "Source Impact Test")
+    _git(source, "config", "user.email", "source-impact@example.invalid")
+    _git(source, "branch", "-M", "main")
+    (source / "src" / "boot.cpp").write_text(
+        "int boot() {\\n  return 0;\\n}\\n", encoding="utf-8",
+    )
+    _git(source, "add", ".")
+    _git(source, "commit", "-qm", "source v1")
+    revision = _git(source, "rev-parse", "HEAD")
+
+    wiki = tmp_path / "knowledge" / "wiki"
+    wiki.mkdir(parents=True)
+    (wiki / "index.md").write_text(
+        "# Startup\\n\\nThe startup manager initializes the service graph.[^boot]\\n\\n"
+        f"[^boot]: source=source-a; revision={revision}; "
+        "locator=git.line_range(src/boot.cpp#L1-L3)\\n",
+        encoding="utf-8",
+    )
+    config = {
+        "schema_version": 1,
+        "workspace_root": ".",
+        "knowledge_bases": [{
+            "knowledge_base_id": "demo",
+            "display_name": "Demo Wiki",
+            "path": "knowledge/wiki",
+            "raw_sources": [{
+                "id": "source-a",
+                "adapter": "git",
+                "location": "raw/source-a",
+                "ref": "main",
+            }],
+        }],
+    }
+    (tmp_path / "config.yaml").write_text(
+        yaml.safe_dump(config, sort_keys=False), encoding="utf-8",
+    )
+    return source, revision
+
+
+def _configure_filesystem_workspace(
+    tmp_path: Path, *, include_file_sha256: bool,
+) -> tuple[Path, str]:
+    source = tmp_path / "raw" / "source-a"
+    source.mkdir(parents=True)
+    raw_file = source / "README.md"
+    raw_file.write_text("historical source line\\n", encoding="utf-8")
+    knowledge_base = KnowledgeBase(
+        knowledge_base_id="demo",
+        display_name="Demo Wiki",
+        path="knowledge/wiki",
+        raw_sources=[RawSource(
+            id="source-a", adapter="filesystem", location="raw/source-a",
+        )],
+    )
+    catalog = build_raw_catalog(knowledge_base, tmp_path, tmp_path / "baseline-catalog")
+    revision = catalog.sources["source-a"].revision
+    cleanup_raw_snapshot(catalog.root)
+    file_digest = hashlib.sha256(raw_file.read_bytes()).hexdigest()
+
+    wiki = tmp_path / "knowledge" / "wiki"
+    wiki.mkdir(parents=True)
+    evidence = (
+        f"[^source]: source=source-a; revision={revision}; "
+        "locator=filesystem.line_range(README.md#L1-L1)"
+    )
+    if include_file_sha256:
+        evidence += f"; file_sha256={file_digest}"
+    (wiki / "index.md").write_text(
+        "# Filesystem evidence\\n\\nA source-backed statement.[^source]\\n\\n"
+        + evidence + "\\n",
+        encoding="utf-8",
+    )
+    config = {
+        "schema_version": 1,
+        "workspace_root": ".",
+        "knowledge_bases": [{
+            "knowledge_base_id": "demo",
+            "display_name": "Demo Wiki",
+            "path": "knowledge/wiki",
+            "raw_sources": [{
+                "id": "source-a",
+                "adapter": "filesystem",
+                "location": "raw/source-a",
+            }],
+        }],
+    }
+    (tmp_path / "config.yaml").write_text(
+        yaml.safe_dump(config, sort_keys=False), encoding="utf-8",
+    )
+    return raw_file, revision
+
+
+def test_git_revision_change_maps_to_the_published_statement_and_page(tmp_path):
+    source, old_revision = _configure_git_workspace(tmp_path)
+    client = authenticated_client(
+        tmp_path, username="wiki.maintainer", role="producer", raw_access=True,
+    )
+
+    (source / "src" / "boot.cpp").write_text(
+        "int boot() {\\n  return 1;\\n}\\n", encoding="utf-8",
+    )
+    _git(source, "add", ".")
+    _git(source, "commit", "-qm", "source v2")
+
+    response = client.get("/api/v1/knowledge-bases/demo/raw-impact")
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["status"] == "changes_detected"
+    assert result["snapshot_id"]
+    assert result["summary"]["affected_page_count"] == 1
+    assert result["pages"][0]["path"] == "index.md"
+    assert result["pages"][0]["status"] == "affected"
+    reference = result["pages"][0]["references"][0]
+    assert reference["source_id"] == "source-a"
+    assert reference["previous_revision"] == old_revision
+    assert reference["current_revision"] != old_revision
+    assert reference["raw_path"] == "src/boot.cpp"
+    assert "startup manager initializes" in reference["statement_excerpt"].lower()
+    assert "发生变化" in reference["reason"]
+
+
+def test_git_revision_change_does_not_mark_unreferenced_files_as_page_impact(tmp_path):
+    source, old_revision = _configure_git_workspace(tmp_path)
+    client = authenticated_client(
+        tmp_path, username="wiki.maintainer", role="producer", raw_access=True,
+    )
+
+    (source / "src" / "unreferenced.cpp").write_text(
+        "int helper() { return 7; }\\n", encoding="utf-8",
+    )
+    _git(source, "add", ".")
+    _git(source, "commit", "-qm", "add unrelated helper")
+
+    response = client.get("/api/v1/knowledge-bases/demo/raw-impact")
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["status"] == "no_linked_evidence_changed"
+    assert result["pages"] == []
+    assert result["sources"][0]["status"] == "changed_unreferenced"
+    assert result["sources"][0]["previous_revisions"] == [old_revision]
+
+
+def test_filesystem_revision_without_file_hash_is_reported_as_unknown(tmp_path):
+    raw_file, old_revision = _configure_filesystem_workspace(
+        tmp_path, include_file_sha256=False,
+    )
+    client = authenticated_client(
+        tmp_path, username="wiki.maintainer", role="producer", raw_access=True,
+    )
+    raw_file.write_text("new source content\\n", encoding="utf-8")
+
+    response = client.get("/api/v1/knowledge-bases/demo/raw-impact")
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["status"] == "impact_unknown"
+    assert result["summary"]["unknown_page_count"] == 1
+    reference = result["pages"][0]["references"][0]
+    assert reference["previous_revision"] == old_revision
+    assert reference["status"] == "unknown"
+    assert "file_sha256" in reference["reason"]
+
+
+def test_filesystem_revision_with_file_hash_detects_changed_evidence_file(tmp_path):
+    raw_file, old_revision = _configure_filesystem_workspace(
+        tmp_path, include_file_sha256=True,
+    )
+    client = authenticated_client(
+        tmp_path, username="wiki.maintainer", role="producer", raw_access=True,
+    )
+    raw_file.write_text("changed source content\\n", encoding="utf-8")
+
+    response = client.get("/api/v1/knowledge-bases/demo/raw-impact")
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["status"] == "changes_detected"
+    assert result["summary"]["affected_page_count"] == 1
+    reference = result["pages"][0]["references"][0]
+    assert reference["previous_revision"] == old_revision
+    assert reference["status"] == "affected"
+    assert "SHA-256" in reference["reason"]
+
+
+def test_raw_revision_impact_requires_producer_permission(tmp_path):
+    _configure_git_workspace(tmp_path)
+    client = authenticated_client(
+        tmp_path, username="wiki.reader", role="reader", raw_access=True,
+    )
+
+    response = client.get("/api/v1/knowledge-bases/demo/raw-impact")
+
+    assert response.status_code == 403
