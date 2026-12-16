@@ -48,7 +48,7 @@ class ProductionProcessSupervisor:
     def _same_process(pid: int, expected_start_time: float) -> bool | None:
         try:
             process = psutil.Process(pid)
-            return abs(process.create_time() - expected_start_time) <= 0.01
+            return abs(process.create_time() - expected_start_time) <= 1e-6
         except psutil.NoSuchProcess:
             return None
         except (psutil.AccessDenied, OSError):
