@@ -62,6 +62,7 @@ def test_supervisor_stops_worker_and_agent_process_trees_before_retry(tmp_path):
     jobs = ProductionJobStore(run_store, stop_verifier=None)
     queued, _ = _create(jobs)
     worker = _spawn_process_group()
+    reconciler = _spawn_process_group()
     agent = _spawn_process_group()
     try:
         worker_identity = psutil.Process(worker.pid)
@@ -76,6 +77,7 @@ def test_supervisor_stops_worker_and_agent_process_trees_before_retry(tmp_path):
         )
         lease = _lease(claimed, "worker-supervised")
         jobs.mark_running(**lease)
+        _register_process(jobs, lease, "reconciler", reconciler)
         _register_process(jobs, lease, "agent", agent)
         future = datetime.now(timezone.utc) + timedelta(seconds=10)
         assert jobs.interrupt_expired_leases(now=future) == 1
@@ -90,11 +92,13 @@ def test_supervisor_stops_worker_and_agent_process_trees_before_retry(tmp_path):
         worker.poll()
         agent.poll()
         assert worker.returncode is not None
+        assert reconciler.returncode is not None
         assert agent.returncode is not None
         assert _not_running(worker.child_pid)
+        assert _not_running(reconciler.child_pid)
         assert _not_running(agent.child_pid)
     finally:
-        for process in (worker, agent):
+        for process in (worker, reconciler, agent):
             if process.poll() is None:
                 process.kill()
                 process.wait(timeout=5)
