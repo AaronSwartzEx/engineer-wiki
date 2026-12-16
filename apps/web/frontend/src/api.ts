@@ -618,6 +618,7 @@ export interface CreateProductionJobPayload {
   request: { goal: string; selected_paths: string[] };
   expected_base_snapshot_id?: string;
   expected_base_release_sequence?: number;
+  expected_raw_revisions?: Record<string, string>;
 }
 
 export async function createProductionJob(
