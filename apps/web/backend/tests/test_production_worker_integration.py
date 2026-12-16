@@ -144,7 +144,7 @@ def test_worker_recovers_frozen_candidate_and_delivers_once_with_blocked_source_
     settings = Settings.from_project()
 
     class _InterruptAfterFreezeWorker(ProductionWorker):
-        def _finalize_intent(self, intent, *, checkpoint=None):
+        def _finalize_intent(self, intent, *, checkpoint=None, process_callbacks=None):
             raise RuntimeError("simulated process interruption after Candidate freeze")
 
     interrupted_worker = _InterruptAfterFreezeWorker(
@@ -264,13 +264,13 @@ def test_cancel_requested_after_candidate_freeze_is_acknowledged_and_aborts_inte
     settings = Settings.from_project()
 
     class _CancelBeforeFinalizeWorker(ProductionWorker):
-        def _finalize_intent(self, intent, *, checkpoint=None):
+        def _finalize_intent(self, intent, *, checkpoint=None, process_callbacks=None):
             requested = self.jobs.request_cancel(
                 intent["job_id"],
                 owner_id=intent["owner_id"],
             )
             assert requested["status"] == "cancel_requested"
-            return super()._finalize_intent(intent, checkpoint=checkpoint)
+            return super()._finalize_intent(\n                intent, checkpoint=checkpoint, process_callbacks=process_callbacks,\n            )
 
     worker = _CancelBeforeFinalizeWorker(
         tmp_path, store, host, "worker-cancel-after-freeze", settings=settings,
