@@ -44,14 +44,21 @@ def test_supervisor_stops_worker_and_agent_process_trees_before_retry(tmp_path):
     run_store, _ = _store(tmp_path)
     jobs = ProductionJobStore(run_store, stop_verifier=None)
     queued, _ = _create(jobs)
-    claimed = jobs.claim_next_job("worker-supervised", lease_seconds=5)
-    lease = _lease(claimed, "worker-supervised")
-    jobs.mark_running(**lease)
-
     worker = _spawn_process_group()
     agent = _spawn_process_group()
     try:
-        _register_process(jobs, lease, "worker", worker)
+        worker_identity = psutil.Process(worker.pid)
+        claimed = jobs.claim_next_job(
+            "worker-supervised",
+            lease_seconds=5,
+            process_identity={
+                "pid": worker.pid,
+                "process_group_id": None if os.name == "nt" else os.getpgid(worker.pid),
+                "process_start_time": worker_identity.create_time(),
+            },
+        )
+        lease = _lease(claimed, "worker-supervised")
+        jobs.mark_running(**lease)
         _register_process(jobs, lease, "agent", agent)
         future = datetime.now(timezone.utc) + timedelta(seconds=10)
         assert jobs.interrupt_expired_leases(now=future) == 1
