@@ -28,6 +28,7 @@ from .acp_client import (
     run_turn,
 )
 from .acp_process import SessionPersistenceError
+from .process_supervisor import ProductionProcessSupervisor
 from .authorization import AuthorizationDenied, AuthorizationStore
 from .config import load_config
 from .deepquery_snapshot import (
@@ -158,11 +159,13 @@ class ProductionReviewResult(BaseModel):
 class ProductionHost(Protocol):
     def execute(
         self, workspace: Path, prompt: str, checkpoint: Callable[[], None],
-        expected_session: str | None = None,
+        expected_session: str | None = None, on_process_started=None,
+        on_process_stopped=None,
     ) -> tuple[dict, str]: ...
 
     def review(
         self, workspace: Path, prompt: str, checkpoint: Callable[[], None],
+        on_process_started=None, on_process_stopped=None,
     ) -> dict: ...
 
 
@@ -183,7 +186,7 @@ class TraeProductionHost:
         self.read_command = _acp_command(executable, read_only=True)
         self.timeout = timeout
 
-    def execute(self, workspace, prompt, checkpoint, expected_session=None):
+    def execute(self, workspace, prompt, checkpoint, expected_session=None,\n                on_process_started=None, on_process_stopped=None):
         output, session_id = asyncio.run(run_turn(
             self.write_command,
             workspace=str(workspace),
@@ -192,13 +195,15 @@ class TraeProductionHost:
             checkpoint=checkpoint,
             timeout=self.timeout,
             expected_session=expected_session,
+            on_process_started=on_process_started,
+            on_process_stopped=on_process_stopped,
         ))
         try:
             return parse_final_answer(output), session_id
         except (ValueError, RecursionError) as error:
             raise ProductionFailure("Production ACP 最终回复不是唯一且有效的 JSON 对象") from error
 
-    def review(self, workspace, prompt, checkpoint):
+    def review(self, workspace, prompt, checkpoint, on_process_started=None, on_process_stopped=None):
         output, _ = asyncio.run(run_turn(
             self.read_command,
             workspace=str(workspace),
@@ -206,6 +211,8 @@ class TraeProductionHost:
             prompt=prompt,
             checkpoint=checkpoint,
             timeout=min(self.timeout, 900),
+            on_process_started=on_process_started,
+            on_process_stopped=on_process_stopped,
         ))
         try:
             return parse_final_answer(output)
@@ -480,6 +487,7 @@ class ProductionWorker:
         worker_id: str,
         *,
         settings: Settings,
+        supervisor_managed: bool = False,
     ):
         self.root = root.resolve(strict=True)
         self.store = store
@@ -487,12 +495,38 @@ class ProductionWorker:
         self.host = host
         self.worker_id = worker_id
         self.settings = settings
+        self.supervisor_managed = supervisor_managed
         self.authorization = AuthorizationStore(store)
         if self.settings.workspace_root.resolve() != self.root:
             raise ValueError("Production Worker 与配置的授权工作区不一致")
 
     def close(self) -> None:
         self.jobs.withdraw_worker(self.worker_id)
+
+    def _process_callbacks(self, control: "ProductionControl") -> dict:
+        if not self.supervisor_managed:
+            return {}
+
+        def started(pid: int, process_group_id: int | None, process_start_time: float) -> None:
+            self.jobs.register_attempt_process(
+                **control.lease,
+                process_kind="agent",
+                pid=pid,
+                process_group_id=process_group_id,
+                process_start_time=process_start_time,
+            )
+
+        def stopped(pid: int, process_start_time: float) -> None:
+            self.jobs.mark_attempt_process_stopped(
+                control.lease["attempt_id"],
+                pid=pid,
+                process_start_time=process_start_time,
+            )
+
+        return {
+            "on_process_started": started,
+            "on_process_stopped": stopped,
+        }
 
     def _verify_authorization(
         self,
@@ -582,7 +616,11 @@ class ProductionWorker:
         for _ in range(MAX_AGENT_TURNS):
             checkpoint()
             raw, session_id = self.host.execute(
-                candidate_wiki, prompt, checkpoint, expected_session=session_id
+                candidate_wiki,
+                prompt,
+                checkpoint,
+                expected_session=session_id,
+                **self._process_callbacks(control),
             )
             if raw.get("status") == "search":
                 if search_rounds >= MAX_SEARCH_ROUNDS:
@@ -675,6 +713,7 @@ class ProductionWorker:
         base_snapshot_id: str,
         candidate_snapshot_id: str,
         checkpoint: Callable[[], None],
+        process_callbacks: dict | None = None,
     ) -> dict:
         if not hasattr(self.host, "review"):
             return {
@@ -706,6 +745,7 @@ class ProductionWorker:
                 review_root,
                 make_review_prompt(base_snapshot_id, candidate_snapshot_id),
                 checkpoint,
+                **(process_callbacks or {}),
             )
             result = ProductionReviewResult.model_validate(raw)
             return {
@@ -723,7 +763,11 @@ class ProductionWorker:
             _cleanup_tree(review_root)
 
     def _finalize_intent(
-        self, intent: dict, *, checkpoint: Callable[[], None] | None = None,
+        self,
+        intent: dict,
+        *,
+        checkpoint: Callable[[], None] | None = None,
+        process_callbacks: dict | None = None,
     ) -> dict:
         # The caller may have loaded this Intent before a concurrent cancel request.
         # Re-read the authoritative Job state before doing any validation or review.
@@ -817,6 +861,7 @@ class ProductionWorker:
                 intent["base_snapshot_id"],
                 intent["snapshot_id"],
                 checkpoint,
+                process_callbacks=process_callbacks,
             )
         except (QueryCancelled, HostStopUnconfirmed):
             raise
@@ -927,12 +972,19 @@ class ProductionWorker:
             return None
 
         control = ProductionControl(self.jobs, job, self.worker_id)
-        control.start()
         attempt_root = None
         raw_catalog = None
         stopped = True
         phase = "准备 Production Attempt"
         try:
+            if self.supervisor_managed:
+                identity = ProductionProcessSupervisor.capture_current_process()
+                self.jobs.register_attempt_process(
+                    **control.lease,
+                    process_kind="worker",
+                    **identity,
+                )
+            control.start()
             control.checkpoint(force=True)
             settings_result = load_config(self.settings)
             if settings_result.config is None:
@@ -1061,6 +1113,7 @@ class ProductionWorker:
                     if item["intent_id"] == intent["intent_id"]
                 ),
                 checkpoint=control.checkpoint,
+                process_callbacks=self._process_callbacks(control),
             )
             if finalized.get("skipped"):
                 current = self.jobs.get_job(job["job_id"], owner_id=job["owner_id"])
@@ -1106,6 +1159,16 @@ class ProductionWorker:
                 pass
         finally:
             control.close()
+            if self.supervisor_managed and stopped:
+                try:
+                    current = self.jobs.get_job(job["job_id"], owner_id=job["owner_id"])
+                    if current["status"] != "interrupted":
+                        self.jobs.release_attempt_processes(control.lease["attempt_id"])
+                except Exception:
+                    logger.warning(
+                        "Production Job %s: Supervisor 进程登记清理失败",
+                        job["job_id"],
+                    )
             if raw_catalog is not None:
                 try:
                     cleanup_raw_snapshot(raw_catalog.root)
@@ -1130,6 +1193,7 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=1800)
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--worker-id", help="由启动器指定的 Worker ID")
+    parser.add_argument("--supervisor-managed", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
         host = TraeProductionHost(args.timeout)
@@ -1143,6 +1207,7 @@ def main() -> int:
         host,
         args.worker_id or "production-" + uuid.uuid4().hex,
         settings=settings,
+        supervisor_managed=args.supervisor_managed,
     )
     try:
         while True:
