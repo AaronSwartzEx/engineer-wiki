@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import subprocess
 import sys
@@ -10,6 +11,7 @@ import pytest
 
 from engineer_wiki_web.production_store import ProductionJobStore
 from engineer_wiki_web.process_supervisor import ProductionProcessSupervisor
+from engineer_wiki_web.acp_process import AgentProcess
 
 from test_production_store import _create, _lease, _store
 
@@ -138,3 +140,27 @@ def test_supervisor_rejects_reused_pid_identity_without_terminating_process(tmp_
 
     assert supervisor._stop_record(record) is False
     assert psutil.pid_exists(os.getpid())
+
+def test_agent_launch_gate_never_executes_before_identity_registration(tmp_path):
+    marker = tmp_path / "agent-started"
+
+    def reject_registration(pid, process_group_id, process_start_time):
+        raise RuntimeError("simulated registry failure")
+
+    async def start_agent():
+        command = [
+            sys.executable,
+            "-c",
+            f"from pathlib import Path; Path({str(marker)!r}).write_text('started')",
+        ]
+        with pytest.raises(RuntimeError, match="simulated registry failure"):
+            await AgentProcess.start(
+                command,
+                cwd=tmp_path,
+                env=os.environ.copy(),
+                on_started=reject_registration,
+            )
+
+    asyncio.run(start_agent())
+    assert not marker.exists()
+
