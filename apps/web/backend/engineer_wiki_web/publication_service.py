@@ -1566,6 +1566,13 @@ class PublicationService:
         actor: Principal,
         request: PublishRequest,
     ) -> dict:
+        # Reject non-Publishers before loading Candidate artifacts or manifests.
+        with self.run_store._connection() as connection:
+            user = self._active_user(connection, actor)
+            self._require_permission(
+                connection, actor, self.knowledge_base_id, "kb.publish",
+                is_system_admin=bool(user["is_admin"]),
+            )
         bundle = self._load_candidate_bundle(candidate_id)
         candidate = bundle["candidate"]
         mode = bundle["visibility"]["visibility_mode"]
@@ -1576,15 +1583,10 @@ class PublicationService:
         elif bundle["dependency"].get("raw_source_ids"):
             raise SnapshotError("kb_readers Manifest 不能包含 Raw 依赖。", "VISIBILITY_MANIFEST_INVALID", 503)
 
-        # Check the publisher and the Approval's reviewer before allowing
-        # index creation for a not-yet-published Candidate. The publisher need
-        # not be the reviewer; the final transaction repeats every check.
+        # The Publisher was checked before Candidate artifact loading. Validate
+        # the Approval's reviewer before index creation; the final transaction
+        # repeats the authorization and approval checks.
         with self.run_store._connection() as connection:
-            user = self._active_user(connection, actor)
-            self._require_permission(
-                connection, actor, self.knowledge_base_id, "kb.publish",
-                is_system_admin=bool(user["is_admin"]),
-            )
             approval = connection.execute(
                 """SELECT * FROM review_decisions
                    WHERE approval_id=? AND candidate_id=? AND decision='approve'""",
