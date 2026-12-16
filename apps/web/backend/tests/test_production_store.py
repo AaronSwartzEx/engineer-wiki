@@ -182,6 +182,26 @@ def test_schema_v6_upgrade_adds_job_tables_without_rewriting_chat_data(tmp_path)
         } <= tables
 
 
+def test_schema_v13_migration_adds_process_supervisor_tables(tmp_path):
+    database = tmp_path / "runs.sqlite3"
+    RunStore(database)
+    with sqlite3.connect(database) as connection:
+        connection.execute("DROP TABLE production_retry_requests")
+        connection.execute("DROP TABLE attempt_processes")
+        connection.execute("PRAGMA user_version=13")
+
+    RunStore(database)
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 14
+        tables = {
+            row[0] for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
+        assert {"attempt_processes", "production_retry_requests"} <= tables
+        assert not connection.execute("PRAGMA foreign_key_check").fetchall()
+
+
 def test_job_creation_fails_closed_until_published_head_exists(tmp_path):
     run_store = RunStore(tmp_path / "runs.sqlite3")
     jobs = ProductionJobStore(run_store)
