@@ -289,6 +289,78 @@ def test_retry_fails_closed_without_process_supervisor(tmp_path):
     assert error.value.code == "AGENT_STOP_NOT_CONFIRMED"
 
 
+def test_retry_request_is_idempotent_and_creates_only_one_new_attempt(tmp_path):
+    run_store, _ = _store(tmp_path)
+    jobs = ProductionJobStore(run_store, stop_verifier=lambda job_id, attempt_id: True)
+    job, _ = _create(jobs)
+    claimed = jobs.claim_next_job("worker-retry-idempotent", lease_seconds=5)
+    lease = _lease(claimed, "worker-retry-idempotent")
+    jobs.mark_running(**lease)
+    jobs.interrupt_expired_leases(
+        now=datetime.now(timezone.utc) + timedelta(seconds=10),
+    )
+
+    first = jobs.retry_job(
+        job["job_id"],
+        owner_id="legacy",
+        idempotency_key="retry-key-001",
+    )
+    repeated = jobs.retry_job(
+        job["job_id"],
+        owner_id="legacy",
+        idempotency_key="retry-key-001",
+    )
+
+    assert first["status"] == "queued"
+    assert first["active_attempt"]["attempt_no"] == 2
+    assert repeated["active_attempt"]["attempt_id"] == first["active_attempt"]["attempt_id"]
+    with run_store._connection() as connection:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM job_attempts WHERE job_id=?",
+            (job["job_id"],),
+        ).fetchone()[0] == 2
+        assert connection.execute(
+            "SELECT COUNT(*) FROM production_retry_requests WHERE job_id=?",
+            (job["job_id"],),
+        ).fetchone()[0] == 1
+        assert connection.execute(
+            "SELECT COUNT(*) FROM job_events WHERE job_id=? AND event_type='job.retried'",
+            (job["job_id"],),
+        ).fetchone()[0] == 1
+
+
+def test_attempt_process_registration_is_lease_fenced_and_not_public(tmp_path):
+    run_store, jobs = _store(tmp_path)
+    job, _ = _create(jobs)
+    claimed = jobs.claim_next_job("worker-process-registry")
+    lease = _lease(claimed, "worker-process-registry")
+    process_id = jobs.register_attempt_process(
+        **lease,
+        process_kind="worker",
+        pid=12345,
+        process_group_id=12345,
+        process_start_time=123.5,
+    )
+    assert process_id.startswith("process_")
+    current = jobs.list_attempt_processes(job["job_id"], lease["attempt_id"])
+    assert len(current) == 1
+    assert current[0]["pid"] == 12345
+    assert "processes" not in jobs.get_job(job["job_id"], owner_id="legacy")["active_attempt"]
+
+    jobs.interrupt_expired_leases(
+        now=datetime.now(timezone.utc) + timedelta(seconds=130),
+    )
+    with pytest.raises(RunStateConflict) as error:
+        jobs.register_attempt_process(
+            **lease,
+            process_kind="agent",
+            pid=12346,
+            process_group_id=12346,
+            process_start_time=124.5,
+        )
+    assert error.value.code == "JOB_LEASE_LOST"
+
+
 def test_production_worker_never_claims_import_jobs(tmp_path):
     _, jobs = _store(tmp_path)
     job, _ = _create(jobs)
