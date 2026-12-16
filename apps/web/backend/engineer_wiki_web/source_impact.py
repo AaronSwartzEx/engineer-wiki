@@ -240,6 +240,8 @@ def analyze_raw_revision_impact(
         if not isinstance(item, dict):
             raise SourceImpactError("Published Dependency Manifest 路径记录无效。", "DEPENDENCY_MANIFEST_INVALID", 503)
         relative = _safe_wiki_path(item.get("path")).as_posix()
+        if not relative.lower().endswith(".md"):
+            continue
         page_file = wiki_root.joinpath(*PurePosixPath(relative).parts)
         try:
             snapshot_service._assert_safe_artifact_path(page_file, expect_directory=False)
