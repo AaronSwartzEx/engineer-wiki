@@ -205,6 +205,8 @@ def _load_configured_knowledge_base(knowledge_base_id: str):
 def _load_reader_knowledge_base(
     knowledge_base_id: str,
     principal: Principal | None = None,
+    *,
+    include_head: bool = False,
 ):
     settings, configured = _load_configured_knowledge_base(knowledge_base_id)
     if principal is not None:
@@ -258,7 +260,10 @@ def _load_reader_knowledge_base(
             status_code=error.status_code,
             detail={"code": error.code, "message": str(error)},
         ) from error
-    return settings, configured.model_copy(update={"path": published_path})
+    knowledge_base = configured.model_copy(update={"path": published_path})
+    if include_head:
+        return settings, knowledge_base, head
+    return settings, knowledge_base
 
 
 def _reader_error(error: ReaderError) -> HTTPException:
@@ -283,10 +288,17 @@ def get_snapshot(
     knowledge_base_id: str,
     principal: Principal = Depends(_principal_dependency),
 ) -> dict:
-    settings, knowledge_base = _load_reader_knowledge_base(knowledge_base_id, principal)
+    settings, knowledge_base, head = _load_reader_knowledge_base(
+        knowledge_base_id, principal, include_head=True
+    )
     _require_kb_permission(principal, knowledge_base_id)
     try:
-        return read_snapshot(knowledge_base, settings.workspace_root)
+        snapshot = read_snapshot(knowledge_base, settings.workspace_root)
+        return {
+            **snapshot,
+            "visibility_manifest_id": head["current_visibility_manifest_id"],
+            "release_sequence": head["release_sequence"],
+        }
     except ReaderError as error:
         raise _reader_error(error) from error
 
@@ -309,9 +321,12 @@ def search_pages(
     limit: int = 20,
     offset: int = 0,
     snapshot_id: str | None = None,
+    visibility_manifest_id: str | None = Query(None, max_length=128),
     principal: Principal = Depends(_principal_dependency),
 ) -> dict:
-    settings, knowledge_base = _load_reader_knowledge_base(knowledge_base_id, principal)
+    settings, knowledge_base, head = _load_reader_knowledge_base(
+        knowledge_base_id, principal, include_head=True
+    )
     _require_kb_permission(principal, knowledge_base_id)
     try:
         if snapshot_id is not None and (
@@ -321,12 +336,17 @@ def search_pages(
         ):
             raise SearchError("snapshot_id 参数无效", "invalid_query")
         snapshot = load_snapshot_data(knowledge_base, settings.workspace_root)
+        if (
+            visibility_manifest_id is not None
+            and visibility_manifest_id != head["current_visibility_manifest_id"]
+        ):
+            raise SearchError("Wiki 可见性版本已变化，请刷新后重新搜索", "snapshot_changed")
         if snapshot_id is not None and snapshot_id != snapshot["snapshot_id"]:
             raise SearchError(
                 "Wiki 快照已变化，请刷新后重新搜索",
                 "snapshot_changed",
             )
-        return search_snapshot(
+        result = search_snapshot(
             knowledge_base,
             settings.workspace_root,
             snapshot,
@@ -334,6 +354,11 @@ def search_pages(
             limit=limit,
             offset=offset,
         )
+        return {
+            **result,
+            "visibility_manifest_id": head["current_visibility_manifest_id"],
+            "release_sequence": head["release_sequence"],
+        }
     except ReaderError as error:
         raise _reader_error(error) from error
     except SearchError as error:
@@ -360,9 +385,12 @@ def graph_pages(
     depth: int = Query(1, ge=1, le=2),
     limit: int = Query(100, ge=1, le=200),
     snapshot_id: str | None = Query(None, max_length=128),
+    visibility_manifest_id: str | None = Query(None, max_length=128),
     principal: Principal = Depends(_principal_dependency),
 ) -> dict:
-    settings, knowledge_base = _load_reader_knowledge_base(knowledge_base_id, principal)
+    settings, knowledge_base, head = _load_reader_knowledge_base(
+        knowledge_base_id, principal, include_head=True
+    )
     _require_kb_permission(principal, knowledge_base_id)
     try:
         if snapshot_id is not None and (
@@ -372,12 +400,17 @@ def graph_pages(
         ):
             raise GraphError("snapshot_id 参数无效", "invalid_query")
         snapshot = load_snapshot_data(knowledge_base, settings.workspace_root)
+        if (
+            visibility_manifest_id is not None
+            and visibility_manifest_id != head["current_visibility_manifest_id"]
+        ):
+            raise GraphError("Wiki 可见性版本已变化，请刷新后重新获取图谱", "snapshot_changed")
         if snapshot_id is not None and snapshot_id != snapshot["snapshot_id"]:
             raise GraphError(
                 "Wiki 快照 已变化，请刷新快照后重新获取图谱",
                 "snapshot_changed",
             )
-        return build_graph(
+        result = build_graph(
             knowledge_base,
             snapshot,
             page_id=page_id,
@@ -385,6 +418,11 @@ def graph_pages(
             depth=depth,
             limit=limit,
         )
+        return {
+            **result,
+            "visibility_manifest_id": head["current_visibility_manifest_id"],
+            "release_sequence": head["release_sequence"],
+        }
     except ReaderError as error:
         raise _reader_error(error) from error
     except GraphError as error:
@@ -395,12 +433,29 @@ def graph_pages(
 def get_page(
     knowledge_base_id: str,
     page_id: str,
+    snapshot_id: str | None = Query(None, max_length=128),
+    visibility_manifest_id: str | None = Query(None, max_length=128),
     principal: Principal = Depends(_principal_dependency),
 ) -> dict:
-    settings, knowledge_base = _load_reader_knowledge_base(knowledge_base_id, principal)
+    settings, knowledge_base, head = _load_reader_knowledge_base(
+        knowledge_base_id, principal, include_head=True
+    )
     _require_kb_permission(principal, knowledge_base_id)
     try:
-        return read_page(knowledge_base, settings.workspace_root, page_id)
+        page = read_page(knowledge_base, settings.workspace_root, page_id)
+        if (
+            (snapshot_id is not None and snapshot_id != head["current_snapshot_id"])
+            or (
+                visibility_manifest_id is not None
+                and visibility_manifest_id != head["current_visibility_manifest_id"]
+            )
+        ):
+            raise ReaderError("Wiki 发布版本已变化，请刷新后重新打开页面", "snapshot_changed")
+        return {
+            **page,
+            "visibility_manifest_id": head["current_visibility_manifest_id"],
+            "release_sequence": head["release_sequence"],
+        }
     except ReaderError as error:
         raise _reader_error(error) from error
 
@@ -411,12 +466,23 @@ def get_asset(
     page_id: str = Query(..., max_length=128),
     path: str = Query(..., min_length=1, max_length=1024),
     snapshot_id: str = Query(..., max_length=128),
+    visibility_manifest_id: str | None = Query(None, max_length=128),
     root_relative: bool = False,
     principal: Principal = Depends(_principal_dependency),
 ) -> Response:
-    settings, knowledge_base = _load_reader_knowledge_base(knowledge_base_id, principal)
+    settings, knowledge_base, head = _load_reader_knowledge_base(
+        knowledge_base_id, principal, include_head=True
+    )
     _require_kb_permission(principal, knowledge_base_id)
     try:
+        if (
+            snapshot_id != head["current_snapshot_id"]
+            or (
+                visibility_manifest_id is not None
+                and visibility_manifest_id != head["current_visibility_manifest_id"]
+            )
+        ):
+            raise ReaderError("Wiki 发布版本已变化，请刷新后重新加载图片", "snapshot_changed")
         content, media_type = read_asset(
             knowledge_base,
             settings.workspace_root,
@@ -430,6 +496,9 @@ def get_asset(
             media_type=media_type,
             headers={
                 "Cache-Control": "no-store",
+                "X-Wiki-Snapshot-ID": head["current_snapshot_id"],
+                "X-Wiki-Visibility-Manifest-ID": head["current_visibility_manifest_id"],
+                "X-Wiki-Release-Sequence": str(head["release_sequence"]),
                 "X-Content-Type-Options": "nosniff",
                 "Cross-Origin-Resource-Policy": "same-origin",
             },

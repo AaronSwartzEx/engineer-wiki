@@ -8,9 +8,21 @@ Search 与 Graph 共用 Reader 生成的 Markdown 快照，不独立扫描工作
 - 每次请求先通过 Reader 校验目录和文件状态；索引不匹配时事务化重建。
 - 请求携带 snapshot_id 时，若快照变化则返回 HTTP 409 / snapshot_changed。前端刷新快照，不混用旧分页、节点或页面。
 
+## Published version binding
+
+Snapshot、Reader Page、Search、Graph responses carry the same `snapshot_id`,
+`visibility_manifest_id`, and monotonic `release_sequence` captured from one
+published Head read. Reader page requests include the snapshot returned by the
+Snapshot endpoint; a stale request returns `snapshot_changed` rather than
+silently opening a page from a newer release.
+
+Graph derivation is deterministic and cached by immutable Knowledge Base /
+Snapshot identity. Search indexes are durable and snapshot-scoped; they are
+prepared before Initial Import, Publish, and Rollback switch the Head.
+
 ## Search
 
-实现：search.py。每个知识库使用 runtime/search-index/<knowledge_base_id>.sqlite3。
+实现：search.py。每个不可变快照使用独立索引文件：runtime/search-index/<knowledge_base_id>-<sha256(snapshot_id)>.sqlite3。不同 Snapshot 的索引不会互相覆盖；索引可按需重建，旧版本索引保留以支持跨发布读取。Initial Import、Publish 和 Rollback 在原子切换 Head 前必须准备并验证目标 Snapshot 的 Search Index，准备失败时 Head 保持不变。
 
 - 只检索 Markdown 标题和正文。
 - 文本按 Unicode NFKC、case-fold 规范化；查询不解释为 FTS 语法，SQL 使用参数化查询。

@@ -76,6 +76,7 @@ function WikiImage({
     knowledgeBaseId,
     page.page_id,
     page.snapshot_id,
+    page.visibility_manifest_id,
   );
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
 
@@ -205,9 +206,15 @@ export default function ReaderView({ knowledgeBaseId }: ReaderProps) {
     setPageLoading(true);
     setPageError(null);
     setPage(null);
-    void fetchWikiPage(knowledgeBaseId, selectedPageId, controller.signal)
+    void fetchWikiPage(
+      knowledgeBaseId, selectedPageId, controller.signal,
+      snapshot.snapshot_id, snapshot.visibility_manifest_id,
+    )
       .then((result) => {
-        if (snapshot && result.snapshot_id !== snapshot.snapshot_id) {
+        if (snapshot && (
+          result.snapshot_id !== snapshot.snapshot_id
+          || result.visibility_manifest_id !== snapshot.visibility_manifest_id
+        )) {
           setPageError('Wiki 快照 已变化，正在刷新快照…');
           void loadSnapshot();
           return;
@@ -222,7 +229,7 @@ export default function ReaderView({ knowledgeBaseId }: ReaderProps) {
         if (!controller.signal.aborted) setPageLoading(false);
       });
     return () => controller.abort();
-  }, [knowledgeBaseId, selectedPageId, snapshot?.snapshot_id]);
+  }, [knowledgeBaseId, selectedPageId, snapshot?.snapshot_id, snapshot?.visibility_manifest_id]);
 
   const handleNavigate = (pageId: string) => {
     setSelectedPageId(pageId);

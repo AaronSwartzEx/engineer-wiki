@@ -53,6 +53,8 @@ export interface WikiSnapshot {
   knowledge_base_id: string;
   display_name: string;
   snapshot_id: string;
+  visibility_manifest_id: string;
+  release_sequence: number;
   page_count: number;
   hidden_page_count: number;
   warning_count: number;
@@ -63,6 +65,8 @@ export interface WikiSnapshot {
 export interface WikiPage extends WikiPageSummary {
   knowledge_base_id: string;
   snapshot_id: string;
+  visibility_manifest_id: string;
+  release_sequence: number;
   markdown: string;
 }
 
@@ -77,6 +81,8 @@ export interface SearchResult {
 export interface SearchResponse {
   knowledge_base_id: string;
   snapshot_id: string;
+  visibility_manifest_id: string;
+  release_sequence: number;
   query: string;
   total: number;
   limit: number;
@@ -111,6 +117,8 @@ export type GraphTruncationReason = 'node_limit' | 'link_limit' | 'edge_limit' |
 export interface GraphResponse {
   knowledge_base_id: string;
   snapshot_id: string;
+  visibility_manifest_id: string;
+  release_sequence: number;
   nodes: GraphNode[];
   edges: GraphEdge[];
   warnings: GraphWarning[];
@@ -126,4 +134,5 @@ export interface GraphRequest {
   depth?: 1 | 2;
   limit?: number;
   snapshotId: string;
+  visibilityManifestId?: string;
 }

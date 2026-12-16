@@ -208,6 +208,8 @@ def test_reader_uses_the_immutable_published_snapshot_after_source_edits(tmp_pat
     assert first.status_code == 200
     first_body = first.json()
     assert first_body["snapshot_id"].startswith("sha256:")
+    assert first_body["visibility_manifest_id"]
+    assert first_body["release_sequence"] == 1
     assert first_body["pages"][0]["title"] == "Published Version"
 
     source.write_text("# Unpublished External Edit\n", encoding="utf-8")
@@ -248,9 +250,48 @@ def test_search_endpoint_returns_results_from_reader_snapshot(tmp_path, monkeypa
     assert response.status_code == 200
     body = response.json()
     assert body["snapshot_id"] == "snapshot-current"
+    assert body["visibility_manifest_id"]
+    assert body["release_sequence"] == 1
     assert body["total"] == 1
     assert body["results"][0]["page_id"] == "runtime.startup"
     assert body["results"][0]["matched_fields"] == ["body"]
+
+
+def test_reader_page_request_rejects_a_changed_snapshot(tmp_path, monkeypatch):
+    _write_search_config(tmp_path, monkeypatch)
+    wiki = tmp_path / "knowledge" / "wiki"
+    wiki.mkdir(parents=True, exist_ok=True)
+    (wiki / "index.md").write_text("# Published Version", encoding="utf-8")
+
+    from test_auth_helpers import authenticated_client
+    client = authenticated_client(tmp_path)
+    snapshot = client.get("/api/v1/knowledge-bases/demo/snapshot").json()
+    page_id = snapshot["pages"][0]["page_id"]
+    page = client.get(
+        f"/api/v1/knowledge-bases/demo/pages/{page_id}",
+        params={"snapshot_id": "sha256:" + "f" * 64},
+    )
+    assert page.status_code == 409
+    assert page.json()["detail"]["code"] == "snapshot_changed"
+
+    current = client.get(
+        f"/api/v1/knowledge-bases/demo/pages/{page_id}",
+        params={"snapshot_id": snapshot["snapshot_id"]},
+    )
+    assert current.status_code == 200
+    assert current.json()["snapshot_id"] == snapshot["snapshot_id"]
+    assert current.json()["visibility_manifest_id"] == snapshot["visibility_manifest_id"]
+    assert current.json()["release_sequence"] == snapshot["release_sequence"]
+
+    stale_visibility = client.get(
+        f"/api/v1/knowledge-bases/demo/pages/{page_id}",
+        params={
+            "snapshot_id": snapshot["snapshot_id"],
+            "visibility_manifest_id": "f" * 64,
+        },
+    )
+    assert stale_visibility.status_code == 409
+    assert stale_visibility.json()["detail"]["code"] == "snapshot_changed"
 
 
 def test_search_endpoint_rejects_a_changed_snapshot(tmp_path, monkeypatch):
@@ -354,6 +395,8 @@ def test_graph_endpoint_returns_reader_snapshot_relationships(tmp_path, monkeypa
     assert response.status_code == 200
     body = response.json()
     assert body["snapshot_id"] == "snapshot-current"
+    assert body["visibility_manifest_id"]
+    assert body["release_sequence"] == 1
     assert body["total_pages"] == 2
     assert body["indexed_edge_count"] == 2
     assert body["truncation_reasons"] == []

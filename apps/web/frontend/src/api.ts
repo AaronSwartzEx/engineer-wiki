@@ -154,7 +154,7 @@ export async function fetchWikiSnapshot(
 ): Promise<WikiSnapshot> {
   const response = await fetch(
     '/api/v1/knowledge-bases/' + encodeURIComponent(knowledgeBaseId) + '/snapshot',
-    { signal },
+    { signal, cache: 'no-store' },
   );
   if (!response.ok) throw await readApiError(response);
   return (await response.json()) as WikiSnapshot;
@@ -164,10 +164,17 @@ export async function fetchWikiPage(
   knowledgeBaseId: string,
   pageId: string,
   signal?: AbortSignal,
+  snapshotId?: string,
+  visibilityManifestId?: string,
 ): Promise<WikiPage> {
+  const params = new URLSearchParams();
+  if (snapshotId) params.set('snapshot_id', snapshotId);
+  if (visibilityManifestId) params.set('visibility_manifest_id', visibilityManifestId);
+  const queryString = params.toString();
+  const query = queryString ? '?' + queryString : '';
   const response = await fetch(
-    '/api/v1/knowledge-bases/' + encodeURIComponent(knowledgeBaseId) + '/pages/' + encodeURIComponent(pageId),
-    { signal },
+    '/api/v1/knowledge-bases/' + encodeURIComponent(knowledgeBaseId) + '/pages/' + encodeURIComponent(pageId) + query,
+    { signal, cache: 'no-store' },
   );
   if (!response.ok) throw await readApiError(response);
   return (await response.json()) as WikiPage;
@@ -177,6 +184,7 @@ export async function fetchWikiPage(
 export interface SearchRequest {
   query: string;
   snapshotId: string;
+  visibilityManifestId?: string;
   limit?: number;
   offset?: number;
 }
@@ -189,13 +197,14 @@ export async function fetchWikiSearch(
   const params = new URLSearchParams({
     q: request.query,
     snapshot_id: request.snapshotId,
+    ...(request.visibilityManifestId ? { visibility_manifest_id: request.visibilityManifestId } : {}),
     limit: String(request.limit ?? 20),
     offset: String(request.offset ?? 0),
   });
 
   const response = await fetch(
     '/api/v1/knowledge-bases/' + encodeURIComponent(knowledgeBaseId) + '/search?' + params.toString(),
-    { signal },
+    { signal, cache: 'no-store' },
   );
   if (!response.ok) throw await readApiError(response);
   return (await response.json()) as SearchResponse;
@@ -213,11 +222,12 @@ export async function fetchWikiGraph(
     limit: String(request.limit ?? 100),
     snapshot_id: request.snapshotId,
   });
+  if (request.visibilityManifestId) params.set('visibility_manifest_id', request.visibilityManifestId);
   if (request.pageId) params.set('page_id', request.pageId);
 
   const response = await fetch(
     '/api/v1/knowledge-bases/' + encodeURIComponent(knowledgeBaseId) + '/graph?' + params.toString(),
-    { signal },
+    { signal, cache: 'no-store' },
   );
   if (!response.ok) throw await readApiError(response);
   return (await response.json()) as GraphResponse;

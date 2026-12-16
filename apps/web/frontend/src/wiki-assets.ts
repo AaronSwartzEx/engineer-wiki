@@ -24,6 +24,7 @@ export function resolveWikiAssetUrl(
   knowledgeBaseId: string,
   pageId: string,
   snapshotId: string,
+  visibilityManifestId: string,
 ): string | null {
   if (
     !src
@@ -56,6 +57,7 @@ export function resolveWikiAssetUrl(
       page_id: pageId,
       path,
       snapshot_id: snapshotId,
+      visibility_manifest_id: visibilityManifestId,
       root_relative: 'true',
     });
     return '/api/v1/knowledge-bases/' + encodeURIComponent(knowledgeBaseId)

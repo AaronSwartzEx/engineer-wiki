@@ -1356,6 +1356,35 @@ class PublicationService:
             "actor_principal_id","reason","created_at",
         )}
 
+    def _prepare_snapshot_search_index(self, snapshot_id: str) -> dict:
+        """Build the required immutable Search index before changing the Head."""
+        from .graph import build_graph
+        from .reader import load_snapshot_data
+        from .search import prepare_search_index
+
+        wiki_path = self.snapshot.wiki_relative_path(self.knowledge_base_id, snapshot_id)
+        indexed_kb = self.knowledge_base.model_copy(update={"path": wiki_path})
+        indexed_snapshot = load_snapshot_data(
+            indexed_kb, self.snapshot.workspace_root, use_cache=False
+        )
+        if indexed_snapshot["snapshot_id"] != snapshot_id:
+            raise SnapshotError(
+                "待发布 Snapshot 与 Reader 内容摘要不一致。",
+                "SNAPSHOT_INDEX_MISMATCH",
+                503,
+            )
+        search_index = prepare_search_index(
+            indexed_kb, self.snapshot.workspace_root, indexed_snapshot
+        )
+        graph_index = build_graph(indexed_kb, indexed_snapshot)
+        if graph_index.get("snapshot_id") != snapshot_id:
+            raise SnapshotError(
+                "待发布 Snapshot Graph Index 与 Head 版本不一致。",
+                "SNAPSHOT_INDEX_MISMATCH",
+                503,
+            )
+        return {"search": search_index, "graph": {"snapshot_id": snapshot_id}}
+
     def publish(
         self,
         candidate_id: str,
@@ -1371,6 +1400,43 @@ class PublicationService:
             self._validate_source_bindings(bundle["dependency"])
         elif bundle["dependency"].get("raw_source_ids"):
             raise SnapshotError("kb_readers Manifest 不能包含 Raw 依赖。", "VISIBILITY_MANIFEST_INVALID", 503)
+
+        # Check the publisher and the Approval's reviewer before allowing
+        # index creation for a not-yet-published Candidate. The publisher need
+        # not be the reviewer; the final transaction repeats every check.
+        with self.run_store._connection() as connection:
+            user = self._active_user(connection, actor)
+            self._require_permission(
+                connection, actor, self.knowledge_base_id, "kb.publish",
+                is_system_admin=bool(user["is_admin"]),
+            )
+            approval = connection.execute(
+                """SELECT * FROM review_decisions
+                   WHERE approval_id=? AND candidate_id=? AND decision='approve'""",
+                (request.approval_id, candidate_id),
+            ).fetchone()
+            if approval is None:
+                raise RunStateConflict("Approval 不存在或不属于该 Candidate。", "APPROVAL_STALE")
+            reviewer, reviewer_user = self._principal_for_id(
+                connection, approval["principal_id"]
+            )
+            self._require_permission(
+                connection, reviewer, self.knowledge_base_id, "kb.review",
+                is_system_admin=bool(reviewer_user["is_admin"]),
+            )
+            if mode == "source_intersection":
+                self._require_source_grants(
+                    connection, reviewer, bundle["base_dependency"].get("raw_source_ids", [])
+                )
+                self._require_source_grants(
+                    connection, reviewer, bundle["dependency"].get("raw_source_ids", [])
+                )
+            else:
+                self._require_permission(
+                    connection, reviewer, self.knowledge_base_id, "kb.declassify",
+                    is_system_admin=bool(reviewer_user["is_admin"]),
+                )
+        self._prepare_snapshot_search_index(candidate["candidate_snapshot_id"])
 
         stale = False
         result = None
@@ -1611,6 +1677,13 @@ class PublicationService:
         )
         if target_bundle["visibility_manifest"]["visibility_mode"] not in {"source_intersection", "kb_readers"}:
             raise RunStateConflict("不能回滚到 quarantined Release。", "VISIBILITY_MANIFEST_INVALID")
+        with self.run_store._connection() as connection:
+            user = self._active_user(connection, actor)
+            self._require_permission(
+                connection, actor, self.knowledge_base_id, "kb.publish",
+                is_system_admin=bool(user["is_admin"]),
+            )
+        self._prepare_snapshot_search_index(target["to_snapshot_id"])
 
         with self.run_store._transaction() as connection:
             user = self._active_user(connection, actor)
