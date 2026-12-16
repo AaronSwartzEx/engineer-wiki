@@ -191,14 +191,20 @@ class ProductionJobStore:
             if attempt_row is not None:
                 attempt = self._public_attempt(attempt_row)
                 process_rows = connection.execute(
-                    """SELECT state,COUNT(*) AS count FROM attempt_processes
-                       WHERE attempt_id=? GROUP BY state""",
+                    """SELECT process_kind,state,COUNT(*) AS count FROM attempt_processes
+                       WHERE attempt_id=? GROUP BY process_kind,state""",
                     (attempt_row["attempt_id"],),
                 ).fetchall()
-                counts = {row["state"]: int(row["count"]) for row in process_rows}
+                counts = {
+                    (row["process_kind"], row["state"]): int(row["count"])
+                    for row in process_rows
+                }
                 total = sum(counts.values())
-                active = counts.get("active", 0)
-                if total == 0:
+                active = sum(
+                    count for (kind, state), count in counts.items() if state == "active"
+                )
+                worker_registered = any(kind == "worker" for kind, _ in counts)
+                if total == 0 or not worker_registered:
                     supervisor_state = "unregistered"
                 elif active == 0:
                     supervisor_state = "stopped"
