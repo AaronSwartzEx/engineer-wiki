@@ -6,6 +6,8 @@ from pathlib import Path
 
 import yaml
 
+import pytest
+
 from engineer_wiki_web.authorization import AuthorizationStore
 from engineer_wiki_web.acp_process import HostStopUnconfirmed
 from engineer_wiki_web.production_store import ProductionJobStore
