@@ -165,7 +165,7 @@ AI Review 的 `PARTIAL` 表示 Review 已执行且没有要求返工的 Finding�
    - chat_sessions、chat_turns、runs、run_events、browser_identities 的行数
    - 备份文件路径及 SHA-256
 
-备份和恢复命令以 [Phase 1 Web 数据兼容说明](../../docs/migration/phase1-web.md) 为准。不要在服务运行时只复制 SQLite 主文件；如果数据库启用了 WAL，必须先停止全部使用者，再进行目录备份。
+备份和恢复命令以 [Phase 1 Web 数据兼容说明](../../../docs/migration/phase1-web.md) 为准。不要在服务运行时只复制 SQLite 主文件；如果数据库启用了 WAL，必须先停止全部使用者，再进行目录备份。
 
 **迁移后验证**
 
