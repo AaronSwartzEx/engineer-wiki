@@ -6,10 +6,10 @@ const overview = { page_id: 'overview', title: '演示总览', path: 'index.md' 
 const core = { page_id: 'core', title: '核心模块', path: 'modules/core.md' };
 const pages = [overview, core];
 
-async function fixture(page, { authenticated = true } = {}) {
+async function fixture(page, { authenticated = true, auditTrace = false } = {}) {
   const candidateId = 'candidate_' + '1'.repeat(32);
   const approvalId = 'approval_' + '2'.repeat(32);
-  const baseSnapshotId = 'sha256:' + 'a'.repeat(64);
+  const baseSnapshotId = original;
   const candidateSnapshotId = 'sha256:' + 'b'.repeat(64);
   const candidate = {
     candidate_id: candidateId, job_id: 'job_' + '3'.repeat(32), knowledge_base_id: kb,
@@ -88,9 +88,32 @@ async function fixture(page, { authenticated = true } = {}) {
     releases: [initialRelease],
     reviewDecisionRequest: null,
     publishRequest: null,
+    productionJobRequest: null,
+    productionJob: null,
+    productionJobPolls: 0,
+    reworkCandidate: null,
+    reworkCandidateDetail: null,
     approvalId,
     aiFindingId,
   };
+  if (auditTrace) {
+    state.reviewDetail.candidate.status = 'published';
+    state.reviewDetail.candidate.candidate_snapshot_id = original;
+    state.reviewCandidates[0].status = 'published';
+    state.reviewCandidates[0].candidate_snapshot_id = original;
+    state.reviewDetail.reports.source_verification.findings[0].path = 'modules/core.md';
+    state.releaseHead.current_snapshot_id = original;
+    state.releaseHead.release_sequence = 2;
+    state.releases.unshift({
+      release_id: 'release_' + '8'.repeat(32), knowledge_base_id: kb, sequence: 2,
+      action: 'publish', from_snapshot_id: baseSnapshotId, to_snapshot_id: original,
+      target_visibility_manifest_id: state.reviewDetail.candidate.visibility_manifest_id,
+      rollback_target_release_id: null, base_release_sequence: 1, candidate_id: candidateId,
+      approval_id: approvalId, idempotency_key: 'publish-audit-test',
+      actor_principal_id: 'user-test', reason: 'Publish reviewed candidate',
+      created_at: '2026-12-16T00:20:00Z',
+    });
+  }
   const session = (chat, after = 0) => {
     const turns = state.runs.filter(run => run.request.input.chat_id === chat.chat_id);
     const last = turns.at(-1);
@@ -177,6 +200,52 @@ async function fixture(page, { authenticated = true } = {}) {
     });
     if (path === '/api/v1/candidates/' + state.reviewDetail.candidate.candidate_id && method === 'GET') {
       return send(state.reviewDetail);
+    }
+    if (state.reworkCandidate && path === '/api/v1/candidates/' + state.reworkCandidate.candidate_id && method === 'GET') {
+      return send(state.reworkCandidateDetail);
+    }
+    if (path === '/api/v1/production-jobs' && method === 'POST') {
+      const request = route.request().postDataJSON();
+      state.productionJobRequest = request;
+      state.productionJob = {
+        job_id: 'job_' + 'c'.repeat(32), knowledge_base_id: kb, operation: request.operation,
+        request: request.request, base_snapshot_id: state.releaseHead.current_snapshot_id,
+        base_release_sequence: state.releaseHead.release_sequence, status: 'queued',
+        active_attempt_id: 'attempt_' + 'd'.repeat(32), attempt_generation: 1,
+        lease_generation: 1, cancel_requested_at: null,
+        created_at: '2026-12-16T00:30:00Z', updated_at: '2026-12-16T00:30:00Z',
+        delivered_at: null, runner_available: true, message: '新一轮 Update Job 已排队。',
+      };
+      state.reworkCandidate = {
+        ...state.reviewDetail.candidate,
+        candidate_id: 'candidate_' + '5'.repeat(32),
+        job_id: state.productionJob.job_id,
+        base_snapshot_id: state.releaseHead.current_snapshot_id,
+        base_release_sequence: state.releaseHead.release_sequence,
+        candidate_snapshot_id: 'sha256:' + '6'.repeat(64),
+        status: 'pending_review',
+        created_at: '2026-12-16T00:31:00Z',
+      };
+      state.reworkCandidateDetail = {
+        ...state.reviewDetail,
+        candidate: state.reworkCandidate,
+        decisions: [],
+        review_round: {
+          review_round_id: 'review_round_' + '7'.repeat(32),
+          round_number: 1, status: 'open', policy_version: '1',
+        },
+      };
+      return send(state.productionJob);
+    }
+    if (state.productionJob
+      && path === '/api/v1/production-jobs/' + state.productionJob.job_id && method === 'GET') {
+      state.productionJobPolls += 1;
+      if (state.productionJob.status !== 'delivered') {
+        state.productionJob.status = 'delivered';
+        state.productionJob.delivered_at = '2026-12-16T00:32:00Z';
+        state.reviewCandidates.push(state.reworkCandidate);
+      }
+      return send(state.productionJob);
     }
     if (path.endsWith('/review-decisions') && method === 'POST') {
       const request = route.request().postDataJSON();
@@ -349,6 +418,49 @@ async function openWorkspace(page) {
   await expect(page.getByRole('heading', { name: '对话', exact: true })).toBeVisible();
   await expect(page.getByRole('combobox', { name: '对话模式' })).toHaveValue('query');
 }
+
+test('Review Center resubmits a fresh Update Candidate after request changes', async ({ page }) => {
+  const state = await fixture(page);
+  await page.goto('/?kb=demo&tab=review');
+  await expect(page.getByRole('heading', { name: '知识审核中心' })).toBeVisible();
+  await expect(page.getByText(state.reviewDetail.candidate.candidate_id, { exact: true })).toBeVisible();
+
+  await page.getByLabel('审核意见 / 决策理由').fill('请补充启动模块的证据，并修正对应说明。');
+  await page.getByRole('button', { name: '要求修改' }).click();
+  await expect.poll(() => state.reviewDecisionRequest?.decision).toBe('request_changes');
+  await expect(page.getByRole('heading', { name: '根据审核意见重新生产' })).toBeVisible();
+  await expect(page.getByLabel('新一轮生产目标')).toHaveValue(/请补充启动模块的证据/);
+  await page.locator('.review-rework-paths input').first().check();
+
+  await page.getByRole('button', { name: '创建新的 Update Job' }).click();
+  await expect.poll(() => state.productionJobRequest?.operation).toBe('update');
+  await expect.poll(() => state.productionJobPolls).toBeGreaterThan(0);
+  expect(state.productionJobRequest.request.goal).toContain('请补充启动模块的证据');
+  expect(state.productionJobRequest.request.selected_paths).toContain('index.md');
+  await expect.poll(() => state.productionJob?.status).toBe('delivered');
+  expect(state.reviewCandidates.some(item => item.candidate_id === 'candidate_' + '5'.repeat(32))).toBe(true);
+  await expect(page.locator('.review-detail-heading'))
+    .toContainText('candidate_' + '5'.repeat(32), { timeout: 15000 });
+  expect(state.reviewDetail.candidate.status).toBe('changes_requested');
+  expect(state.reviewDetail.decisions[0].candidate_id).toBe(state.reviewDetail.candidate.candidate_id);
+  expect(state.reviewCandidates.some(item => item.candidate_id === 'candidate_' + '5'.repeat(32))).toBe(true);
+});
+
+test('Reader opens the published Candidate audit trail and focuses the matching Evidence path', async ({ page }) => {
+  const state = await fixture(page, { auditTrace: true });
+  await page.goto('/#page=core');
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await expect(page.getByRole('button', { name: '查看审核与 Evidence 追溯' })).toBeVisible();
+  await page.getByRole('button', { name: '查看审核与 Evidence 追溯' }).click();
+
+  await expect(page.getByRole('heading', { name: '知识审核中心' })).toBeVisible();
+  await expect(page.getByText(state.reviewDetail.candidate.candidate_id)).toBeVisible();
+  await expect(page.locator('.review-finding[data-review-focus="true"]'))
+    .toContainText('The startup manager initializes the service graph.');
+  await expect(page.locator('.review-focus-trace')).toContainText('modules/core.md');
+  await expect(page.getByRole('heading', { name: '关联发布记录' })).toBeVisible();
+  await expect(page.locator('.review-candidate-releases')).toContainText('Publish reviewed candidate');
+});
 
 test('Review Center inspects reports, records an approval and publishes the bound candidate', async ({ page }) => {
   const state = await fixture(page);
