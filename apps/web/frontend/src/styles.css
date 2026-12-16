@@ -1934,6 +1934,11 @@ button, input, select, textarea { color: var(--label-primary); }
 .review-decision-list strong { font-size: .82rem; }
 .review-decision-list time, .review-decision-list small { color: var(--muted); font-size: .72rem; }
 .review-decision-list p { margin: .35rem 0; font-size: .82rem; overflow-wrap: anywhere; }
+.review-decision-report-bindings { display: flex; flex-wrap: wrap; gap: .3rem; }
+.review-decision-report-bindings span {
+  padding: .12rem .4rem; border: 1px solid var(--line); border-radius: .35rem;
+  color: var(--muted); font-size: .68rem; overflow-wrap: anywhere;
+}
 .review-waiver-history { margin: .35rem 0 0; padding-inline-start: 1.2rem; color: var(--warning); font-size: .75rem; }
 .review-decision-form {
   display: grid; gap: .75rem; padding: .9rem; border: 1px solid var(--line);
