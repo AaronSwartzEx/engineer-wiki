@@ -281,7 +281,7 @@ export default function ProductionWorkspace({ knowledgeBaseId }: { knowledgeBase
                   ? 'Supervisor 已确认本 Attempt 的进程树停止。'
                   : selectedJob.active_attempt?.supervisor?.state === 'partially_stopped'
                     ? '部分进程已确认停止，仍有进程需要核验。'
-                    : '旧 Worker / ACP Agent 仍有活动进程；重试时将先终止并核验完整进程树。'}
+                    : '旧 Worker / ACP Agent 进程树尚未确认停止；重试时将先核验并按需终止。'}
               {selectedJob.active_attempt?.supervisor && (
                 <span>（已登记 {selectedJob.active_attempt.supervisor.registered_processes} 个进程，活动 {selectedJob.active_attempt.supervisor.active_processes} 个）</span>
               )}
