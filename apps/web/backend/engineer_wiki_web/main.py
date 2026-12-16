@@ -1486,6 +1486,33 @@ def create_production_job(
                 configured_source_ids = sorted(source.id for source in knowledge_base.raw_sources)
                 if raw_source_ids != configured_source_ids:
                     raise RawSnapshotError("Raw Catalog 与当前配置的来源集合不一致")
+                if payload.expected_raw_revisions is not None:
+                    published_source_ids = set(
+                        head["dependency_manifest"].get("raw_source_ids", [])
+                    )
+                    if set(payload.expected_raw_revisions) != published_source_ids:
+                        raise HTTPException(
+                            status_code=422,
+                            detail={
+                                "code": "EXPECTED_RAW_REVISIONS_INVALID",
+                                "message": "Expected Raw Revision 集合必须完整对应当前正式 Snapshot 的 Raw 依赖。",
+                            },
+                        )
+                    changed_sources = [
+                        source_id
+                        for source_id, expected_revision in payload.expected_raw_revisions.items()
+                        if source_id not in catalog.sources
+                        or catalog.sources[source_id].revision != expected_revision
+                    ]
+                    if changed_sources:
+                        raise HTTPException(
+                            status_code=409,
+                            detail={
+                                "code": "RAW_REVISION_CHANGED",
+                                "message": "Raw Source Revision 自影响分析后发生变化，请重新分析后再提交。",
+                                "source_ids": sorted(changed_sources),
+                            },
+                        )
                 revision_set_id = job_input_revision_set_id(
                     knowledge_base,
                     catalog.manifest,
