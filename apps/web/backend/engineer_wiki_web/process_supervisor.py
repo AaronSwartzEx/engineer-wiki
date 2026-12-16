@@ -91,7 +91,7 @@ class ProductionProcessSupervisor:
                         continue
                     except (IndexError, ValueError, OSError):
                         continue
-                    if process_group == group_id and state != "Z":
+                    if process_group == group_id and state not in {"Z", "X"}:
                         return True
                 return inaccessible and ProductionProcessSupervisor._group_exists(group_id)
             except OSError:
