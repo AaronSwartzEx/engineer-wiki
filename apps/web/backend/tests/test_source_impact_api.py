@@ -11,6 +11,11 @@ from engineer_wiki_web.models import KnowledgeBase, RawSource
 from test_auth_helpers import authenticated_client
 
 
+def _test_username(tmp_path: Path) -> str:
+    suffix = hashlib.sha256(str(tmp_path).encode("utf-8")).hexdigest()[:10]
+    return "impact." + suffix
+
+
 def _git(repo: Path, *args: str) -> str:
     result = subprocess.run(
         ["git", "-C", str(repo), *args],
@@ -120,7 +125,7 @@ def _configure_filesystem_workspace(
 def test_git_revision_change_maps_to_the_published_statement_and_page(tmp_path):
     source, old_revision = _configure_git_workspace(tmp_path)
     client = authenticated_client(
-        tmp_path, username="wiki.maintainer", role="producer", raw_access=True,
+        tmp_path, username=_test_username(tmp_path), role="producer", raw_access=True,
     )
 
     (source / "src" / "boot.cpp").write_text(
@@ -214,7 +219,7 @@ def test_filesystem_revision_with_file_hash_detects_changed_evidence_file(tmp_pa
 def test_raw_revision_impact_requires_producer_permission(tmp_path):
     _configure_git_workspace(tmp_path)
     client = authenticated_client(
-        tmp_path, username="wiki.reader", role="reader", raw_access=True,
+        tmp_path, username=_test_username(tmp_path), role="reader", raw_access=True,
     )
 
     response = client.get("/api/v1/knowledge-bases/demo/raw-impact")
