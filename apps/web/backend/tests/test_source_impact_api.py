@@ -11,6 +11,13 @@ from engineer_wiki_web.models import KnowledgeBase, RawSource
 from test_auth_helpers import authenticated_client
 
 
+def _configure_project_root(tmp_path: Path, monkeypatch) -> None:
+    import engineer_wiki_web.settings as settings_module
+
+    monkeypatch.setattr(settings_module, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(settings_module, "DEFAULT_WORKSPACE_ROOT", Path("."))
+
+
 def _test_username(tmp_path: Path) -> str:
     suffix = hashlib.sha256(str(tmp_path).encode("utf-8")).hexdigest()[:10]
     return "impact." + suffix
@@ -26,7 +33,8 @@ def _git(repo: Path, *args: str) -> str:
     return result.stdout.strip()
 
 
-def _configure_git_workspace(tmp_path: Path) -> tuple[Path, str]:
+def _configure_git_workspace(tmp_path: Path, monkeypatch) -> tuple[Path, str]:
+    _configure_project_root(tmp_path, monkeypatch)
     source = tmp_path / "raw" / "source-a"
     (source / "src").mkdir(parents=True)
     subprocess.run(["git", "init", "-q", str(source)], check=True)
@@ -70,8 +78,9 @@ def _configure_git_workspace(tmp_path: Path) -> tuple[Path, str]:
 
 
 def _configure_filesystem_workspace(
-    tmp_path: Path, *, include_file_sha256: bool,
-) -> tuple[Path, str]:
+    tmp_path: Path, monkeypatch, *, include_file_sha256: bool,
+ ) -> tuple[Path, str]:
+    _configure_project_root(tmp_path, monkeypatch)
     source = tmp_path / "raw" / "source-a"
     source.mkdir(parents=True)
     raw_file = source / "README.md"
@@ -122,8 +131,8 @@ def _configure_filesystem_workspace(
     return raw_file, revision
 
 
-def test_git_revision_change_maps_to_the_published_statement_and_page(tmp_path):
-    source, old_revision = _configure_git_workspace(tmp_path)
+def test_git_revision_change_maps_to_the_published_statement_and_page(tmp_path, monkeypatch):
+    source, old_revision = _configure_git_workspace(tmp_path, monkeypatch)
     client = authenticated_client(
         tmp_path, username=_test_username(tmp_path), role="producer", raw_access=True,
     )
@@ -152,8 +161,8 @@ def test_git_revision_change_maps_to_the_published_statement_and_page(tmp_path):
     assert "发生变化" in reference["reason"]
 
 
-def test_git_revision_change_does_not_mark_unreferenced_files_as_page_impact(tmp_path):
-    source, old_revision = _configure_git_workspace(tmp_path)
+def test_git_revision_change_does_not_mark_unreferenced_files_as_page_impact(tmp_path, monkeypatch):
+    source, old_revision = _configure_git_workspace(tmp_path, monkeypatch)
     client = authenticated_client(
         tmp_path, username="wiki.maintainer", role="producer", raw_access=True,
     )
@@ -174,9 +183,9 @@ def test_git_revision_change_does_not_mark_unreferenced_files_as_page_impact(tmp
     assert result["sources"][0]["previous_revisions"] == [old_revision]
 
 
-def test_filesystem_revision_without_file_hash_is_reported_as_unknown(tmp_path):
+def test_filesystem_revision_without_file_hash_is_reported_as_unknown(tmp_path, monkeypatch):
     raw_file, old_revision = _configure_filesystem_workspace(
-        tmp_path, include_file_sha256=False,
+        tmp_path, monkeypatch, include_file_sha256=False,
     )
     client = authenticated_client(
         tmp_path, username="wiki.maintainer", role="producer", raw_access=True,
@@ -195,9 +204,9 @@ def test_filesystem_revision_without_file_hash_is_reported_as_unknown(tmp_path):
     assert "file_sha256" in reference["reason"]
 
 
-def test_filesystem_revision_with_file_hash_detects_changed_evidence_file(tmp_path):
+def test_filesystem_revision_with_file_hash_detects_changed_evidence_file(tmp_path, monkeypatch):
     raw_file, old_revision = _configure_filesystem_workspace(
-        tmp_path, include_file_sha256=True,
+        tmp_path, monkeypatch, include_file_sha256=True,
     )
     client = authenticated_client(
         tmp_path, username="wiki.maintainer", role="producer", raw_access=True,
@@ -216,8 +225,8 @@ def test_filesystem_revision_with_file_hash_detects_changed_evidence_file(tmp_pa
     assert "SHA-256" in reference["reason"]
 
 
-def test_raw_revision_impact_requires_producer_permission(tmp_path):
-    _configure_git_workspace(tmp_path)
+def test_raw_revision_impact_requires_producer_permission(tmp_path, monkeypatch):
+    _configure_git_workspace(tmp_path, monkeypatch)
     client = authenticated_client(
         tmp_path, username=_test_username(tmp_path), role="reader", raw_access=True,
     )
