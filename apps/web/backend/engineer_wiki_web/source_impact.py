@@ -419,11 +419,9 @@ def analyze_raw_revision_impact(
             elif unknown_count:
                 source_summary["status"] = "unknown"
                 source_summary["message"] = "部分 Evidence 无法与当前来源内容可靠比较。"
-                unknown_source_ids.add(source_id)
             elif current_source.revision not in previous_revisions:
                 source_summary["status"] = "changed_unreferenced"
                 source_summary["message"] = "Source Revision 已变化，但所有可定位 Evidence 文件内容保持不变。"
-                changed_source_ids.add(source_id)
             else:
                 source_summary["status"] = "unchanged"
                 source_summary["message"] = "Raw Source Revision 未变化。"
