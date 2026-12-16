@@ -430,7 +430,7 @@ def test_worker_does_not_ack_cancel_or_cleanup_when_acp_stop_is_unconfirmed(
     )
     assert current["status"] == "cancel_requested"
     assert current["cancel_requested_at"] is not None
-    workspace = tmp_path / current["active_attempt"]["workspace_relpath"]
+    workspace = store.database_path.parent / "production" / current["active_attempt"]["workspace_relpath"]
     assert workspace.is_dir()
 
     with store._connection() as connection:
