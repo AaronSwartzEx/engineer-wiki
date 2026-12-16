@@ -1255,6 +1255,13 @@ class ProductionWorker:
                         "Worker 已失去取消确认 Lease；必须由 Supervisor 独立停止进程树。"
                     )
                 return current
+        except HostStopUnconfirmed:
+            # Never acknowledge cancellation or delete the workspace while an ACP
+            # process tree may still be alive. Exit so the independent Supervisor
+            # can stop and verify the OS process tree.
+            stopped = False
+            self.close()
+            raise
         except Exception as error:
             if isinstance(error, (AcpFailure, SessionPersistenceError, ProductionFailure, RawSnapshotError, SnapshotError)):
                 message = str(error)
