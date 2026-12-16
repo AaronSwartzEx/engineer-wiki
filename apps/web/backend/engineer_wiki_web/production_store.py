@@ -203,7 +203,10 @@ class ProductionJobStore:
                 active = sum(
                     count for (kind, state), count in counts.items() if state == "active"
                 )
-                worker_registered = any(\n                    kind == "worker" and state in {"active", "stopped"}\n                    for kind, state in counts\n                )
+                worker_registered = any(
+                    kind == "worker" and state in {"active", "stopped"}
+                    for kind, state in counts
+                )
                 if total == 0 or not worker_registered:
                     supervisor_state = "unregistered"
                 elif active == 0:
