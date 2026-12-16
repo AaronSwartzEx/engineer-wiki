@@ -421,7 +421,7 @@ test('Review Center resubmits a fresh Update Candidate after request changes', a
   const state = await fixture(page);
   await page.goto('/?kb=demo&tab=review');
   await expect(page.getByRole('heading', { name: '知识审核中心' })).toBeVisible();
-  await expect(page.getByText(state.reviewDetail.candidate.candidate_id)).toBeVisible();
+  await expect(page.getByText(state.reviewDetail.candidate.candidate_id, { exact: true })).toBeVisible();
 
   await page.getByLabel('审核意见 / 决策理由').fill('请补充启动模块的证据，并修正对应说明。');
   await page.getByRole('button', { name: '要求修改' }).click();
@@ -434,7 +434,7 @@ test('Review Center resubmits a fresh Update Candidate after request changes', a
   await expect.poll(() => state.productionJobRequest?.operation).toBe('update');
   expect(state.productionJobRequest.request.goal).toContain('请补充启动模块的证据');
   expect(state.productionJobRequest.request.selected_paths).toContain('index.md');
-  await expect(page.getByText('candidate_' + '5'.repeat(32))).toBeVisible({ timeout: 15000 });
+  await expect(page.getByText('candidate_' + '5'.repeat(32), { exact: true })).toBeVisible({ timeout: 15000 });
   expect(state.reviewDetail.candidate.status).toBe('changes_requested');
   expect(state.reviewDetail.decisions[0].candidate_id).toBe(state.reviewDetail.candidate.candidate_id);
   expect(state.reviewCandidates.some(item => item.candidate_id === 'candidate_' + '5'.repeat(32))).toBe(true);
