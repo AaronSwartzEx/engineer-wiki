@@ -89,6 +89,32 @@ class ProductionProcessSupervisor:
         except (psutil.Error, OSError):
             return True
 
+    def _stop_posix_descendants(self, pid: int) -> bool:
+        """Also stop descendants that deliberately detached from the original process group."""
+        try:
+            children = psutil.Process(pid).children(recursive=True)
+        except psutil.NoSuchProcess:
+            return True
+        except (psutil.AccessDenied, OSError):
+            return False
+        for child in reversed(children):
+            try:
+                child.terminate()
+            except psutil.NoSuchProcess:
+                pass
+            except (psutil.AccessDenied, OSError):
+                return False
+        _, alive = psutil.wait_procs(children, timeout=self.terminate_timeout)
+        for child in alive:
+            try:
+                child.kill()
+            except psutil.NoSuchProcess:
+                pass
+            except (psutil.AccessDenied, OSError):
+                return False
+        _, alive = psutil.wait_procs(alive, timeout=self.kill_timeout)
+        return not alive
+
     def _stop_posix_group(self, record: dict) -> bool:
         pid = int(record["pid"])
         group_id = record["process_group_id"]
@@ -111,6 +137,8 @@ class ProductionProcessSupervisor:
             return True
         if not self._group_active(group_id):
             return True
+        if same is True and not self._stop_posix_descendants(pid):
+            return False
         # A PGID cannot be reused while any member of that process group remains.
         try:
             os.killpg(group_id, signal.SIGTERM)
