@@ -7,6 +7,7 @@ from pathlib import Path
 import yaml
 
 from engineer_wiki_web.authorization import AuthorizationStore
+from engineer_wiki_web.acp_process import HostStopUnconfirmed
 from engineer_wiki_web.production_store import ProductionJobStore
 from engineer_wiki_web.production_worker import ProductionWorker
 from engineer_wiki_web.run_store import RunStore
@@ -395,6 +396,47 @@ def test_cancel_requested_after_candidate_freeze_is_acknowledged_and_aborts_inte
         ]
     assert "job.cancel_requested" in event_types
     assert "job.cancelled" in event_types
+
+def test_worker_does_not_ack_cancel_or_cleanup_when_acp_stop_is_unconfirmed(
+    tmp_path, monkeypatch,
+):
+    _configure_workspace(tmp_path, monkeypatch)
+    client, queued = _create_job(tmp_path, monkeypatch)
+    store = RunStore.for_workspace(tmp_path)
+    settings = Settings.from_project()
+    jobs = ProductionJobStore(store)
+
+    class _UnstoppableHost(_FakeProductionHost):
+        def execute(
+            self, workspace, prompt, checkpoint, expected_session=None,
+            on_process_started=None, on_process_stopped=None,
+        ):
+            jobs.request_cancel(
+                queued["job_id"],
+                owner_id=client._test_principal.principal_id,
+            )
+            raise HostStopUnconfirmed("simulated ACP process-tree stop failure")
+
+    worker = ProductionWorker(
+        tmp_path, store, _UnstoppableHost(), "worker-stop-unconfirmed", settings=settings,
+    )
+    with pytest.raises(HostStopUnconfirmed):
+        worker.run_once()
+
+    current = jobs.get_job(
+        queued["job_id"], owner_id=client._test_principal.principal_id,
+    )
+    assert current["status"] == "cancel_requested"
+    assert current["cancel_requested_at"] is not None
+    workspace = tmp_path / current["active_attempt"]["workspace_relpath"]
+    assert workspace.is_dir()
+
+    with store._connection() as connection:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM job_events WHERE job_id=? AND event_type='job.cancelled'",
+            (queued["job_id"],),
+        ).fetchone()[0] == 0
+
 
 def test_retry_api_uses_supervisor_is_idempotent_and_audits_actor(
     tmp_path, monkeypatch,
