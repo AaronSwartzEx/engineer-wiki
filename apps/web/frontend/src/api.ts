@@ -602,6 +602,11 @@ export interface ProductionJob {
     attempt_no: number;
     status: string;
     error_message?: string | null;
+    supervisor?: {
+      state: 'unregistered' | 'running' | 'partially_stopped' | 'stopped';
+      registered_processes: number;
+      active_processes: number;
+    };
   } | null;
   created_at: string;
   updated_at: string;
