@@ -131,7 +131,7 @@ export default function RawImpactAnalysis({ knowledgeBaseId }: { knowledgeBaseId
         expected_base_snapshot_id: analysis.snapshot_id,
         expected_base_release_sequence: analysis.release_sequence,
         expected_raw_revisions: Object.fromEntries(
-          analysis.sources.map(source => [source.source_id, source.current_revision as string]),
+          analysis.sources.map(source => [source.source_id, source.current_revision as string] as const),
         ),
         request: {
           goal: [
