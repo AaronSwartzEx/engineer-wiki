@@ -126,3 +126,15 @@ class ReimportRequest(ProductionJobModel):
             ):
                 raise ValueError(f"文件分类包含无效 Raw Source ID：{path_value}")
         return values
+
+class ProductionJobRetryRequest(ProductionJobModel):
+    """Idempotent request to create a new Attempt after Supervisor confirmation."""
+
+    idempotency_key: str = Field(min_length=8, max_length=128)
+
+    @field_validator("idempotency_key")
+    @classmethod
+    def validate_idempotency_key(cls, value: str) -> str:
+        if not _KEY_RE.fullmatch(value):
+            raise ValueError("idempotency_key 仅允许字母、数字、点、下划线、冒号和连字符")
+        return value
