@@ -374,6 +374,7 @@ def test_retry_api_uses_supervisor_is_idempotent_and_audits_actor(
 
     monkeypatch.setattr(main_module, "ProductionProcessSupervisor", _supervisor_factory)
     store = RunStore.for_workspace(tmp_path)
+    monkeypatch.setattr(main_module, "_load_run_store", lambda settings: store)
     jobs = ProductionJobStore(store)
     claimed = jobs.claim_next_job("worker-api-retry", lease_seconds=5)
     lease = {
@@ -446,6 +447,7 @@ def test_cancel_api_uses_supervisor_for_interrupted_attempt(
 
     monkeypatch.setattr(main_module, "ProductionProcessSupervisor", _supervisor_factory)
     store = RunStore.for_workspace(tmp_path)
+    monkeypatch.setattr(main_module, "_load_run_store", lambda settings: store)
     jobs = ProductionJobStore(store)
     claimed = jobs.claim_next_job("worker-api-cancel", lease_seconds=5)
     lease = {
