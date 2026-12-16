@@ -90,6 +90,8 @@ async function fixture(page, { authenticated = true, auditTrace = false } = {}) 
     publishRequest: null,
     productionJobRequest: null,
     productionJob: null,
+    productionJobs: [],
+    productionJobEvents: [],
     productionJobPolls: 0,
     rawImpactRequest: null,
     reworkCandidate: null,
@@ -193,6 +195,9 @@ async function fixture(page, { authenticated = true, auditTrace = false } = {}) 
       const sessionId = path.slice(deepSessions.length + 1);
       return send(sessions.find(item => item.session_id === sessionId));
     }
+    if (path === base + '/production-jobs' && method === 'GET') {
+      return send({ knowledge_base_id: kb, jobs: state.productionJobs });
+    }
     if (path === base + '/candidates') return send({
       knowledge_base_id: kb, candidates: state.reviewCandidates,
     });
@@ -255,9 +260,19 @@ async function fixture(page, { authenticated = true, auditTrace = false } = {}) 
         base_release_sequence: state.releaseHead.release_sequence, status: 'queued',
         active_attempt_id: 'attempt_' + 'd'.repeat(32), attempt_generation: 1,
         lease_generation: 1, cancel_requested_at: null,
+        active_attempt: {
+          attempt_id: 'attempt_' + 'd'.repeat(32), attempt_no: 1, status: 'running',
+          error_message: null,
+        },
         created_at: '2026-12-16T00:30:00Z', updated_at: '2026-12-16T00:30:00Z',
         delivered_at: null, runner_available: true, message: '新一轮 Update Job 已排队。',
       };
+      state.productionJobs.unshift(state.productionJob);
+      state.productionJobEvents = [{
+        cursor: 1, event_type: 'job_queued', status: 'queued', level: 'info',
+        message: '生产任务已排队，等待 Worker 领取。',
+        created_at: '2026-12-16T00:30:00Z',
+      }];
       state.reworkCandidate = {
         ...state.reviewDetail.candidate,
         candidate_id: 'candidate_' + '5'.repeat(32),
@@ -284,9 +299,42 @@ async function fixture(page, { authenticated = true, auditTrace = false } = {}) 
       state.productionJobPolls += 1;
       if (state.productionJob.status !== 'delivered') {
         state.productionJob.status = 'delivered';
+        state.productionJob.updated_at = '2026-12-16T00:32:00Z';
         state.productionJob.delivered_at = '2026-12-16T00:32:00Z';
+        state.productionJobs = state.productionJobs.map(job =>
+          job.job_id === state.productionJob.job_id ? state.productionJob : job);
+        state.productionJobEvents.push({
+          cursor: 2, event_type: 'candidate_delivered', status: 'delivered', level: 'info',
+          message: 'Candidate 已冻结并交付审核中心。',
+          created_at: '2026-12-16T00:32:00Z',
+        });
         state.reviewCandidates.push(state.reworkCandidate);
       }
+      return send(state.productionJob);
+    }
+    if (state.productionJob
+      && path === '/api/v1/production-jobs/' + state.productionJob.job_id + '/events'
+      && method === 'GET') {
+      return send({
+        events: state.productionJobEvents,
+        next_cursor: state.productionJobEvents.at(-1)?.cursor ?? 0,
+        has_more: false,
+      });
+    }
+    if (state.productionJob
+      && path === '/api/v1/production-jobs/' + state.productionJob.job_id + '/cancel'
+      && method === 'POST') {
+      state.productionJob.status = 'cancel_requested';
+      state.productionJob.updated_at = '2026-12-16T00:33:00Z';
+      state.productionJob.cancel_requested_at = state.productionJob.updated_at;
+      state.productionJobs = state.productionJobs.map(job =>
+        job.job_id === state.productionJob.job_id ? state.productionJob : job);
+      state.productionJobEvents.push({
+        cursor: state.productionJobEvents.length + 1,
+        event_type: 'cancel_requested', status: 'cancel_requested', level: 'warning',
+        message: '用户请求取消生产任务。',
+        created_at: state.productionJob.updated_at,
+      });
       return send(state.productionJob);
     }
     if (path.endsWith('/review-decisions') && method === 'POST') {
@@ -460,6 +508,39 @@ async function openWorkspace(page) {
   await expect(page.getByRole('heading', { name: '对话', exact: true })).toBeVisible();
   await expect(page.getByRole('combobox', { name: '对话模式' })).toHaveValue('query');
 }
+
+test('Production workspace submits Ingest jobs, shows events and requests cancellation', async ({ page }) => {
+  const state = await fixture(page);
+  await page.goto('/?kb=demo&tab=production');
+
+  await expect(page.getByRole('heading', { name: '知识生产' })).toBeVisible();
+  await expect(page.locator('.production-empty')).toContainText('还没有生产任务');
+
+  await page.getByLabel('任务类型').selectOption('ingest');
+  await page.getByLabel('任务目标').fill('构建启动模块的工程知识，并保留源码证据。');
+  await page.getByLabel('限定页面路径（可选，每行一个）')
+    .fill('architecture/startup.md\nmodules/boot.md');
+  await page.getByRole('button', { name: '提交生产任务' }).click();
+
+  await expect.poll(() => state.productionJobRequest?.operation).toBe('ingest');
+  expect(state.productionJobRequest.request.goal).toContain('构建启动模块');
+  expect(state.productionJobRequest.request.selected_paths).toEqual([
+    'architecture/startup.md', 'modules/boot.md',
+  ]);
+  expect(state.productionJobRequest.knowledge_base_id).toBe('demo');
+  expect(state.productionJobRequest.idempotency_key).toMatch(/^web-/);
+
+  await expect(page.getByRole('status')).toContainText('Production Worker 正在处理');
+  await expect(page.locator('.production-job-button')).toContainText('排队中');
+  await expect(page.locator('.production-detail')).toContainText('Release #1');
+  await expect(page.locator('.production-detail')).toContainText('Attempt');
+  await expect(page.locator('.production-events')).toContainText('生产任务已排队');
+
+  await page.getByRole('button', { name: '取消任务' }).click();
+  await expect.poll(() => state.productionJob?.status).toBe('cancel_requested');
+  await expect(page.locator('.production-job-button')).toContainText('正在取消');
+  await expect(page.locator('.production-events')).toContainText('用户请求取消生产任务');
+});
 
 test('Raw Revision impact analysis submits only selected pages as a new Update Job', async ({ page }) => {
   const state = await fixture(page);
