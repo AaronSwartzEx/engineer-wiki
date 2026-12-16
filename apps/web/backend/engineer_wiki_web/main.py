@@ -29,10 +29,11 @@ from .reader import (
 from .graph import GraphError, build_graph
 from .search import SearchError, search_snapshot
 from .run_models import ChatCreateRequest, DeepQueryRunCreateRequest, RunCreateRequest
-from .production_models import ProductionJobCreateRequest, ReimportRequest
+from .production_models import ProductionJobCreateRequest, ProductionJobRetryRequest, ReimportRequest
 from .publication_models import PublishRequest, ReviewDecisionRequest, RollbackRequest
 from .publication_service import PublicationService
 from .production_store import ProductionJobStore
+from .process_supervisor import ProductionProcessSupervisor
 from .production_artifacts import (
     _read_snapshot_manifest,
     build_candidate_manifests,
@@ -1656,6 +1657,35 @@ def cancel_production_job(
                 detail={"code": "IMPORT_FREEZE_IN_PROGRESS", "message": "Re-import 冻结期间不能取消；请等待冻结结果。"},
             )
         return jobs.request_cancel(job_id, owner_id=principal.principal_id)
+    except (RunStoreError, OSError, sqlite3.Error) as error:
+        raise _run_store_http_error(error) from error
+
+
+@app.post("/api/v1/production-jobs/{job_id}/retry", status_code=202)
+def retry_production_job(
+    job_id: str,
+    payload: ProductionJobRetryRequest,
+    request: Request,
+    principal: Principal = Depends(_principal_dependency),
+) -> dict:
+    """Retry an interrupted Job only after the OS Supervisor confirms process-tree exit."""
+    _, csrf_cookie_name = _auth_cookie_names(request)
+    _check_auth_csrf(request, csrf_cookie_name)
+    settings = Settings.from_project()
+    run_store = _load_run_store(settings)
+    supervisor = ProductionProcessSupervisor(run_store)
+    jobs = ProductionJobStore(run_store, stop_verifier=supervisor.stop_attempt)
+    try:
+        job = jobs.get_job(job_id, owner_id=principal.principal_id)
+        _require_production_job_permission(principal, job)
+        return jobs.retry_job(
+            job_id,
+            owner_id=principal.principal_id,
+            idempotency_key=payload.idempotency_key,
+            actor=principal,
+        )
+    except (IdempotencyConflict, RunStateConflict, RunNotFound) as error:
+        raise _run_store_http_error(error) from error
     except (RunStoreError, OSError, sqlite3.Error) as error:
         raise _run_store_http_error(error) from error
 
