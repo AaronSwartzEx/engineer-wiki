@@ -85,6 +85,14 @@ def test_supervisor_stops_worker_and_agent_process_trees_before_retry(tmp_path):
         assert jobs.interrupt_expired_leases(now=future) == 1
 
         supervisor = ProductionProcessSupervisor(run_store)
+        # A second Worker must not kill an already active Reconciler.
+        assert supervisor.stop_attempt(
+            queued["job_id"], lease["attempt_id"], preserve_reconciler=True,
+        ) is False
+        assert worker.poll() is None
+        assert reconciler.poll() is None
+        assert agent.poll() is None
+
         assert supervisor.stop_attempt(queued["job_id"], lease["attempt_id"]) is True
         assert jobs.list_attempt_processes(
             queued["job_id"], lease["attempt_id"], active_only=True,
@@ -92,6 +100,7 @@ def test_supervisor_stops_worker_and_agent_process_trees_before_retry(tmp_path):
 
         # Popen.poll() reaps child-process zombies on POSIX after stop confirmation.
         worker.poll()
+        reconciler.poll()
         agent.poll()
         assert worker.returncode is not None
         assert reconciler.returncode is not None
