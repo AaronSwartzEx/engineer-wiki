@@ -1647,7 +1647,9 @@ def cancel_production_job(
     principal: Principal = Depends(_principal_dependency),
 ) -> dict:
     settings = Settings.from_project()
-    jobs = ProductionJobStore(_load_run_store(settings))
+    run_store = _load_run_store(settings)
+    supervisor = ProductionProcessSupervisor(run_store)
+    jobs = ProductionJobStore(run_store, stop_verifier=supervisor.stop_attempt)
     try:
         job = jobs.get_job(job_id, owner_id=principal.principal_id)
         _require_production_job_permission(principal, job)
@@ -1656,7 +1658,19 @@ def cancel_production_job(
                 status_code=409,
                 detail={"code": "IMPORT_FREEZE_IN_PROGRESS", "message": "Re-import 冻结期间不能取消；请等待冻结结果。"},
             )
-        return jobs.request_cancel(job_id, owner_id=principal.principal_id)
+        result = jobs.request_cancel(job_id, owner_id=principal.principal_id)
+        if (
+            result["operation"] != "import"
+            and result["status"] == "interrupted"
+            and result.get("cancel_requested_at") is not None
+        ):
+            return jobs.finalize_cancel_after_stop(
+                job_id,
+                owner_id=principal.principal_id,
+            )
+        return result
+    except (RunStateConflict, RunNotFound) as error:
+        raise _run_store_http_error(error) from error
     except (RunStoreError, OSError, sqlite3.Error) as error:
         raise _run_store_http_error(error) from error
 
