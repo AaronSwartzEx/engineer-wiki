@@ -4,7 +4,6 @@ import {
   AlertTriangle,
   Check,
   ClipboardCheck,
-  Clock3,
   FileDiff,
   History,
   RefreshCw,
@@ -20,8 +19,6 @@ import {
 } from './api';
 import type {
   CandidateDecision,
-  CandidateDiffFile,
-  ReleaseRecord,
   ReviewCandidateDetail,
   ReviewCandidateSummary,
   ReviewFinding,
