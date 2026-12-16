@@ -451,7 +451,7 @@ test('Reader opens the published Candidate audit trail and focuses the matching 
   await expect(page.getByText(state.reviewDetail.candidate.candidate_id)).toBeVisible();
   await expect(page.locator('.review-finding[data-review-focus="true"]'))
     .toContainText('The startup manager initializes the service graph.');
-  await expect(page.getByText('Reader 追溯路径：')).toContainText('modules/core.md');
+  await expect(page.locator('.review-focus-trace')).toContainText('modules/core.md');
 });
 
 test('Review Center inspects reports, records an approval and publishes the bound candidate', async ({ page }) => {
