@@ -597,6 +597,7 @@ export interface ProductionJob {
   base_snapshot_id: string;
   base_release_sequence: number;
   status: string;
+  cancel_requested_at?: string | null;
   active_attempt?: {
     attempt_id: string;
     attempt_no: number;
