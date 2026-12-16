@@ -23,10 +23,10 @@ async function fixture(page, { authenticated = true } = {}) {
   const aiFindingId = 'ai_finding_' + '3'.repeat(64);
   const reviewDetail = {
     candidate,
-    dependency_manifest: { raw_source_ids: [], path_dependencies: [] },
+    dependency_manifest: { raw_source_ids: ['source-a'], path_dependencies: [] },
     visibility_manifest: {
-      visibility_mode: 'kb_readers', target_scope: 'all_kb_readers',
-      raw_source_ids: [], classification_status: 'complete',
+      visibility_mode: 'source_intersection', target_scope: 'kb_readers_with_all_raw_grants',
+      raw_source_ids: ['source-a'], classification_status: 'complete',
     },
     base_dependency_manifest: { raw_source_ids: [], path_dependencies: [] },
     base_visibility_manifest: { visibility_mode: 'kb_readers' },
@@ -45,8 +45,18 @@ async function fixture(page, { authenticated = true } = {}) {
       lint: { report_id: 'report_' + '5'.repeat(32), report_type: 'lint', status: 'PASS',
         deterministic_status: 'PASS', summary: { errors: 0, warnings: 0 }, findings: [], limitations: [] },
       source_verification: { report_id: 'report_' + '6'.repeat(32), report_type: 'source_verification',
-        status: 'PASS', summary: 'All Evidence checks passed.',
-        coverage: { total: 0, verified: 0, unverified: 0, contradicted: 0 }, findings: [], unknown_paths: [] },
+        status: 'BLOCKED', summary: 'One historical Evidence revision is unavailable.',
+        coverage: { total: 1, verified: 0, unverified: 1, contradicted: 0 },
+        findings: [{
+          finding_id: 'finding_' + '4'.repeat(64), path: 'index.md', source_id: 'source-a',
+          revision: 'sha256:' + 'a'.repeat(64),
+          locator: 'filesystem.line_range(README.md#L1-L1)',
+          status: 'unverified', failure_code: 'REVISION_UNAVAILABLE',
+          criticality: 'unclassified', reason: 'The exact historical revision is unavailable.',
+          footnote_id: 'startup',
+          statement_excerpt: 'The startup manager initializes the service graph.[^startup]',
+        }],
+        unknown_paths: [] },
       ai_review: { report_id: 'report_' + '7'.repeat(32), report_type: 'ai_review',
         status: 'PARTIAL', outcome: 'PASS', summary: 'Independent review completed.',
         findings: [{ finding_id: aiFindingId, severity: 'minor', path: 'index.md', message: 'Minor wording suggestion.' }] },
@@ -347,12 +357,18 @@ test('Review Center inspects reports, records an approval and publishes the boun
   await expect(page.getByRole('heading', { name: '候选 Diff' })).toBeVisible();
   await expect(page.getByText('Independent review completed.')).toBeVisible();
   await expect(page.getByText('Minor wording suggestion.')).toBeVisible();
+  await expect(page.getByText('The startup manager initializes the service graph.[^startup]')).toBeVisible();
 
+  await page.getByLabel('Evidence 关键性').selectOption('non_critical');
+  await page.getByLabel('非关键 Evidence 放行理由').fill('该条历史 Revision 暂不可恢复，但此项为非关键背景描述。');
   await page.getByRole('checkbox', { name: '我已阅读并确认此项' }).check();
   await page.getByLabel('审核意见 / 决策理由').fill('已检查 Diff、Lint、Evidence 和 AI Review，批准该候选。');
   await page.getByRole('button', { name: '批准' }).click();
   await expect.poll(() => state.reviewDecisionRequest?.decision).toBe('approve');
+  expect(state.reviewDecisionRequest.target_visibility_scope).toBe('source_intersection');
   expect(state.reviewDecisionRequest.ai_review_acknowledgements).toContain(state.aiFindingId);
+  expect(state.reviewDecisionRequest.evidence_classifications[0].criticality).toBe('non_critical');
+  expect(state.reviewDecisionRequest.waivers[0].reason).toContain('非关键背景描述');
   await expect(page.getByRole('heading', { name: '发布候选' })).toBeVisible();
 
   await page.getByLabel('发布理由').fill('审核完成，发布到正式知识库。');
