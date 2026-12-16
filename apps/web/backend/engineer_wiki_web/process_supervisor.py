@@ -50,7 +50,7 @@ class ProductionProcessSupervisor:
             process = psutil.Process(pid)
             return abs(process.create_time() - expected_start_time) <= 0.01
         except psutil.NoSuchProcess:
-            return False
+            return None
         except (psutil.AccessDenied, OSError):
             return None
 
@@ -74,9 +74,9 @@ class ProductionProcessSupervisor:
             return False
 
         same = self._same_process(pid, start_time)
-        if same is None or same is True and os.getpgid(pid) != group_id:
+        if same is False or same is True and os.getpgid(pid) != group_id:
             return False
-        if same is False and not self._group_exists(group_id):
+        if same is None and not self._group_exists(group_id):
             return True
         # A PGID cannot be reused while any member of that process group remains.
         try:
@@ -109,7 +109,7 @@ class ProductionProcessSupervisor:
         pid = int(record["pid"])
         start_time = float(record["process_start_time"])
         same = self._same_process(pid, start_time)
-        if same is False:
+        if same is None:
             return True
         if same is not True:
             return False
@@ -136,7 +136,7 @@ class ProductionProcessSupervisor:
             except (psutil.AccessDenied, OSError):
                 return False
         _, alive = psutil.wait_procs(alive, timeout=self.kill_timeout)
-        return not alive and self._same_process(pid, start_time) is False
+        return not alive and self._same_process(pid, start_time) is None
 
     def _stop_record(self, record: dict) -> bool:
         if os.name == "nt":
