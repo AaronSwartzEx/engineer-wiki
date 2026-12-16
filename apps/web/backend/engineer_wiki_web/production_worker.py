@@ -1188,6 +1188,12 @@ class ProductionWorker:
                 current = self.jobs.get_job(job["job_id"], owner_id=job["owner_id"])
                 if current["status"] == "cancel_requested":
                     return self.jobs.acknowledge_cancel(**control.lease)
+                if current["status"] == "interrupted":
+                    stopped = False
+                    self.close()
+                    raise HostStopUnconfirmed(
+                        "Attempt 已中断；Worker 必须退出以便 Supervisor 确认进程树停止。"
+                    )
                 return current
             return self.jobs.get_job(job["job_id"], owner_id=job["owner_id"])
         except (HostStopUnconfirmed, KeyboardInterrupt):
