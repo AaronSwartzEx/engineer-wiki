@@ -259,7 +259,9 @@ export default function RawImpactAnalysis({ knowledgeBaseId }: { knowledgeBaseId
               <div className="raw-impact-empty">
                 {analysis.status === 'up_to_date'
                   ? <><CheckCircle2 size={18} />所有可定位的 Evidence 均与当前 Raw Revision 一致。</>
-                  : <>没有可定位的受影响页面。请检查来源分类和 Evidence 覆盖情况。</>}
+                  : analysis.status === 'no_linked_evidence_changed'
+                    ? <><CheckCircle2 size={18} />Raw Source 已更新，但所有可定位的 Evidence 文件内容保持不变。</>
+                    : <>没有可定位的受影响页面。请检查来源分类和 Evidence 覆盖情况。</>}
               </div>
             )}
           </section>
