@@ -236,3 +236,58 @@ def test_raw_revision_impact_requires_producer_permission(tmp_path, monkeypatch)
     response = client.get("/api/v1/knowledge-bases/demo/raw-impact")
 
     assert response.status_code == 403
+
+
+def test_update_job_rejects_a_stale_impact_snapshot_and_release_sequence(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    _configure_git_workspace(tmp_path, monkeypatch)
+    client = authenticated_client(
+        tmp_path, username=_test_username(tmp_path), role="producer", raw_access=True,
+    )
+    import engineer_wiki_web.main as main_module
+
+    monkeypatch.setattr(
+        main_module,
+        "discover_skill",
+        lambda _name: {
+            "name": "wiki-update",
+            "status": "available",
+            "fingerprint": "b" * 64,
+            "message": "available",
+        },
+    )
+    monkeypatch.setattr(
+        main_module,
+        "build_raw_catalog",
+        lambda _knowledge_base, _workspace, destination: SimpleNamespace(
+            root=Path(destination),
+            manifest={"snapshot_id": "a" * 64, "sources": []},
+            sources={"source-a": object()},
+        ),
+    )
+    monkeypatch.setattr(main_module, "cleanup_raw_snapshot", lambda _root: None)
+    monkeypatch.setattr(
+        main_module,
+        "job_input_revision_set_id",
+        lambda *_args: "c" * 64,
+    )
+
+    response = client.post(
+        "/api/v1/production-jobs",
+        json={
+            "contract_version": "1",
+            "idempotency_key": "stale-impact-job-001",
+            "knowledge_base_id": "demo",
+            "operation": "update",
+            "expected_base_snapshot_id": "0" * 64,
+            "expected_base_release_sequence": 1,
+            "request": {
+                "goal": "更新受 Raw Revision 影响的页面",
+                "selected_paths": ["index.md"],
+            },
+        },
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "HEAD_CHANGED"
