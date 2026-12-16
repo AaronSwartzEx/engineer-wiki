@@ -479,6 +479,7 @@ test('Raw Revision impact analysis submits only selected pages as a new Update J
   expect(state.productionJobRequest.request.selected_paths).toContain('modules/core.md');
   expect(state.productionJobRequest.expected_base_snapshot_id).toBe(state.snapshot);
   expect(state.productionJobRequest.expected_base_release_sequence).toBe(1);
+  expect(state.productionJobRequest.expected_raw_revisions).toEqual({ 'source-a': 'b'.repeat(40) });
   expect(state.productionJobRequest.request.goal).toContain('Raw Revision 影响分析');
   await expect(page.getByText(/Update Job · job_/)).toBeVisible();
 });
