@@ -550,8 +550,18 @@ def analyze_raw_revision_impact(
 
     affected_page_count = sum(item["status"] == "affected" for item in impacted_pages)
     unknown_page_count = sum(item["status"] == "unknown" for item in impacted_pages)
-    changed_source_count = sum(item["status"] in {"changed", "changed_unreferenced"} for item in source_results)
-    unknown_source_count = sum(item["status"] == "unknown" or item["unknown_reference_count"] > 0 for item in source_results)
+    changed_source_count = sum(
+        isinstance(item.get("current_revision"), str)
+        and any(
+            revision != item["current_revision"]
+            for revision in item.get("previous_revisions", [])
+        )
+        for item in source_results
+    )
+    unknown_source_count = sum(
+        item["status"] == "unknown" or item["unknown_reference_count"] > 0
+        for item in source_results
+    )
     if changed_source_count == 0 and unknown_source_count == 0:
         status = "up_to_date"
     elif affected_page_count:
