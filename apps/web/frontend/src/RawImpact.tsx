@@ -148,7 +148,7 @@ export default function RawImpactAnalysis({ knowledgeBaseId }: { knowledgeBaseId
         <div>
           <p className="workspace-eyebrow">SOURCE / REVISION / EVIDENCE</p>
           <h1>Raw Revision 影响分析</h1>
-          <p>比较正式 Wiki 所引用的历史来源版本与当前 Raw Source，定位受影响的页面和陈述。</p>
+          <p>比较正式 Wiki 所引用的历史版本与当前本地 Raw Source，定位受影响的页面和引用段落；不会自动 fetch 远程仓库。</p>
         </div>
         <button type="button" className="icon-button" onClick={() => void load()} disabled={loading}>
           <RefreshCw size={15} className={loading ? 'spin' : ''} />重新分析
@@ -171,7 +171,7 @@ export default function RawImpactAnalysis({ knowledgeBaseId }: { knowledgeBaseId
             <div className="raw-impact-section-heading">
               <div>
                 <h2 id="raw-impact-sources-title"><GitBranch size={17} /> Raw Source 版本变化</h2>
-                <p>只检查正式 Snapshot 已声明依赖且当前用户拥有 raw.read 权限的来源。</p>
+                <p>只检查正式 Snapshot 已声明依赖且当前用户拥有 raw.read 权限的来源；Git Revision 来自本地 Clone。</p>
               </div>
               <span className={'raw-impact-status ' + (analysis.status === 'up_to_date' ? 'is-ok' : analysis.status === 'impact_unknown' ? 'is-unknown' : 'is-changed')}>
                 {analysis.status === 'up_to_date' ? '当前版本一致' : analysis.status === 'impact_unknown' ? '存在未知影响' : analysis.status === 'no_raw_dependencies' ? '无 Raw 依赖' : '检测到版本变化'}
