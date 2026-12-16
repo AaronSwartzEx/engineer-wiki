@@ -296,6 +296,11 @@ class RunStore:
             "CREATE INDEX IF NOT EXISTS idx_production_retry_requests_attempt "
             "ON production_retry_requests(result_attempt_id)"
         )
+        connection.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_attempt_processes_one_active_reconciler "
+            "ON attempt_processes(attempt_id) "
+            "WHERE process_kind='reconciler' AND state='active'"
+        )
 
 
     @staticmethod
