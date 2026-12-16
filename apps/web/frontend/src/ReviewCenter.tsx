@@ -192,10 +192,9 @@ export default function ReviewCenter({ knowledgeBaseId }: { knowledgeBaseId: str
       setCandidates(nextCandidates);
       setReleases(releaseHistory.releases);
       setHead(releaseHistory.head);
-      setSelectedId(current => current && nextCandidates.some(item => item.candidate_id === current)
-        ? current
-        : nextCandidates.find(item => item.status === 'pending_review')?.candidate_id
-          ?? nextCandidates[0]?.candidate_id ?? null);
+      setSelectedId(current => current
+        ?? nextCandidates.find(item => item.status === 'pending_review')?.candidate_id
+        ?? nextCandidates[0]?.candidate_id ?? null);
     } catch (loadError) {
       if (loadError instanceof DOMException && loadError.name === 'AbortError') return;
       if (!signal?.aborted) setError(loadError instanceof Error ? loadError.message : '无法加载审核数据');
@@ -301,7 +300,7 @@ export default function ReviewCenter({ knowledgeBaseId }: { knowledgeBaseId: str
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [reworkJob?.job_id, selectedId, knowledgeBaseId]);
+  }, [reworkJob?.job_id, reworkJob?.runner_available, reworkJob?.status, selectedId, knowledgeBaseId]);
 
   useEffect(() => {
     if (!focusPath || !detail) return;
@@ -920,7 +919,8 @@ export default function ReviewCenter({ knowledgeBaseId }: { knowledgeBaseId: str
                       </fieldset>
                     )}
                     <button type="button" className="review-action-button is-approve"
-                      disabled={actionPending || !reworkGoal.trim() || !!reworkJob}
+                      disabled={actionPending || !reworkGoal.trim()
+                        || (!!reworkJob && !['failed', 'cancelled'].includes(reworkJob.status))}
                       onClick={() => void startRework()}>
                       <RefreshCw size={16} /> {actionPending ? '创建中…' : '创建新的 Update Job'}
                     </button>
