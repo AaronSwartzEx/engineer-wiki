@@ -14,6 +14,7 @@ import {
   ApiError,
   createProductionJob,
   fetchProductionJob,
+  fetchPublishableCandidates,
   fetchReleaseHistory,
   fetchReviewCandidate,
   fetchReviewCandidates,
