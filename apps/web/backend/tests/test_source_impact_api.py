@@ -24,13 +24,12 @@ def _git(repo: Path, *args: str) -> str:
 def _configure_git_workspace(tmp_path: Path) -> tuple[Path, str]:
     source = tmp_path / "raw" / "source-a"
     (source / "src").mkdir(parents=True)
-    _git(tmp_path, "--version") if False else None
     subprocess.run(["git", "init", "-q", str(source)], check=True)
     _git(source, "config", "user.name", "Source Impact Test")
     _git(source, "config", "user.email", "source-impact@example.invalid")
     _git(source, "branch", "-M", "main")
     (source / "src" / "boot.cpp").write_text(
-        "int boot() {\\n  return 0;\\n}\\n", encoding="utf-8",
+        "int boot() {\n  return 0;\n}\n", encoding="utf-8",
     )
     _git(source, "add", ".")
     _git(source, "commit", "-qm", "source v1")
@@ -39,9 +38,9 @@ def _configure_git_workspace(tmp_path: Path) -> tuple[Path, str]:
     wiki = tmp_path / "knowledge" / "wiki"
     wiki.mkdir(parents=True)
     (wiki / "index.md").write_text(
-        "# Startup\\n\\nThe startup manager initializes the service graph.[^boot]\\n\\n"
+        "# Startup\n\nThe startup manager initializes the service graph.[^boot]\n\n"
         f"[^boot]: source=source-a; revision={revision}; "
-        "locator=git.line_range(src/boot.cpp#L1-L3)\\n",
+        "locator=git.line_range(src/boot.cpp#L1-L3)\n",
         encoding="utf-8",
     )
     config = {
@@ -71,7 +70,7 @@ def _configure_filesystem_workspace(
     source = tmp_path / "raw" / "source-a"
     source.mkdir(parents=True)
     raw_file = source / "README.md"
-    raw_file.write_text("historical source line\\n", encoding="utf-8")
+    raw_file.write_text("historical source line\n", encoding="utf-8")
     knowledge_base = KnowledgeBase(
         knowledge_base_id="demo",
         display_name="Demo Wiki",
@@ -94,8 +93,8 @@ def _configure_filesystem_workspace(
     if include_file_sha256:
         evidence += f"; file_sha256={file_digest}"
     (wiki / "index.md").write_text(
-        "# Filesystem evidence\\n\\nA source-backed statement.[^source]\\n\\n"
-        + evidence + "\\n",
+        "# Filesystem evidence\n\nA source-backed statement.[^source]\n\n"
+        + evidence + "\n",
         encoding="utf-8",
     )
     config = {
@@ -125,7 +124,7 @@ def test_git_revision_change_maps_to_the_published_statement_and_page(tmp_path):
     )
 
     (source / "src" / "boot.cpp").write_text(
-        "int boot() {\\n  return 1;\\n}\\n", encoding="utf-8",
+        "int boot() {\n  return 1;\n}\n", encoding="utf-8",
     )
     _git(source, "add", ".")
     _git(source, "commit", "-qm", "source v2")
@@ -155,7 +154,7 @@ def test_git_revision_change_does_not_mark_unreferenced_files_as_page_impact(tmp
     )
 
     (source / "src" / "unreferenced.cpp").write_text(
-        "int helper() { return 7; }\\n", encoding="utf-8",
+        "int helper() { return 7; }\n", encoding="utf-8",
     )
     _git(source, "add", ".")
     _git(source, "commit", "-qm", "add unrelated helper")
@@ -177,7 +176,7 @@ def test_filesystem_revision_without_file_hash_is_reported_as_unknown(tmp_path):
     client = authenticated_client(
         tmp_path, username="wiki.maintainer", role="producer", raw_access=True,
     )
-    raw_file.write_text("new source content\\n", encoding="utf-8")
+    raw_file.write_text("new source content\n", encoding="utf-8")
 
     response = client.get("/api/v1/knowledge-bases/demo/raw-impact")
 
@@ -198,7 +197,7 @@ def test_filesystem_revision_with_file_hash_detects_changed_evidence_file(tmp_pa
     client = authenticated_client(
         tmp_path, username="wiki.maintainer", role="producer", raw_access=True,
     )
-    raw_file.write_text("changed source content\\n", encoding="utf-8")
+    raw_file.write_text("changed source content\n", encoding="utf-8")
 
     response = client.get("/api/v1/knowledge-bases/demo/raw-impact")
 
