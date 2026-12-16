@@ -39,6 +39,62 @@ export interface KnowledgeBaseCatalog {
   knowledge_bases: KnowledgeBase[];
 }
 
+export interface RawImpactReference {
+  page_path: string;
+  source_id: string | null;
+  previous_revision: string | null;
+  current_revision: string | null;
+  locator: string | null;
+  raw_path: string | null;
+  footnote_id: string | null;
+  statement_excerpt: string | null;
+  status: 'affected' | 'unaffected' | 'unknown';
+  reason: string;
+}
+
+export interface RawImpactPage {
+  path: string;
+  title: string;
+  classification: string;
+  references: RawImpactReference[];
+  status: 'affected' | 'unknown';
+  affected_reference_count: number;
+  unknown_reference_count: number;
+}
+
+export interface RawImpactSource {
+  source_id: string;
+  adapter: 'git' | 'filesystem';
+  previous_revisions: string[];
+  current_revision: string | null;
+  status: 'changed' | 'changed_unreferenced' | 'unchanged' | 'unknown';
+  changed_file_count: number | null;
+  affected_reference_count: number;
+  unknown_reference_count: number;
+  message: string | null;
+}
+
+export interface RawRevisionImpact {
+  knowledge_base_id: string;
+  snapshot_id: string;
+  release_sequence: number;
+  checked_at: string;
+  status: 'no_raw_dependencies' | 'up_to_date' | 'changes_detected' | 'impact_unknown' | 'no_linked_evidence_changed';
+  summary: {
+    source_count: number;
+    changed_source_count: number;
+    unknown_source_count: number;
+    affected_page_count: number;
+    unknown_page_count: number;
+    unaffected_reference_count: number;
+  };
+  sources: RawImpactSource[];
+  pages: RawImpactPage[];
+  limitations: string[];
+}
+
+
+
 export interface WikiPageSummary {
   page_id: string;
   title: string;
