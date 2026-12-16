@@ -1,0 +1,254 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import yaml
+
+from engineer_wiki_web.authorization import AuthorizationStore
+from engineer_wiki_web.production_store import ProductionJobStore
+from engineer_wiki_web.production_worker import ProductionWorker
+from engineer_wiki_web.run_store import RunStore
+from engineer_wiki_web.settings import Settings
+
+
+FINGERPRINT = "b" * 64
+UNAVAILABLE_REVISION = "sha256:" + "0" * 64
+
+
+class _FakeProductionHost:
+    def __init__(self):
+        self.execute_calls = []
+        self.review_calls = []
+
+    def execute(self, workspace, prompt, checkpoint, expected_session=None):
+        checkpoint()
+        self.execute_calls.append({
+            "workspace": Path(workspace),
+            "prompt": prompt,
+            "expected_session": expected_session,
+        })
+        (Path(workspace) / "index.md").write_text(
+            "# Test Wiki\n\n"
+            "The boot manager initializes the startup sequence.[^boot]\n\n"
+            f"[^boot]: source=source-a; revision={UNAVAILABLE_REVISION}; "
+            "locator=filesystem.line_range(README.md#L1-L1)\n",
+            encoding="utf-8",
+        )
+        return {
+            "status": "complete",
+            "summary": "已更新启动流程页面，并保留来源定位。",
+            "limitations": [],
+        }, "fake-production-session"
+
+    def review(self, workspace, prompt, checkpoint):
+        checkpoint()
+        root = Path(workspace)
+        assert (root / "base").is_dir()
+        assert (root / "candidate" / "index.md").is_file()
+        self.review_calls.append({
+            "workspace": root,
+            "prompt": prompt,
+        })
+        return {
+            "status": "complete",
+            "outcome": "PASS",
+            "summary": "结构与内容差异检查通过；来源语义仍以 Source Verification 为准。",
+            "findings": [],
+        }
+
+
+def _configure_workspace(tmp_path, monkeypatch):
+    import engineer_wiki_web.settings as settings_module
+
+    monkeypatch.setattr(settings_module, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(settings_module, "DEFAULT_WORKSPACE_ROOT", Path("."))
+
+    raw_root = tmp_path / "raw" / "source-a"
+    raw_root.mkdir(parents=True)
+    (raw_root / "README.md").write_text(
+        "# Raw Source\nCurrent startup description.\n",
+        encoding="utf-8",
+    )
+    config = {
+        "schema_version": 1,
+        "workspace_root": ".",
+        "knowledge_bases": [{
+            "knowledge_base_id": "demo",
+            "display_name": "Demo Wiki",
+            "path": "knowledge/wiki",
+            "raw_sources": [{
+                "id": "source-a",
+                "adapter": "filesystem",
+                "location": "raw/source-a",
+            }],
+        }],
+    }
+    (tmp_path / "config.yaml").write_text(
+        yaml.safe_dump(config, sort_keys=False),
+        encoding="utf-8",
+    )
+
+
+def _available_skill(name):
+    return {
+        "name": name,
+        "status": "available",
+        "installed": True,
+        "scopes": ["trae-cn-global"],
+        "fingerprint": FINGERPRINT,
+        "description": "Test production skill",
+        "message": "available",
+    }
+
+
+def _create_job(tmp_path, monkeypatch):
+    from test_auth_helpers import authenticated_client
+    import engineer_wiki_web.main as main_module
+    import engineer_wiki_web.production_worker as worker_module
+
+    monkeypatch.setattr(main_module, "discover_skill", _available_skill)
+    monkeypatch.setattr(worker_module, "discover_skill", _available_skill)
+
+    client = authenticated_client(
+        tmp_path,
+        username="wiki.production.integration",
+        role="producer",
+        raw_access=True,
+    )
+    response = client.post(
+        "/api/v1/production-jobs",
+        json={
+            "contract_version": "1",
+            "idempotency_key": "worker-recovery-integration-001",
+            "knowledge_base_id": "demo",
+            "operation": "ingest",
+            "request": {
+                "goal": "梳理启动流程并保留可追溯 Evidence",
+                "selected_paths": ["index.md"],
+            },
+        },
+    )
+    assert response.status_code == 202, response.text
+    return client, response.json()
+
+
+def test_worker_recovers_frozen_candidate_and_delivers_once_with_blocked_source_report(
+    tmp_path, monkeypatch,
+):
+    _configure_workspace(tmp_path, monkeypatch)
+    client, queued = _create_job(tmp_path, monkeypatch)
+    store = RunStore.for_workspace(tmp_path)
+    host = _FakeProductionHost()
+    settings = Settings.from_project()
+
+    class _InterruptAfterFreezeWorker(ProductionWorker):
+        def _finalize_intent(self, intent, *, checkpoint=None):
+            raise RuntimeError("simulated process interruption after Candidate freeze")
+
+    interrupted_worker = _InterruptAfterFreezeWorker(
+        tmp_path, store, host, "worker-before-restart", settings=settings,
+    )
+    interrupted = interrupted_worker.run_once()
+    interrupted_worker.close()
+
+    assert interrupted["job_id"] == queued["job_id"]
+    assert interrupted["status"] == "freezing"
+    assert len(host.execute_calls) == 1
+    assert host.review_calls == []
+
+    with store._connection() as connection:
+        frozen = connection.execute(
+            "SELECT intent_id,candidate_id,state FROM freeze_intents WHERE job_id=?",
+            (queued["job_id"],),
+        ).fetchall()
+        assert len(frozen) == 1
+        assert frozen[0]["state"] == "FROZEN"
+        candidate_id = frozen[0]["candidate_id"]
+        assert connection.execute(
+            "SELECT COUNT(*) FROM candidates WHERE job_id=?",
+            (queued["job_id"],),
+        ).fetchone()[0] == 0
+
+    restarted_host = _FakeProductionHost()
+    restarted_worker = ProductionWorker(
+        tmp_path, store, restarted_host, "worker-after-restart", settings=settings,
+    )
+    assert restarted_worker.run_once() is None
+    restarted_worker.close()
+
+    jobs = ProductionJobStore(store)
+    delivered = jobs.get_job(queued["job_id"], owner_id=client._test_principal.principal_id)
+    assert delivered["status"] == "delivered"
+    assert delivered["active_attempt"]["status"] == "succeeded"
+    assert len(restarted_host.execute_calls) == 0
+    assert len(restarted_host.review_calls) == 1
+
+    candidate = jobs.get_candidate(
+        candidate_id, owner_id=client._test_principal.principal_id,
+    )
+    assert candidate["status"] == "pending_review"
+    assert len(candidate["reports"]) == 4
+    report_by_type = {item["report_type"]: item for item in candidate["reports"]}
+    assert report_by_type["lint"]["status"] == "PASS"
+    assert report_by_type["source_verification"]["status"] == "BLOCKED"
+    assert report_by_type["ai_review"]["status"] == "PARTIAL"
+    assert report_by_type["agent_runtime"]["status"] == "UNKNOWN"
+    assert report_by_type["agent_runtime"]["agent_load_state"] == "unknown"
+
+    binding_keys = (
+        "base_snapshot_id",
+        "candidate_snapshot_id",
+        "job_input_revision_set_id",
+        "candidate_evidence_revision_set_id",
+        "dependency_manifest_id",
+        "visibility_manifest_id",
+    )
+    report_payloads = {}
+    for report in candidate["reports"]:
+        payload = json.loads((tmp_path / report["report_path"]).read_text(encoding="utf-8"))
+        report_payloads[report["report_type"]] = payload
+        assert all(payload.get(key) for key in binding_keys)
+    expected_bindings = tuple(
+        report_payloads["lint"][key] for key in binding_keys
+    )
+    for payload in report_payloads.values():
+        assert tuple(payload[key] for key in binding_keys) == expected_bindings
+
+    source_report = report_payloads["source_verification"]
+    assert source_report["approval_blocked"] is True
+    assert source_report["findings"][0]["failure_code"] == "REVISION_UNAVAILABLE"
+    assert source_report["findings"][0]["status"] == "unverified"
+    assert source_report["findings"][0]["locator"] == (
+        "filesystem.line_range(README.md#L1-L1)"
+    )
+
+    with store._connection() as connection:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM candidates WHERE job_id=?",
+            (queued["job_id"],),
+        ).fetchone()[0] == 1
+        assert connection.execute(
+            "SELECT COUNT(*) FROM freeze_intents WHERE job_id=? AND state='COMMITTED'",
+            (queued["job_id"],),
+        ).fetchone()[0] == 1
+        event_types = [
+            row["event_type"]
+            for row in connection.execute(
+                "SELECT event_type FROM job_events WHERE job_id=? ORDER BY cursor",
+                (queued["job_id"],),
+            ).fetchall()
+        ]
+    assert "job.delivered" in event_types
+
+    # A subsequent Worker restart must not re-run the Agent or create another Candidate.
+    final_worker = ProductionWorker(
+        tmp_path, store, _FakeProductionHost(), "worker-final-check", settings=settings,
+    )
+    assert final_worker.run_once() is None
+    final_worker.close()
+    with store._connection() as connection:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM candidates WHERE job_id=?",
+            (queued["job_id"],),
+        ).fetchone()[0] == 1
