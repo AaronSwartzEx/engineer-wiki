@@ -378,6 +378,14 @@ def test_retry_api_uses_supervisor_is_idempotent_and_audits_actor(
     monkeypatch.setattr(main_module, "_load_run_store", lambda settings: store)
     monkeypatch.setattr(main_module, "_auth_store", lambda: LocalAuthStore(store))
     monkeypatch.setattr(main_module, "_authorization_store", lambda: AuthorizationStore(store))
+    from fastapi import HTTPException
+    monkeypatch.setattr(
+        main_module,
+        "_run_store_http_error",
+        lambda error: HTTPException(
+            status_code=500, detail=f"{type(error).__name__}: {error}",
+        ),
+    )
     jobs = ProductionJobStore(store)
     claimed = jobs.claim_next_job("worker-api-retry", lease_seconds=5)
     lease = {
