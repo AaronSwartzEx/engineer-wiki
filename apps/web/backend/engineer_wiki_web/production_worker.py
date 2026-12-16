@@ -968,7 +968,15 @@ class ProductionWorker:
         self.jobs.interrupt_expired_leases()
         self.jobs.abort_interrupted_import_preparing()
         self.reconcile_frozen_intents()
-        job = self.jobs.claim_next_job(self.worker_id, lease_seconds=300)
+        identity = (
+            ProductionProcessSupervisor.capture_current_process()
+            if self.supervisor_managed else None
+        )
+        job = self.jobs.claim_next_job(
+            self.worker_id,
+            lease_seconds=300,
+            process_identity=identity,
+        )
         if job is None:
             return None
 
@@ -978,13 +986,6 @@ class ProductionWorker:
         stopped = True
         phase = "准备 Production Attempt"
         try:
-            if self.supervisor_managed:
-                identity = ProductionProcessSupervisor.capture_current_process()
-                self.jobs.register_attempt_process(
-                    **control.lease,
-                    process_kind="worker",
-                    **identity,
-                )
             control.start()
             control.checkpoint(force=True)
             settings_result = load_config(self.settings)
