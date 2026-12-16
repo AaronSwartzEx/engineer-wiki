@@ -157,7 +157,7 @@ def analyze_raw_revision_impact(
             "status": "no_raw_dependencies",
             "summary": {
                 "source_count": 0, "changed_source_count": 0, "unknown_source_count": 0,
-                "affected_page_count": 0, "unknown_page_count": 0,
+                "affected_page_count": 0, "unknown_page_count": 0, "unaffected_reference_count": 0,
             },
             "sources": [],
             "pages": [],
