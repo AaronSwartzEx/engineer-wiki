@@ -52,7 +52,7 @@ class ProductionProcessSupervisor:
         except psutil.NoSuchProcess:
             return None
         except (psutil.AccessDenied, OSError):
-            return None
+            return False
 
     @staticmethod
     def _group_exists(group_id: int) -> bool:
@@ -74,8 +74,10 @@ class ProductionProcessSupervisor:
                 try:
                     if os.getpgid(process.pid) != group_id:
                         continue
-                except (ProcessLookupError, psutil.NoSuchProcess, PermissionError, OSError):
+                except (ProcessLookupError, psutil.NoSuchProcess):
                     continue
+                except (PermissionError, OSError):
+                    return True
                 try:
                     if process.status() != psutil.STATUS_ZOMBIE:
                         return True
@@ -131,7 +133,7 @@ class ProductionProcessSupervisor:
 
         deadline = time.monotonic() + self.kill_timeout
         while time.monotonic() < deadline:
-            if not self._group_exists(group_id):
+            if not self._group_active(group_id):
                 return True
             time.sleep(0.05)
         return not self._group_active(group_id)
@@ -147,8 +149,10 @@ class ProductionProcessSupervisor:
         try:
             root = psutil.Process(pid)
             children = root.children(recursive=True)
-        except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
-            return self._same_process(pid, start_time) is False
+        except psutil.NoSuchProcess:
+            return True
+        except (psutil.AccessDenied, OSError):
+            return False
 
         targets = list(reversed(children)) + [root]
         for process in targets:
