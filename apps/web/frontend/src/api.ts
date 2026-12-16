@@ -645,6 +645,50 @@ export async function fetchProductionJob(
   return await response.json() as ProductionJob;
 }
 
+export interface ProductionJobEvent {
+  cursor: number;
+  event_type: string;
+  status: string;
+  level: string;
+  message: string;
+  created_at: string;
+}
+
+export async function fetchProductionJobs(
+  knowledgeBaseId: string,
+  signal?: AbortSignal,
+): Promise<ProductionJob[]> {
+  const response = await sessionFetch(
+    '/api/v1/knowledge-bases/' + encodeURIComponent(knowledgeBaseId) + '/production-jobs',
+    { signal, cache: 'no-store' },
+  );
+  if (!response.ok) throw await readApiError(response);
+  const result = await response.json() as { jobs: ProductionJob[] };
+  return result.jobs;
+}
+
+export async function fetchProductionJobEvents(
+  jobId: string,
+  signal?: AbortSignal,
+): Promise<ProductionJobEvent[]> {
+  const response = await sessionFetch(
+    '/api/v1/production-jobs/' + encodeURIComponent(jobId) + '/events',
+    { signal, cache: 'no-store' },
+  );
+  if (!response.ok) throw await readApiError(response);
+  const result = await response.json() as { events: ProductionJobEvent[] };
+  return result.events;
+}
+
+export async function cancelProductionJob(jobId: string): Promise<ProductionJob> {
+  const response = await sessionFetch(
+    '/api/v1/production-jobs/' + encodeURIComponent(jobId) + '/cancel',
+    { method: 'POST' },
+  );
+  if (!response.ok) throw await readApiError(response);
+  return await response.json() as ProductionJob;
+}
+
 export type CandidateDecision = 'approve' | 'reject' | 'request_changes';
 
 export interface ReviewCandidateSummary {
