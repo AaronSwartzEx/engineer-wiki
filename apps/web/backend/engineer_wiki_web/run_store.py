@@ -266,7 +266,7 @@ class RunStore:
         connection.execute("""CREATE TABLE IF NOT EXISTS attempt_processes (
             process_id TEXT PRIMARY KEY,
             attempt_id TEXT NOT NULL REFERENCES job_attempts(attempt_id) ON DELETE CASCADE,
-            process_kind TEXT NOT NULL CHECK (process_kind IN ('worker','agent')),
+            process_kind TEXT NOT NULL CHECK (process_kind IN ('worker','reconciler','agent')),
             pid INTEGER NOT NULL CHECK (pid > 0),
             process_group_id INTEGER,
             process_start_time REAL NOT NULL,
