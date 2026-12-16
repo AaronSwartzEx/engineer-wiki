@@ -574,3 +574,233 @@ export async function fetchChat(chatId: string, signal?: AbortSignal, afterTurn 
   if (!response.ok) throw await readApiError(response);
   return await response.json() as ChatDelta;
 }
+
+
+export type CandidateDecision = 'approve' | 'reject' | 'request_changes';
+
+export interface ReviewCandidateSummary {
+  candidate_id: string;
+  job_id: string;
+  knowledge_base_id: string;
+  operation: 'ingest' | 'update' | 'import' | string;
+  base_snapshot_id: string;
+  base_release_sequence: number;
+  candidate_snapshot_id: string;
+  job_input_revision_set_id: string;
+  candidate_evidence_revision_set_id: string;
+  dependency_manifest_id: string;
+  visibility_manifest_id: string;
+  base_dependency_manifest_id?: string;
+  base_visibility_manifest_id?: string;
+  status: string;
+  created_at: string;
+}
+
+export interface ReviewFinding {
+  finding_id?: string;
+  path?: string | null;
+  source_id?: string | null;
+  revision?: string | null;
+  locator?: string | null;
+  status?: string;
+  failure_code?: string | null;
+  criticality?: string;
+  severity?: string;
+  reason?: string;
+  message?: string;
+  [key: string]: unknown;
+}
+
+export interface ReviewReport {
+  report_id?: string;
+  report_type?: string;
+  status?: string;
+  outcome?: string;
+  summary?: string | Record<string, unknown>;
+  deterministic_status?: string;
+  agent_load_state?: string;
+  coverage?: {
+    total?: number;
+    verified?: number;
+    unverified?: number;
+    contradicted?: number;
+  };
+  findings?: ReviewFinding[];
+  limitations?: string[];
+  [key: string]: unknown;
+}
+
+export interface CandidateDiffFile {
+  path: string;
+  change_type: 'added' | 'modified' | 'deleted' | string;
+  base_sha256?: string | null;
+  candidate_sha256?: string | null;
+  diff?: string | null;
+  diff_unavailable_reason?: string | null;
+}
+
+export interface CandidateDiff {
+  summary: { added: number; modified: number; deleted: number };
+  files: CandidateDiffFile[];
+  truncated: boolean;
+  diff_budget_bytes: number;
+}
+
+export interface ReviewDecisionRecord {
+  decision_id: string;
+  approval_id?: string | null;
+  candidate_id: string;
+  decision: CandidateDecision;
+  principal_id: string;
+  target_visibility_scope?: string | null;
+  reason: string;
+  report_summary: Record<string, unknown>;
+  evidence_classifications: Array<{ finding_id: string; criticality: string }>;
+  waivers: Array<{ finding_id: string; report_id: string; source_id: string; revision?: string; failure_code: string; reason: string; principal_id: string; created_at: string }>;
+  ai_review_acknowledgements: string[];
+  created_at: string;
+}
+
+export interface ReviewCandidateDetail {
+  candidate: ReviewCandidateSummary;
+  dependency_manifest: Record<string, unknown>;
+  visibility_manifest: Record<string, unknown>;
+  base_dependency_manifest: Record<string, unknown>;
+  base_visibility_manifest: Record<string, unknown>;
+  diff: CandidateDiff | null;
+  review_round: Record<string, unknown>;
+  reports: Record<string, ReviewReport>;
+  decisions: ReviewDecisionRecord[];
+}
+
+export interface ReleaseHead {
+  current_snapshot_id: string;
+  current_visibility_manifest_id: string;
+  release_sequence: number;
+  status: string;
+  updated_at: string;
+  updated_by?: string;
+}
+
+export interface ReleaseRecord {
+  release_id: string;
+  knowledge_base_id: string;
+  sequence: number;
+  action: string;
+  from_snapshot_id?: string | null;
+  to_snapshot_id: string;
+  target_visibility_manifest_id: string;
+  rollback_target_release_id?: string | null;
+  base_release_sequence?: number | null;
+  candidate_id?: string | null;
+  approval_id?: string | null;
+  idempotency_key: string;
+  actor_principal_id: string;
+  reason: string;
+  created_at: string;
+}
+
+export interface ReleaseHistory {
+  knowledge_base_id: string;
+  head: ReleaseHead | null;
+  releases: ReleaseRecord[];
+}
+
+export interface ReviewDecisionPayload {
+  contract_version: '1';
+  idempotency_key: string;
+  decision: CandidateDecision;
+  reason: string;
+  target_visibility_scope?: 'source_intersection' | 'kb_readers';
+  evidence_classifications?: Array<{
+    finding_id: string;
+    criticality: 'critical' | 'non_critical' | 'unclassified';
+  }>;
+  waivers?: Array<{ finding_id: string; reason: string }>;
+  ai_review_acknowledgements?: string[];
+}
+
+export interface PublishCandidatePayload {
+  contract_version: '1';
+  idempotency_key: string;
+  approval_id: string;
+  expected_current_snapshot_id: string;
+  expected_current_release_sequence: number;
+  reason: string;
+}
+
+export async function fetchReviewCandidates(
+  knowledgeBaseId: string,
+  signal?: AbortSignal,
+): Promise<ReviewCandidateSummary[]> {
+  const response = await sessionFetch(
+    '/api/v1/knowledge-bases/' + encodeURIComponent(knowledgeBaseId) + '/candidates?limit=100',
+    { signal, cache: 'no-store' },
+  );
+  if (!response.ok) throw await readApiError(response);
+  return ((await response.json()) as { candidates: ReviewCandidateSummary[] }).candidates;
+}
+
+export async function fetchReviewCandidate(
+  candidateId: string,
+  signal?: AbortSignal,
+): Promise<ReviewCandidateDetail> {
+  const response = await sessionFetch(
+    '/api/v1/candidates/' + encodeURIComponent(candidateId),
+    { signal, cache: 'no-store' },
+  );
+  if (!response.ok) throw await readApiError(response);
+  return await response.json() as ReviewCandidateDetail;
+}
+
+export async function fetchReleaseHistory(
+  knowledgeBaseId: string,
+  signal?: AbortSignal,
+): Promise<ReleaseHistory> {
+  const response = await sessionFetch(
+    '/api/v1/knowledge-bases/' + encodeURIComponent(knowledgeBaseId) + '/releases?limit=100',
+    { signal, cache: 'no-store' },
+  );
+  if (!response.ok) throw await readApiError(response);
+  return await response.json() as ReleaseHistory;
+}
+
+export async function submitCandidateReviewDecision(
+  candidateId: string,
+  payload: ReviewDecisionPayload,
+): Promise<{
+  decision_id: string;
+  approval_id: string | null;
+  candidate_id: string;
+  decision: CandidateDecision;
+  candidate_status: string;
+  review_round_id: string;
+  created_at: string;
+}> {
+  const response = await sessionFetch(
+    '/api/v1/candidates/' + encodeURIComponent(candidateId) + '/review-decisions',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+  );
+  if (!response.ok) throw await readApiError(response);
+  return await response.json();
+}
+
+export async function publishReviewCandidate(
+  candidateId: string,
+  payload: PublishCandidatePayload,
+): Promise<{ release: ReleaseRecord; head: ReleaseHead; created: boolean }> {
+  const response = await sessionFetch(
+    '/api/v1/candidates/' + encodeURIComponent(candidateId) + '/publish',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+  );
+  if (!response.ok) throw await readApiError(response);
+  return await response.json();
+}
