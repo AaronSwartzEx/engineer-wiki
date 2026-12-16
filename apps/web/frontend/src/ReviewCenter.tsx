@@ -11,6 +11,8 @@ import {
   X,
 } from 'lucide-react';
 import {
+  createProductionJob,
+  fetchProductionJob,
   fetchReleaseHistory,
   fetchReviewCandidate,
   fetchReviewCandidates,
@@ -19,6 +21,7 @@ import {
 } from './api';
 import type {
   CandidateDecision,
+  ProductionJob,
   ReleaseRecord,
   ReviewCandidateDetail,
   ReviewCandidateSummary,
@@ -62,6 +65,16 @@ function statusLabel(status: string): string {
     FAIL: '失败',
     UNKNOWN: '未知',
     NOT_RUN: '未执行',
+    queued: '排队中',
+    claimed: '已领取',
+    running: '生产中',
+    validating: '核验中',
+    freezing: '冻结中',
+    delivered: '已交付',
+    interrupted: '中断待恢复',
+    cancel_requested: '正在取消',
+    cancelled: '已取消',
+    failed: '失败',
   } as Record<string, string>)[status] ?? status;
 }
 
@@ -132,7 +145,9 @@ function ReportCard({
 
 export default function ReviewCenter({ knowledgeBaseId }: { knowledgeBaseId: string }) {
   const [pane, setPane] = useState<Pane>('review');
-  const [filter, setFilter] = useState<CandidateFilter>('pending_review');
+  const [filter, setFilter] = useState<CandidateFilter>(() =>
+    new URLSearchParams(window.location.search).has('candidate') ? 'all' : 'pending_review',
+  );
   const [candidates, setCandidates] = useState<ReviewCandidateSummary[]>([]);
   const [releases, setReleases] = useState<ReleaseRecord[]>([]);
   const [head, setHead] = useState<{
@@ -143,8 +158,15 @@ export default function ReviewCenter({ knowledgeBaseId }: { knowledgeBaseId: str
     updated_at: string;
     updated_by?: string;
   } | null>(null);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(() =>
+    new URLSearchParams(window.location.search).get('candidate'),
+  );
   const [detail, setDetail] = useState<ReviewCandidateDetail | null>(null);
+  const [reworkGoal, setReworkGoal] = useState('');
+  const [reworkPaths, setReworkPaths] = useState<string[]>([]);
+  const [reworkJob, setReworkJob] = useState<ProductionJob | null>(null);
+  const [reworkJobSourceCandidateId, setReworkJobSourceCandidateId] = useState<string | null>(null);
+  const [focusPath] = useState(() => new URLSearchParams(window.location.search).get('path'));
   const [loading, setLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -206,7 +228,23 @@ export default function ReviewCenter({ knowledgeBaseId }: { knowledgeBaseId: str
       .then(result => {
         if (controller.signal.aborted) return;
         setDetail(result);
+        setCandidates(current => current.some(item => item.candidate_id === result.candidate.candidate_id)
+          ? current : [result.candidate, ...current]);
         setSelectedDiffPath(result.diff?.files[0]?.path ?? null);
+        const lastChangeRequest = [...result.decisions].reverse()
+          .find(item => item.decision === 'request_changes');
+        setReworkGoal(lastChangeRequest
+          ? [
+              '请基于当前正式 Wiki 生成一个全新的 Update Candidate，逐项处理以下审核意见。',
+              '不得修改或复用旧 Candidate；新候选必须重新执行 Lint、Source Verification 和 AI Review。',
+              '',
+              '原 Candidate：' + result.candidate.candidate_id,
+              '审核意见：' + lastChangeRequest.reason,
+            ].join('\n')
+          : '');
+        setReworkPaths(result.diff?.files.map(file => file.path) ?? []);
+        setReworkJob(null);
+        setReworkJobSourceCandidateId(null);
       })
       .catch(loadError => {
         if (loadError instanceof DOMException && loadError.name === 'AbortError') return;
@@ -219,6 +257,57 @@ export default function ReviewCenter({ knowledgeBaseId }: { knowledgeBaseId: str
       });
     return () => controller.abort();
   }, [selectedId, knowledgeBaseId, detailRevision]);
+
+  useEffect(() => {
+    if (!reworkJob || reworkJobSourceCandidateId !== selectedId || !reworkJob.runner_available
+      || ['delivered', 'failed', 'cancelled'].includes(reworkJob.status)) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const updated = await fetchProductionJob(reworkJob.job_id);
+        if (cancelled) return;
+        setReworkJob(updated);
+        if (updated.status === 'delivered') {
+          const nextCandidates = await fetchReviewCandidates(knowledgeBaseId);
+          if (cancelled) return;
+          setCandidates(nextCandidates);
+          const nextCandidate = nextCandidates.find(item => item.job_id === updated.job_id);
+          if (nextCandidate) {
+            setNotice('新 Candidate 已交付并进入待审核：' + shortId(nextCandidate.candidate_id, 22));
+            setFilter('all');
+            setSelectedId(nextCandidate.candidate_id);
+            setReworkJob(null);
+            setReworkJobSourceCandidateId(null);
+            return;
+          }
+          setActionError('生产任务已交付，但候选列表暂未返回该 Candidate。请刷新审核数据重试。');
+          return;
+        }
+        if (updated.status === 'failed' || updated.status === 'cancelled') {
+          setActionError(updated.active_attempt?.error_message
+            ?? '重新生产任务' + statusLabel(updated.status) + '。');
+          return;
+        }
+        timer = setTimeout(poll, 2500);
+      } catch (pollError) {
+        if (!cancelled) {
+          setActionError(pollError instanceof Error ? pollError.message : '读取重新生产任务状态失败');
+        }
+      }
+    };
+    timer = setTimeout(poll, 2000);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [reworkJob?.job_id, selectedId, knowledgeBaseId]);
+
+  useEffect(() => {
+    if (!focusPath || !detail) return;
+    document.querySelector('.review-finding[data-review-focus="true"]')
+      ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, [focusPath, detail]);
 
   const visibleCandidates = useMemo(() => candidates.filter(candidate =>
     filter === 'all' || candidate.status === filter,
@@ -327,6 +416,63 @@ export default function ReviewCenter({ knowledgeBaseId }: { knowledgeBaseId: str
     }
   }
 
+  async function startRework() {
+    if (!candidate || candidate.status !== 'changes_requested' || !reworkGoal.trim()) {
+      setActionError('请填写新的生产目标。');
+      return;
+    }
+    setActionPending(true);
+    setActionError(null);
+    setNotice(null);
+    try {
+      const job = await createProductionJob({
+        contract_version: '1',
+        idempotency_key: idempotencyKey('rework'),
+        knowledge_base_id: knowledgeBaseId,
+        operation: 'update',
+        request: {
+          goal: reworkGoal.trim(),
+          selected_paths: reworkPaths,
+        },
+      });
+      setReworkJob(job);
+      setReworkJobSourceCandidateId(candidate.candidate_id);
+      setNotice(job.message ?? '已创建新的 Update 任务 ' + shortId(job.job_id, 22));
+    } catch (actionFailure) {
+      setActionError(actionFailure instanceof Error ? actionFailure.message : '创建重新生产任务失败');
+    } finally {
+      setActionPending(false);
+    }
+  }
+
+  async function refreshReworkJob() {
+    if (!reworkJob) return;
+    setActionPending(true);
+    setActionError(null);
+    try {
+      const updated = await fetchProductionJob(reworkJob.job_id);
+      setReworkJob(updated);
+      if (updated.status === 'delivered') {
+        const nextCandidates = await fetchReviewCandidates(knowledgeBaseId);
+        setCandidates(nextCandidates);
+        const nextCandidate = nextCandidates.find(item => item.job_id === updated.job_id);
+        if (nextCandidate) {
+          setNotice('新 Candidate 已交付并进入待审核：' + shortId(nextCandidate.candidate_id, 22));
+          setFilter('all');
+          setSelectedId(nextCandidate.candidate_id);
+          setReworkJob(null);
+          setReworkJobSourceCandidateId(null);
+        } else {
+          setActionError('任务已交付，但候选列表暂未返回该 Candidate。');
+        }
+      }
+    } catch (refreshError) {
+      setActionError(refreshError instanceof Error ? refreshError.message : '刷新重新生产任务失败');
+    } finally {
+      setActionPending(false);
+    }
+  }
+
   async function publish() {
     if (!detail || !candidate || !approval?.approval_id || !baseMatchesHead || !reason.trim()) {
       setActionError('发布前请确认批准记录、正式基线和发布理由。');
@@ -357,7 +503,13 @@ export default function ReviewCenter({ knowledgeBaseId }: { knowledgeBaseId: str
   }
 
   function openCandidate(candidateId: string) {
+    const url = new URL(window.location.href);
+    url.searchParams.set('tab', 'review');
+    url.searchParams.set('candidate', candidateId);
+    url.searchParams.delete('path');
+    window.history.replaceState(window.history.state, '', url);
     setSelectedId(candidateId);
+    setFilter('all');
     setPane('review');
   }
 
@@ -366,7 +518,8 @@ export default function ReviewCenter({ knowledgeBaseId }: { knowledgeBaseId: str
     const path = textValue(finding.path, '未关联页面');
     const status = textValue(finding.status ?? finding.severity, '未分类');
     return (
-      <li className="review-finding" key={id} data-status={status.toLowerCase()}>
+      <li className="review-finding" key={id} data-status={status.toLowerCase()}
+        data-review-focus={kind === 'source' && focusPath && finding.path === focusPath ? 'true' : undefined}>
         <div className="review-finding-main">
           <strong>{path}</strong>
           <span className="review-finding-state">{statusLabel(status)}</span>
@@ -594,6 +747,12 @@ export default function ReviewCenter({ knowledgeBaseId }: { knowledgeBaseId: str
                   ) : <p className="review-empty">基线与候选没有文件差异，或 Diff 不可用。</p>}
                 </section>
 
+                {focusPath && (
+                  <p className="review-focus-trace" role="status">
+                    Reader 追溯路径：<code>{focusPath}</code>。对应的 Source Verification Finding 已高亮。
+                  </p>
+                )}
+
                 <section className="review-section" aria-labelledby="review-reports-title">
                   <div className="review-section-heading">
                     <div><h3 id="review-reports-title"><ShieldCheck size={17} /> 质量与证据报告</h3>
@@ -723,6 +882,68 @@ export default function ReviewCenter({ knowledgeBaseId }: { knowledgeBaseId: str
                       </button>
                     </div>
                     <p className="review-form-note">服务端会在提交时重新核验候选绑定、报告完整性、当前 Raw 授权和发布范围；前端展示不替代后端门禁。</p>
+                  </section>
+                )}
+
+                {candidate.status === 'changes_requested' && (
+                  <section className="review-decision-form review-rework-form" aria-labelledby="review-rework-title">
+                    <div className="review-section-heading">
+                      <div>
+                        <h3 id="review-rework-title">根据审核意见重新生产</h3>
+                        <p>创建新的 Update Job，以当前正式 Head 为基线；原 Candidate 和审核意见保持不变。</p>
+                      </div>
+                      <span className="review-status is-warning">新候选重新核验</span>
+                    </div>
+                    {detail.decisions.filter(item => item.decision === 'request_changes').slice(-1).map(item => (
+                      <blockquote className="review-rework-reason" key={item.decision_id}>
+                        <strong>上次审核意见 · {item.principal_id}</strong>
+                        <p>{item.reason}</p>
+                      </blockquote>
+                    ))}
+                    <label className="review-reason-label">
+                      新一轮生产目标
+                      <textarea rows={5} value={reworkGoal} onChange={event => setReworkGoal(event.target.value)}
+                        placeholder="说明如何根据审核意见修订 Wiki。旧候选不会被覆盖。" />
+                    </label>
+                    {!!detail.diff?.files.length && (
+                      <fieldset className="review-rework-paths">
+                        <legend>本轮需要处理的文件（默认选择旧候选涉及的文件；不选表示交由 Skill 全库判断）</legend>
+                        {detail.diff.files.map(file => (
+                          <label key={file.path}>
+                            <input type="checkbox" checked={reworkPaths.includes(file.path)}
+                              onChange={event => setReworkPaths(current => event.target.checked
+                                ? [...current, file.path] : current.filter(path => path !== file.path))} />
+                            <code>{file.path}</code>
+                            <span>{file.change_type}</span>
+                          </label>
+                        ))}
+                      </fieldset>
+                    )}
+                    <button type="button" className="review-action-button is-approve"
+                      disabled={actionPending || !reworkGoal.trim() || !!reworkJob}
+                      onClick={() => void startRework()}>
+                      <RefreshCw size={16} /> {actionPending ? '创建中…' : '创建新的 Update Job'}
+                    </button>
+                    {reworkJob && reworkJobSourceCandidateId === candidate.candidate_id && (
+                      <div className="review-rework-job" role="status">
+                        <div>
+                          <strong>生产任务 · {shortId(reworkJob.job_id, 24)}</strong>
+                          <span className={'review-status ' + reportTone(reworkJob.status === 'delivered' ? 'PASS' : reworkJob.status === 'failed' ? 'FAIL' : 'PARTIAL')}>
+                            {statusLabel(reworkJob.status)}
+                          </span>
+                        </div>
+                        <p>{reworkJob.message ?? (reworkJob.runner_available
+                          ? 'Worker 正在处理新候选。完成后会自动进入待审核列表。'
+                          : '任务已排队，但当前没有在线 Production Worker。')}</p>
+                        {reworkJob.runner_available === false && (
+                          <p className="review-form-note">启动 Production Worker 后，点击刷新任务状态即可继续。</p>
+                        )}
+                        <button type="button" className="review-action-button"
+                          disabled={actionPending} onClick={() => void refreshReworkJob()}>
+                          <RefreshCw size={15} /> 刷新任务状态
+                        </button>
+                      </div>
+                    )}
                   </section>
                 )}
 
