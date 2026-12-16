@@ -325,5 +325,5 @@ Candidate 的状态与 Job 状态独立：Job delivered 后 Candidate 进入 pen
 
 正式 Snapshot 的 Dependency Manifest 已固定每个页面的 Evidence Source / Revision / Locator。维护者可通过 Raw Revision 影响分析，将当前本地 Raw Source 与正式版本引用的历史 Revision 比较，并定位到具体 Wiki 页面及引用段落。Git 使用历史 Commit Tree 的文件 Blob SHA；Filesystem 只有在 Evidence 记录 \`file_sha256\` 时才能精确比较，历史内容不可恢复或覆盖不足时必须显示 unknown。
 
-影响分析是只读操作，不自动 fetch 远程 Git、不修改正式 Wiki 或 Raw Source。维护者可选择受影响 / 未知页面创建普通 Update Production Job，继续使用现有 Snapshot、Evidence 核验、Candidate、Review 和 Release 流程。详细状态、权限与限制见 [Raw Revision Impact Analysis](source-impact.md)。
+影响分析是只读操作，不自动 fetch 远程 Git、不修改正式 Wiki 或 Raw Source。维护者可选择受影响 / 未知页面创建普通 Update Production Job；提交时同时携带分析所绑定的 Snapshot ID 和 Release Sequence，服务端在 Job 事务内检查 Head 未变化，否则返回 `HEAD_CHANGED`，要求重新分析。任务继续使用现有 Snapshot、Evidence 核验、Candidate、Review 和 Release 流程。详细状态、权限与限制见 [Raw Revision Impact Analysis](source-impact.md)。
 
