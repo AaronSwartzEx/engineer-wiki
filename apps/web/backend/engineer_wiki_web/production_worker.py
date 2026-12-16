@@ -958,6 +958,11 @@ class ProductionWorker:
                     intent.get("cancel_requested_at") is not None
                     or intent.get("job_status") != "interrupted"
                 ):
+                    logger.info(
+                        "Freeze Intent %s waits for a safe Reconcile window (status=%s, cancel=%s)",
+                        intent["intent_id"], intent.get("job_status"),
+                        intent.get("cancel_requested_at") is not None,
+                    )
                     continue
                 if self.supervisor_managed:
                     process_identity = ProductionProcessSupervisor.capture_current_process()
@@ -1024,7 +1029,11 @@ class ProductionWorker:
                 )
                 if not result.get("skipped"):
                     reconciled += 1
-            except (RunStateConflict, RunNotFound, QueryCancelled):
+            except (RunStateConflict, RunNotFound, QueryCancelled) as error:
+                logger.warning(
+                    "Freeze Intent %s reconciliation skipped (%s): %s",
+                    intent["intent_id"], type(error).__name__, str(error)[:300],
+                )
                 continue
             except (HostStopUnconfirmed, KeyboardInterrupt):
                 release_safe = False
