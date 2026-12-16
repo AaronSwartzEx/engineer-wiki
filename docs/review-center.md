@@ -34,7 +34,7 @@ The UI polls the Job only while a Production Worker is reported available. If no
 
 For a page rendered from a published Snapshot, Reader looks up the Release event that originally published that Snapshot. When the Release references a Candidate, Reader displays the Release sequence and a link to that Candidate's Review Center record.
 
-The link carries the Candidate ID and current Wiki page path. Review Center opens that immutable Candidate and highlights Source Verification findings for the same page, allowing the reviewer to continue from the published statement to its Evidence Source / Revision / Locator, frozen reports, decision history, and Release event. Candidate detail remains protected by the backend `kb.review` permission; the Reader link does not grant access.
+The link carries the Candidate ID and current Wiki page path. Review Center opens that immutable Candidate and highlights Source Verification findings for the same page. Candidate detail also lists Release events that explicitly reference that Candidate, allowing the reviewer to continue from the published page to its Evidence Source / Revision / Locator, frozen reports, decision history, and Release event. Candidate detail remains protected by the backend `kb.review` permission; the Reader link does not grant access.
 
 A Snapshot created only by initial import has no Candidate review chain and therefore does not display a Candidate audit link. A later rollback still resolves to the original publish event for the restored Snapshot.
 
