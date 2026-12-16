@@ -7,8 +7,8 @@ import tempfile
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from .deepquery_snapshot import RawSnapshotError, build_raw_catalog, cleanup_raw_snapshot
-from .models import KnowledgeBase, RawSource
+from .deepquery_snapshot import build_raw_catalog, cleanup_raw_snapshot
+from .models import KnowledgeBase
 from .production_verification import _parse_locator
 from .publication_service import PublicationService
 from .run_store import RunStore
@@ -31,7 +31,7 @@ def _safe_wiki_path(value: object) -> PurePosixPath:
     if not isinstance(value, str) or not value or "\\" in value:
         raise SourceImpactError("Published Dependency Manifest 包含无效的 Wiki 页面路径。", "DEPENDENCY_MANIFEST_INVALID", 503)
     path = PurePosixPath(value)
-    if path.is_absolute() or any(part in {"", ".", ".."} for part in path.parts):
+    if path.is_absolute() or path.as_posix() != value or any(part in {"", ".", ".."} for part in path.parts):
         raise SourceImpactError("Published Dependency Manifest 包含不安全的 Wiki 页面路径。", "DEPENDENCY_MANIFEST_INVALID", 503)
     return path
 
@@ -170,7 +170,6 @@ def analyze_raw_revision_impact(
 
     sources_by_page: dict[str, dict] = {}
     references_by_source: dict[str, list[dict]] = {source_id: [] for source_id in raw_source_ids}
-    unknown_pages: dict[str, dict] = {}
     snapshot_service = SnapshotService(run_store, workspace_root)
     wiki_relative = snapshot_service.wiki_relative_path(
         knowledge_base.knowledge_base_id, head["current_snapshot_id"]
@@ -303,8 +302,12 @@ def analyze_raw_revision_impact(
                 source_results.append(source_summary)
                 continue
 
-            if not previous_revisions:
-                source_summary["message"] = "Dependency Manifest 未记录该 Source 的历史 Evidence Revision。"
+            if not previous_revisions or not source_references:
+                source_summary["message"] = (
+                    "Dependency Manifest 未记录该 Source 的历史 Evidence Revision。"
+                    if not previous_revisions
+                    else "Source 依赖没有映射到具体 Wiki 页面和 Evidence。"
+                )
                 unknown_source_ids.add(source_id)
                 for record in source_references:
                     record["status"] = "unknown"
@@ -400,7 +403,9 @@ def analyze_raw_revision_impact(
             source_summary["affected_reference_count"] = affected_count
             source_summary["unknown_reference_count"] = unknown_count
             source_summary["changed_file_count"] = (
-                len(changed_paths) if source.adapter == "git"
+                None if source.adapter == "git" and any(value is False for value in revision_catalogs.values())
+                else len(changed_paths) if source.adapter == "git"
+                else None if unknown_count and current_source.revision not in previous_revisions
                 else len({item["raw_path"] for item in source_references if item["status"] == "affected"})
                 if current_source.revision not in previous_revisions else 0
             )
@@ -475,7 +480,7 @@ def analyze_raw_revision_impact(
     affected_page_count = sum(item["status"] == "affected" for item in impacted_pages)
     unknown_page_count = sum(item["status"] == "unknown" for item in impacted_pages)
     changed_source_count = sum(item["status"] in {"changed", "changed_unreferenced"} for item in source_results)
-    unknown_source_count = sum(item["status"] == "unknown" for item in source_results)
+    unknown_source_count = sum(item["status"] == "unknown" or item["unknown_reference_count"] > 0 for item in source_results)
     if changed_source_count == 0 and unknown_source_count == 0:
         status = "up_to_date"
     elif affected_page_count:
