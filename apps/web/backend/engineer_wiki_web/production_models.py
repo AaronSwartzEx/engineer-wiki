@@ -50,12 +50,29 @@ class ProductionJobCreateRequest(ProductionJobModel):
     request: ProductionJobInput
     expected_base_snapshot_id: str | None = Field(default=None, min_length=1, max_length=128)
     expected_base_release_sequence: int | None = Field(default=None, ge=1)
+    expected_raw_revisions: dict[str, str] | None = Field(default=None, max_length=50)
+
+    @field_validator("expected_raw_revisions")
+    @classmethod
+    def validate_expected_raw_revisions(cls, values: dict[str, str] | None) -> dict[str, str] | None:
+        if values is None:
+            return None
+        for source_id, revision in values.items():
+            if not _KEY_RE.fullmatch(source_id):
+                raise ValueError("expected_raw_revisions 包含无效 Raw Source ID")
+            if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64}|sha256:[0-9a-f]{64})", revision):
+                raise ValueError(f"expected_raw_revisions 包含无效 Revision：{source_id}")
+        return values
 
     @model_validator(mode="after")
     def validate_expected_base_pair(self):
         if (self.expected_base_snapshot_id is None) != (self.expected_base_release_sequence is None):
             raise ValueError(
                 "expected_base_snapshot_id 和 expected_base_release_sequence 必须同时提供"
+            )
+        if self.expected_raw_revisions is not None and self.expected_base_snapshot_id is None:
+            raise ValueError(
+                "expected_raw_revisions 必须同时提供 Published Head 前置条件"
             )
         return self
 
