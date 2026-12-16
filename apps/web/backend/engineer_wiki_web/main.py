@@ -1520,8 +1520,16 @@ def create_production_job(
             raw_source_ids=raw_source_ids,
             job_input_revision_set_id=revision_set_id,
             skill_fingerprint=skill["fingerprint"],
-            expected_base_snapshot_id=head["current_snapshot_id"],
-            expected_base_release_sequence=head["release_sequence"],
+            expected_base_snapshot_id=(
+                payload.expected_base_snapshot_id
+                if payload.expected_base_snapshot_id is not None
+                else head["current_snapshot_id"]
+            ),
+            expected_base_release_sequence=(
+                payload.expected_base_release_sequence
+                if payload.expected_base_release_sequence is not None
+                else head["release_sequence"]
+            ),
         )
         runner_available = jobs.worker_available()
         return {
