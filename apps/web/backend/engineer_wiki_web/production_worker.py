@@ -945,14 +945,19 @@ class ProductionWorker:
                     )
                     if (
                         current_job.get("cancel_requested_at") is not None
-                        or current_job.get("status") not in {"freezing", "interrupted"}
+                        or current_job.get("status") != "interrupted"
                     ):
                         raise QueryCancelled()
                     self.jobs.announce_worker(self.worker_id)
                     last_heartbeat = time.monotonic()
 
             try:
-                if intent.get("cancel_requested_at") is not None:
+                # A live Worker owns a valid Lease while the Job is freezing.
+                # Reconciliation may take over only after lease expiry moved it to interrupted.
+                if (
+                    intent.get("cancel_requested_at") is not None
+                    or intent.get("job_status") != "interrupted"
+                ):
                     continue
                 if self.supervisor_managed:
                     process_identity = ProductionProcessSupervisor.capture_current_process()
@@ -973,7 +978,9 @@ class ProductionWorker:
                             "当前 Worker 仍属于待恢复 Attempt；先退出，再由新 Worker 接管 Reconciler。"
                         )
                     if not ProductionProcessSupervisor(self.store).stop_attempt(
-                        intent["job_id"], intent["attempt_id"],
+                        intent["job_id"],
+                        intent["attempt_id"],
+                        preserve_reconciler=True,
                     ):
                         logger.warning(
                             "Freeze Intent %s: 旧 Worker / Agent 进程停止未确认，暂缓 Reconcile",
