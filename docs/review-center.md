@@ -20,6 +20,24 @@ A non-critical Evidence Waiver is available only for REVISION_UNAVAILABLE. The r
 
 AI Review blocker / major findings block approval. Minor / info findings must be individually acknowledged. Server-side approval validation remains authoritative.
 
+## Request changes and a new review round
+
+A `request_changes` decision does not mutate or reopen the original Candidate. Its immutable decision, reason, report bindings, Evidence classifications, and AI acknowledgements remain attached to that Candidate.
+
+From the original Candidate detail, a reviewer with `kb.produce` can create a new `update` Production Job. The form carries the latest request-changes reason into the production goal and defaults the selected paths to the original Candidate's changed files. The server pins the new Job to the then-current Published Head and current Raw Revision Set; the rejected Candidate Snapshot is never used as a writable workspace or new baseline.
+
+When the Worker delivers the new Candidate, Review Center selects it and starts a separate review. Its Candidate ID, Job ID, base Snapshot, reports, and review history are independent. The previous Candidate remains visible under the all-status filter with its original decision.
+
+The UI polls the Job only while a Production Worker is reported available. If no Worker is online, the Job remains queued and the reviewer can refresh its status after starting a Worker.
+
+## Reader-to-audit navigation
+
+For a page rendered from a published Snapshot, Reader looks up the Release event that originally published that Snapshot. When the Release references a Candidate, Reader displays the Release sequence and a link to that Candidate's Review Center record.
+
+The link carries the Candidate ID and current Wiki page path. Review Center opens that immutable Candidate and highlights Source Verification findings for the same page, allowing the reviewer to continue from the published statement to its Evidence Source / Revision / Locator, frozen reports, decision history, and Release event. Candidate detail remains protected by the backend `kb.review` permission; the Reader link does not grant access.
+
+A Snapshot created only by initial import has no Candidate review chain and therefore does not display a Candidate audit link. A later rollback still resolves to the original publish event for the restored Snapshot.
+
 ## Decisions and publication
 
 - approve, reject, and request_changes each require a reason.
