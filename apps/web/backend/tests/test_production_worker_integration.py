@@ -375,3 +375,48 @@ def test_retry_api_uses_supervisor_is_idempotent_and_audits_actor(
             (queued["job_id"],),
         ).fetchone()[0] == 2
 
+def test_cancel_api_uses_supervisor_for_interrupted_attempt(
+    tmp_path, monkeypatch,
+):
+    _configure_workspace(tmp_path, monkeypatch)
+    client, queued = _create_job(tmp_path, monkeypatch)
+    import engineer_wiki_web.main as main_module
+
+    class _ConfirmedSupervisor:
+        def __init__(self, run_store):
+            self.calls = []
+
+        def stop_attempt(self, job_id, attempt_id):
+            self.calls.append((job_id, attempt_id))
+            return True
+
+    supervisors = []
+
+    def _supervisor_factory(run_store):
+        supervisor = _ConfirmedSupervisor(run_store)
+        supervisors.append(supervisor)
+        return supervisor
+
+    monkeypatch.setattr(main_module, "ProductionProcessSupervisor", _supervisor_factory)
+    store = RunStore.for_workspace(tmp_path)
+    jobs = ProductionJobStore(store)
+    claimed = jobs.claim_next_job("worker-api-cancel", lease_seconds=5)
+    lease = {
+        "job_id": claimed["job_id"],
+        "attempt_id": claimed["active_attempt"]["attempt_id"],
+        "worker_id": "worker-api-cancel",
+        "attempt_generation": claimed["active_attempt"]["attempt_generation"],
+        "lease_generation": claimed["active_attempt"]["lease_generation"],
+    }
+    jobs.mark_running(**lease)
+    jobs.interrupt_expired_leases(
+        now=datetime.now(timezone.utc) + timedelta(seconds=10),
+    )
+
+    response = client.post(
+        f"/api/v1/production-jobs/{queued['job_id']}/cancel",
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "cancelled"
+    assert supervisors[0].calls == [(queued["job_id"], lease["attempt_id"])]
+
