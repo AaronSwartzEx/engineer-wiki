@@ -1538,8 +1538,8 @@ class ProductionJobStore:
         process_group_id: int | None,
         process_start_time: float,
     ) -> str:
-        if process_kind not in {"worker", "agent"}:
-            raise ValueError("process_kind 仅允许 worker 或 agent")
+        if process_kind not in {"worker", "reconciler", "agent"}:
+            raise ValueError("process_kind 仅允许 worker、reconciler 或 agent")
         if not isinstance(pid, int) or pid <= 0:
             raise ValueError("pid 必须为正整数")
         if process_group_id is not None and (
