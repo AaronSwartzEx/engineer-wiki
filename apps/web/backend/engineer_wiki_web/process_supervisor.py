@@ -1,0 +1,191 @@
+"""Independent process-tree stop verification for Production Attempt retries."""
+from __future__ import annotations
+
+import os
+import signal
+import time
+
+import psutil
+
+from .production_store import ProductionJobStore
+from .run_store import RunStore
+
+
+class ProductionProcessSupervisor:
+    """Stop and verify every registered process tree before an Attempt can be retried.
+
+    POSIX workers and ACP sessions each own a dedicated session/process group. Windows
+    ACP sessions are additionally protected by the existing KILL_ON_JOB_CLOSE Job Object;
+    terminating the Worker closes those handles, while psutil verifies remaining PIDs.
+    """
+
+    def __init__(
+        self,
+        run_store: RunStore,
+        *,
+        terminate_timeout: float = 3.0,
+        kill_timeout: float = 5.0,
+    ) -> None:
+        self.jobs = ProductionJobStore(run_store)
+        self.terminate_timeout = terminate_timeout
+        self.kill_timeout = kill_timeout
+
+    @staticmethod
+    def capture_current_process() -> dict:
+        process = psutil.Process(os.getpid())
+        group_id = None if os.name == "nt" else os.getpgid(process.pid)
+        if os.name != "nt" and group_id != process.pid:
+            raise RuntimeError(
+                "Production Worker 必须由启动器放入独立 Session，拒绝登记共享进程组"
+            )
+        return {
+            "pid": process.pid,
+            "process_group_id": group_id,
+            "process_start_time": process.create_time(),
+        }
+
+    @staticmethod
+    def _same_process(pid: int, expected_start_time: float) -> bool | None:
+        try:
+            process = psutil.Process(pid)
+            return abs(process.create_time() - expected_start_time) <= 0.01
+        except psutil.NoSuchProcess:
+            return False
+        except (psutil.AccessDenied, OSError):
+            return None
+
+    @staticmethod
+    def _group_exists(group_id: int) -> bool:
+        try:
+            os.killpg(group_id, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except OSError:
+            return True
+
+    def _stop_posix_group(self, record: dict) -> bool:
+        pid = int(record["pid"])
+        group_id = record["process_group_id"]
+        start_time = float(record["process_start_time"])
+        if not isinstance(group_id, int) or group_id <= 0:
+            return False
+
+        same = self._same_process(pid, start_time)
+        if same is None or same is True and os.getpgid(pid) != group_id:
+            return False
+        if same is False and not self._group_exists(group_id):
+            return True
+        # A PGID cannot be reused while any member of that process group remains.
+        try:
+            os.killpg(group_id, signal.SIGTERM)
+        except ProcessLookupError:
+            return True
+        except OSError:
+            return False
+
+        deadline = time.monotonic() + self.terminate_timeout
+        while time.monotonic() < deadline:
+            if not self._group_exists(group_id):
+                return True
+            time.sleep(0.05)
+        try:
+            os.killpg(group_id, signal.SIGKILL)
+        except ProcessLookupError:
+            return True
+        except OSError:
+            return False
+
+        deadline = time.monotonic() + self.kill_timeout
+        while time.monotonic() < deadline:
+            if not self._group_exists(group_id):
+                return True
+            time.sleep(0.05)
+        return not self._group_exists(group_id)
+
+    def _stop_windows_tree(self, record: dict) -> bool:
+        pid = int(record["pid"])
+        start_time = float(record["process_start_time"])
+        same = self._same_process(pid, start_time)
+        if same is False:
+            return True
+        if same is not True:
+            return False
+        try:
+            root = psutil.Process(pid)
+            children = root.children(recursive=True)
+        except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+            return self._same_process(pid, start_time) is False
+
+        targets = list(reversed(children)) + [root]
+        for process in targets:
+            try:
+                process.terminate()
+            except psutil.NoSuchProcess:
+                pass
+            except (psutil.AccessDenied, OSError):
+                return False
+        _, alive = psutil.wait_procs(targets, timeout=self.terminate_timeout)
+        for process in alive:
+            try:
+                process.kill()
+            except psutil.NoSuchProcess:
+                pass
+            except (psutil.AccessDenied, OSError):
+                return False
+        _, alive = psutil.wait_procs(alive, timeout=self.kill_timeout)
+        return not alive and self._same_process(pid, start_time) is False
+
+    def _stop_record(self, record: dict) -> bool:
+        if os.name == "nt":
+            return self._stop_windows_tree(record)
+        return self._stop_posix_group(record)
+
+    def stop_attempt(self, job_id: str, attempt_id: str) -> bool:
+        """Stop the Worker first, then all ACP groups registered by its launch gate."""
+        try:
+            records = self.jobs.list_attempt_processes(job_id, attempt_id, active_only=True)
+        except Exception:
+            return False
+        workers = [item for item in records if item["process_kind"] == "worker"]
+        if len(workers) != 1:
+            return False
+
+        worker = workers[0]
+        if not self._stop_record(worker):
+            return False
+        self.jobs.mark_attempt_process_stopped(
+            attempt_id,
+            pid=worker["pid"],
+            process_start_time=worker["process_start_time"],
+        )
+
+        # The ACP launch gate writes its registry row before releasing the Agent.
+        # Once the Worker is gone, no additional Agent can be launched.
+        try:
+            agents = [
+                item for item in self.jobs.list_attempt_processes(
+                    job_id, attempt_id, active_only=True
+                )
+                if item["process_kind"] == "agent"
+            ]
+        except Exception:
+            return False
+        for agent in agents:
+            if not self._stop_record(agent):
+                return False
+            self.jobs.mark_attempt_process_stopped(
+                attempt_id,
+                pid=agent["pid"],
+                process_start_time=agent["process_start_time"],
+            )
+
+        try:
+            remaining = self.jobs.list_attempt_processes(
+                job_id, attempt_id, active_only=True
+            )
+        except Exception:
+            return False
+        return not remaining
