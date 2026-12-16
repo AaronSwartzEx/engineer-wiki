@@ -198,9 +198,12 @@ def test_worker_recovers_frozen_candidate_and_delivers_once_with_blocked_source_
 
     import engineer_wiki_web.production_worker as worker_module
 
+    supervisors = []
+
     class _ConfirmedSupervisor:
         def __init__(self, run_store):
             self.calls = []
+            supervisors.append(self)
 
         @staticmethod
         def capture_current_process():
@@ -214,15 +217,8 @@ def test_worker_recovers_frozen_candidate_and_delivers_once_with_blocked_source_
             self.calls.append((job_id, attempt_id, preserve_reconciler))
             return True
 
-    supervisors = []
-
-    def _supervisor_factory(run_store):
-        supervisor = _ConfirmedSupervisor(run_store)
-        supervisors.append(supervisor)
-        return supervisor
-
     monkeypatch.setattr(
-        worker_module, "ProductionProcessSupervisor", _supervisor_factory,
+        worker_module, "ProductionProcessSupervisor", _ConfirmedSupervisor,
     )
     restarted_host = _FakeProductionHost()
     restarted_worker = ProductionWorker(
