@@ -22,7 +22,10 @@ class _FakeProductionHost:
         self.execute_calls = []
         self.review_calls = []
 
-    def execute(self, workspace, prompt, checkpoint, expected_session=None):
+    def execute(
+        self, workspace, prompt, checkpoint, expected_session=None,
+        on_process_started=None, on_process_stopped=None,
+    ):
         checkpoint()
         self.execute_calls.append({
             "workspace": Path(workspace),
@@ -42,7 +45,10 @@ class _FakeProductionHost:
             "limitations": [],
         }, "fake-production-session"
 
-    def review(self, workspace, prompt, checkpoint):
+    def review(
+        self, workspace, prompt, checkpoint,
+        on_process_started=None, on_process_stopped=None,
+    ):
         checkpoint()
         root = Path(workspace)
         assert (root / "base").is_dir()
@@ -179,12 +185,46 @@ def test_worker_recovers_frozen_candidate_and_delivers_once_with_blocked_source_
         queued["job_id"], owner_id=client._test_principal.principal_id,
     )["status"] == "interrupted"
 
+    import engineer_wiki_web.production_worker as worker_module
+
+    class _ConfirmedSupervisor:
+        def __init__(self, run_store):
+            self.calls = []
+
+        @staticmethod
+        def capture_current_process():
+            return {
+                "pid": 987654,
+                "process_group_id": 987654,
+                "process_start_time": 123.0,
+            }
+
+        def stop_attempt(self, job_id, attempt_id, *, preserve_reconciler=False):
+            self.calls.append((job_id, attempt_id, preserve_reconciler))
+            return True
+
+    supervisors = []
+
+    def _supervisor_factory(run_store):
+        supervisor = _ConfirmedSupervisor(run_store)
+        supervisors.append(supervisor)
+        return supervisor
+
+    monkeypatch.setattr(
+        worker_module, "ProductionProcessSupervisor", _supervisor_factory,
+    )
     restarted_host = _FakeProductionHost()
     restarted_worker = ProductionWorker(
-        tmp_path, store, restarted_host, "worker-after-restart", settings=settings,
+        tmp_path,
+        store,
+        restarted_host,
+        "worker-after-restart",
+        settings=settings,
+        supervisor_managed=True,
     )
     assert restarted_worker.run_once() is None
     restarted_worker.close()
+    assert supervisors[0].calls == [(queued["job_id"], frozen[0]["intent_id"], True)]
 
     jobs = ProductionJobStore(store)
     delivered = jobs.get_job(queued["job_id"], owner_id=client._test_principal.principal_id)
