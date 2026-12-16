@@ -15,6 +15,8 @@ import {
 import type { ProductionJob } from './api';
 import type { RawImpactPage, RawRevisionImpact } from './types';
 
+const MAX_SELECTED_PATHS = 500;
+
 function idempotencyKey(): string {
   const random = globalThis.crypto?.randomUUID?.()
     ?? (Date.now().toString(36) + Math.random().toString(36));
@@ -75,6 +77,7 @@ export default function RawImpactAnalysis({ knowledgeBaseId }: { knowledgeBaseId
       setAnalysis(result);
       setSelectedPaths(result.pages
         .filter(page => page.status === 'affected')
+        .slice(0, MAX_SELECTED_PATHS)
         .map(page => page.path));
       setJob(null);
       setJobError(null);
@@ -98,6 +101,11 @@ export default function RawImpactAnalysis({ knowledgeBaseId }: { knowledgeBaseId
   const selectedSet = useMemo(() => new Set(selectedPaths), [selectedPaths]);
 
   function togglePage(path: string, checked: boolean) {
+    if (checked && !selectedPaths.includes(path) && selectedPaths.length >= MAX_SELECTED_PATHS) {
+      setJobError('单个 Update Job 最多选择 500 个 Wiki 页面，请分批提交。');
+      return;
+    }
+    setJobError(null);
     setSelectedPaths(current => checked
       ? current.includes(path) ? current : [...current, path]
       : current.filter(item => item !== path));
@@ -206,8 +214,11 @@ export default function RawImpactAnalysis({ knowledgeBaseId }: { knowledgeBaseId
                 <h2 id="raw-impact-pages-title"><FileWarning size={17} /> 受影响的 Wiki 页面</h2>
                 <p>默认勾选可确认受影响的页面；影响未知的页面需要人工判断后再选择。</p>
               </div>
-              <span className="raw-impact-selected">已选 {selectedCount} 个页面</span>
+              <span className="raw-impact-selected">已选 {selectedCount} / {MAX_SELECTED_PATHS} 个页面</span>
             </div>
+            {analysis.summary.affected_page_count > MAX_SELECTED_PATHS && (
+              <p className="review-form-note">受影响页面超过单个任务的 500 页上限，默认选择前 500 页；其余页面可分批提交。</p>
+            )}
             {pages.length ? (
               <div className="raw-impact-page-list">
                 {pages.map((page: RawImpactPage) => (
