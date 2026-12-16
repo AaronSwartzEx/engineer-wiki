@@ -1454,6 +1454,77 @@ class ProductionJobStore:
                 )
             return len(rows)
 
+    def register_reconciliation_process(
+        self,
+        intent_id: str,
+        *,
+        process_kind: str,
+        pid: int,
+        process_group_id: int | None,
+        process_start_time: float,
+    ) -> str:
+        """Register a Reconciler or its ACP Agent without borrowing an expired lease."""
+        if process_kind not in {"reconciler", "agent"}:
+            raise ValueError("reconciliation process_kind 仅允许 reconciler 或 agent")
+        if not isinstance(pid, int) or pid <= 0:
+            raise ValueError("pid 必须为正整数")
+        if process_group_id is not None and (
+            not isinstance(process_group_id, int) or process_group_id <= 0
+        ):
+            raise ValueError("process_group_id 必须为正整数或 None")
+        if not isinstance(process_start_time, (int, float)) or process_start_time <= 0:
+            raise ValueError("process_start_time 必须为正数")
+        process_id = "process_" + uuid.uuid4().hex
+        now = _timestamp()
+        with self.run_store._transaction() as connection:
+            intent = connection.execute(
+                """SELECT i.attempt_id,i.state,j.status,j.active_attempt_id,
+                          j.cancel_requested_at
+                   FROM freeze_intents i
+                   JOIN production_jobs j ON j.job_id=i.job_id
+                   WHERE i.intent_id=?""",
+                (intent_id,),
+            ).fetchone()
+            if (
+                intent is None
+                or intent["state"] != "FROZEN"
+                or intent["status"] not in {"freezing", "interrupted"}
+                or intent["active_attempt_id"] != intent["attempt_id"]
+                or intent["cancel_requested_at"] is not None
+            ):
+                raise RunStateConflict(
+                    "Freeze Intent 已取消、失效或不再属于当前 Attempt。",
+                    code="FREEZE_INTENT_STALE",
+                )
+            connection.execute(
+                """INSERT INTO attempt_processes (
+                    process_id,attempt_id,process_kind,pid,process_group_id,
+                    process_start_time,state,created_at
+                ) VALUES (?,?,?,?,?,?,'active',?)""",
+                (
+                    process_id, intent["attempt_id"], process_kind, pid,
+                    process_group_id, float(process_start_time), now,
+                ),
+            )
+        return process_id
+
+    def release_reconciliation_process(
+        self,
+        attempt_id: str,
+        *,
+        pid: int,
+        process_start_time: float,
+    ) -> None:
+        """Mark a Reconciler as having relinquished this Intent, not as OS-exited."""
+        now = _timestamp()
+        with self.run_store._transaction() as connection:
+            connection.execute(
+                """UPDATE attempt_processes SET state='released',stopped_at=?
+                   WHERE attempt_id=? AND process_kind='reconciler' AND pid=?
+                     AND process_start_time=? AND state='active'""",
+                (now, attempt_id, pid, float(process_start_time)),
+            )
+
     def register_attempt_process(
         self,
         job_id: str,
