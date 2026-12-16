@@ -6,7 +6,7 @@ const overview = { page_id: 'overview', title: '演示总览', path: 'index.md' 
 const core = { page_id: 'core', title: '核心模块', path: 'modules/core.md' };
 const pages = [overview, core];
 
-async function fixture(page, { authenticated = true, auditTrace = false } = {}) {
+async function fixture(page, { authenticated = true, auditTrace = false, rawImpact = false } = {}) {
   const candidateId = 'candidate_' + '1'.repeat(32);
   const approvalId = 'approval_' + '2'.repeat(32);
   const baseSnapshotId = original;
@@ -91,6 +91,7 @@ async function fixture(page, { authenticated = true, auditTrace = false } = {}) 
     productionJobRequest: null,
     productionJob: null,
     productionJobPolls: 0,
+    rawImpactRequest: null,
     reworkCandidate: null,
     reworkCandidateDetail: null,
     approvalId,
@@ -194,6 +195,47 @@ async function fixture(page, { authenticated = true, auditTrace = false } = {}) 
     }
     if (path === base + '/candidates') return send({
       knowledge_base_id: kb, candidates: state.reviewCandidates,
+    });
+    if (path === base + '/raw-impact') return send({
+      knowledge_base_id: kb,
+      snapshot_id: original,
+      release_sequence: 1,
+      checked_at: '2026-12-16T01:00:00Z',
+      status: 'changes_detected',
+      summary: {
+        source_count: 1, changed_source_count: 1, unknown_source_count: 0,
+        affected_page_count: 1, unknown_page_count: 1, unaffected_reference_count: 0,
+      },
+      sources: [{
+        source_id: 'source-a', adapter: 'git', previous_revisions: ['a'.repeat(40)],
+        current_revision: 'b'.repeat(40), status: 'changed', changed_file_count: 2,
+        affected_reference_count: 1, unknown_reference_count: 1,
+        message: '至少一条已引用 Evidence 的 Raw 文件发生变化。',
+      }],
+      pages: [
+        {
+          path: 'index.md', title: '演示总览', classification: 'raw_derived',
+          status: 'affected', affected_reference_count: 1, unknown_reference_count: 0,
+          references: [{
+            page_path: 'index.md', source_id: 'source-a', previous_revision: 'a'.repeat(40),
+            current_revision: 'b'.repeat(40), locator: 'git.line_range(src/boot.cpp#L1-L2)',
+            raw_path: 'src/boot.cpp', footnote_id: 'boot',
+            statement_excerpt: '启动管理器初始化服务图。',
+            status: 'affected', reason: 'Evidence 引用的 Raw 文件在新 Revision 中发生变化。',
+          }],
+        },
+        {
+          path: 'modules/core.md', title: '核心模块', classification: 'raw_derived',
+          status: 'unknown', affected_reference_count: 0, unknown_reference_count: 1,
+          references: [{
+            page_path: 'modules/core.md', source_id: 'source-a', previous_revision: null,
+            current_revision: 'b'.repeat(40), locator: null, raw_path: null,
+            footnote_id: null, statement_excerpt: null,
+            status: 'unknown', reason: '页面声明依赖该 Raw Source，但没有可定位的 Evidence Revision / Locator。',
+          }],
+        },
+      ],
+      limitations: ['Git 以文件级 Blob SHA 比较。'],
     });
     if (path === base + '/releases') return send({
       knowledge_base_id: kb, head: state.releaseHead, releases: state.releases,
@@ -418,6 +460,26 @@ async function openWorkspace(page) {
   await expect(page.getByRole('heading', { name: '对话', exact: true })).toBeVisible();
   await expect(page.getByRole('combobox', { name: '对话模式' })).toHaveValue('query');
 }
+
+test('Raw Revision impact analysis submits only selected pages as a new Update Job', async ({ page }) => {
+  const state = await fixture(page, { rawImpact: true });
+  await page.goto('/?kb=demo&tab=impact');
+
+  await expect(page.getByRole('heading', { name: 'Raw Revision 影响分析' })).toBeVisible();
+  await expect(page.getByText('source-a', { exact: true })).toBeVisible();
+  const affectedPage = page.locator('.raw-impact-page').filter({ hasText: '演示总览' });
+  const unknownPage = page.locator('.raw-impact-page').filter({ hasText: '核心模块' });
+  await expect(affectedPage.locator('input[type="checkbox"]')).toBeChecked();
+  await expect(unknownPage.locator('input[type="checkbox"]')).not.toBeChecked();
+  await unknownPage.locator('input[type="checkbox"]').check();
+
+  await page.getByRole('button', { name: '创建 Update Job' }).click();
+  await expect.poll(() => state.productionJobRequest?.operation).toBe('update');
+  expect(state.productionJobRequest.request.selected_paths).toContain('index.md');
+  expect(state.productionJobRequest.request.selected_paths).toContain('modules/core.md');
+  expect(state.productionJobRequest.request.goal).toContain('Raw Revision 影响分析');
+  await expect(page.getByText(/Update Job · job_/)).toBeVisible();
+});
 
 test('Review Center resubmits a fresh Update Candidate after request changes', async ({ page }) => {
   const state = await fixture(page);
