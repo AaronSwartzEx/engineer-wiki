@@ -1898,6 +1898,12 @@ button, input, select, textarea { color: var(--label-primary); }
 .review-finding-main strong { font-size: .78rem; overflow-wrap: anywhere; }
 .review-finding-state { color: var(--muted); font-size: .7rem; }
 .review-finding p { margin: 0; color: #c6d1d8; font-size: .78rem; overflow-wrap: anywhere; }
+.review-evidence-statement {
+  margin: .15rem 0; padding: .5rem .6rem; border-inline-start: 2px solid var(--warning);
+  background: #29251e; color: #e6d7b8; min-inline-size: 0;
+}
+.review-evidence-statement strong { display: block; margin-block-end: .2rem; color: var(--warning); font-size: .7rem; }
+.review-evidence-statement p { margin: 0; color: #e8dfcc; font-size: .78rem; overflow-wrap: anywhere; }
 .review-evidence-meta, .review-release-meta {
   display: grid; gap: .35rem .75rem; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0;
 }
