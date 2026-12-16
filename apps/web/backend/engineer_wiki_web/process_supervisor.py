@@ -69,6 +69,7 @@ class ProductionProcessSupervisor:
     @staticmethod
     def _group_active(group_id: int) -> bool:
         """Return true only while a process in the group can still execute."""
+        inaccessible = False
         try:
             for process in psutil.process_iter(["pid"]):
                 try:
@@ -77,7 +78,8 @@ class ProductionProcessSupervisor:
                 except (ProcessLookupError, psutil.NoSuchProcess):
                     continue
                 except (PermissionError, OSError):
-                    return True
+                    inaccessible = True
+                    continue
                 try:
                     if process.status() != psutil.STATUS_ZOMBIE:
                         return True
@@ -85,7 +87,9 @@ class ProductionProcessSupervisor:
                     continue
                 except psutil.AccessDenied:
                     return True
-            return False
+            # Only a target-group existence check may turn an unrelated access error
+            # into a conservative "still active" result.
+            return inaccessible and ProductionProcessSupervisor._group_exists(group_id)
         except (psutil.Error, OSError):
             return True
 
