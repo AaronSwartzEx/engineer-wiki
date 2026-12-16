@@ -1795,7 +1795,7 @@ class ProductionJobStore:
                     "production.retry",
                     "production_job",
                     job_id,
-                    "success",
+                    "changed",
                     metadata={
                         "old_attempt_id": observed_attempt_id,
                         "new_attempt_id": attempt_id,
