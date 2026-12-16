@@ -143,6 +143,20 @@ export default function App() {
         ) : selected && (
           <span className="workspace-book"><BookOpen size={16} aria-hidden="true" /> {selected.display_name}</span>
         )}
+        {selected && (
+          <nav className="workspace-header-nav" aria-label="主导航">
+            <div className="workspace-header-switch">
+              <button type="button" aria-current={activeTab === 'reader' ? 'page' : undefined}
+                onClick={() => selectTab('reader')}>
+                <BookOpen size={16} aria-hidden="true" />知识阅读
+              </button>
+              <button type="button" aria-current={activeTab === 'review' ? 'page' : undefined}
+                onClick={() => selectTab('review')}>
+                <ClipboardCheck size={16} aria-hidden="true" />审核中心
+              </button>
+            </div>
+          </nav>
+        )}
         {auth.user && <span className="workspace-user">{auth.user.display_name}</span>}
         <button className="icon-button" onClick={() => void signOut()} aria-label="退出登录" title="退出登录">
           退出
@@ -153,20 +167,6 @@ export default function App() {
           </button>
         )}
       </header>
-      {selected && (
-        <nav className="workspace-toolbar" aria-label="主导航">
-          <div className="workspace-switch">
-            <button type="button" aria-current={activeTab === 'reader' ? 'page' : undefined}
-              onClick={() => selectTab('reader')}>
-              <BookOpen size={17} aria-hidden="true" /><span>知识阅读</span>
-            </button>
-            <button type="button" aria-current={activeTab === 'review' ? 'page' : undefined}
-              onClick={() => selectTab('review')}>
-              <ClipboardCheck size={17} aria-hidden="true" /><span>审核中心</span>
-            </button>
-          </div>
-        </nav>
-      )}
       {error && <p className="workspace-notice" role="alert">{error}</p>}
       {selected ? (
         activeTab === 'review'
