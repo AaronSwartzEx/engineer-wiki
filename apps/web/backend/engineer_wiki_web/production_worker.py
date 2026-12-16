@@ -970,7 +970,7 @@ class ProductionWorker:
                         and abs(
                             item["process_start_time"]
                             - process_identity["process_start_time"]
-                        ) <= 0.01
+                        ) <= 1e-6
                         for item in existing_processes
                     ):
                         self.close()
@@ -1052,7 +1052,7 @@ class ProductionWorker:
                             and abs(
                                 item["process_start_time"]
                                 - process_identity["process_start_time"]
-                            ) <= 0.01
+                            ) <= 1e-6
                             for item in records
                         ):
                             self.jobs.release_attempt_processes(intent["attempt_id"])
