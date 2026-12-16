@@ -204,7 +204,7 @@ class ProductionJobStore:
                     count for (kind, state), count in counts.items() if state == "active"
                 )
                 worker_registered = any(
-                    kind == "worker" and state in {"active", "stopped"}
+                    kind == "worker" and state in {"active", "stopped", "released"}
                     for kind, state in counts
                 )
                 if total == 0 or not worker_registered:
