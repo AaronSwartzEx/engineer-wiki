@@ -959,6 +959,12 @@ class ProductionWorker:
                     or intent.get("job_status") != "interrupted"
                 ):
                     continue
+                if not self.supervisor_managed:
+                    logger.warning(
+                        "Freeze Intent %s: 非 Supervisor-managed Worker 不得接管 Reconciler",
+                        intent["intent_id"],
+                    )
+                    continue
                 if self.supervisor_managed:
                     process_identity = ProductionProcessSupervisor.capture_current_process()
                     existing_processes = self.jobs.list_attempt_processes(
