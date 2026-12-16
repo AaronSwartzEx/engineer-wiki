@@ -452,6 +452,8 @@ test('Reader opens the published Candidate audit trail and focuses the matching 
   await expect(page.locator('.review-finding[data-review-focus="true"]'))
     .toContainText('The startup manager initializes the service graph.');
   await expect(page.locator('.review-focus-trace')).toContainText('modules/core.md');
+  await expect(page.getByRole('heading', { name: '关联发布记录' })).toBeVisible();
+  await expect(page.locator('.review-candidate-releases')).toContainText('Publish reviewed candidate');
 });
 
 test('Review Center inspects reports, records an approval and publishes the bound candidate', async ({ page }) => {
