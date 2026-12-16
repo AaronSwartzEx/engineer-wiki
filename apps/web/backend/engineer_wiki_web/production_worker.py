@@ -419,11 +419,38 @@ def _cleanup_tree(root: Path) -> None:
         raise ProductionFailure("拒绝清理非普通 Attempt 目录")
 
     def on_error(function, path, _error):
+        target = Path(path)
+        # Windows refuses to unlink read-only files even when the parent
+        # directory is writable. POSIX also needs writable parent directories.
+        # Use lstat so permission restoration never follows a symlink.
         try:
-            os.chmod(path, 0o700)
-            function(path)
+            target_info = target.lstat()
         except OSError:
-            raise
+            target_info = None
+        if target_info is not None:
+            if stat.S_ISREG(target_info.st_mode):
+                os.chmod(target, stat.S_IMODE(target_info.st_mode) | stat.S_IWUSR)
+            elif stat.S_ISDIR(target_info.st_mode) and not stat.S_ISLNK(target_info.st_mode):
+                os.chmod(
+                    target,
+                    stat.S_IMODE(target_info.st_mode) | stat.S_IWUSR | stat.S_IXUSR,
+                )
+
+        parent = target.parent
+        try:
+            parent_info = parent.lstat()
+        except OSError:
+            parent_info = None
+        if (
+            parent_info is not None
+            and stat.S_ISDIR(parent_info.st_mode)
+            and not stat.S_ISLNK(parent_info.st_mode)
+        ):
+            os.chmod(
+                parent,
+                stat.S_IMODE(parent_info.st_mode) | stat.S_IWUSR | stat.S_IXUSR,
+            )
+        function(path)
 
     shutil.rmtree(root, onerror=on_error)
 
