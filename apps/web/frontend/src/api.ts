@@ -606,6 +606,8 @@ export interface ReviewFinding {
   failure_code?: string | null;
   criticality?: string;
   severity?: string;
+  footnote_id?: string | null;
+  statement_excerpt?: string | null;
   reason?: string;
   message?: string;
   [key: string]: unknown;
