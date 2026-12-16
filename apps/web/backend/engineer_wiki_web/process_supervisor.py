@@ -109,6 +109,16 @@ class ProductionProcessSupervisor:
             except (psutil.AccessDenied, OSError):
                 return False
         _, alive = psutil.wait_procs(children, timeout=self.terminate_timeout)
+
+        def still_executable(process) -> bool:
+            try:
+                return process.status() != psutil.STATUS_ZOMBIE
+            except psutil.NoSuchProcess:
+                return False
+            except psutil.AccessDenied:
+                return True
+
+        alive = [child for child in alive if still_executable(child)]
         for child in alive:
             try:
                 child.kill()
@@ -117,7 +127,7 @@ class ProductionProcessSupervisor:
             except (psutil.AccessDenied, OSError):
                 return False
         _, alive = psutil.wait_procs(alive, timeout=self.kill_timeout)
-        return not alive
+        return not any(still_executable(child) for child in alive)
 
     def _stop_posix_group(self, record: dict) -> bool:
         pid = int(record["pid"])
