@@ -186,7 +186,8 @@ class TraeProductionHost:
         self.read_command = _acp_command(executable, read_only=True)
         self.timeout = timeout
 
-    def execute(self, workspace, prompt, checkpoint, expected_session=None,\n                on_process_started=None, on_process_stopped=None):
+    def execute(self, workspace, prompt, checkpoint, expected_session=None,
+                on_process_started=None, on_process_stopped=None):
         output, session_id = asyncio.run(run_turn(
             self.write_command,
             workspace=str(workspace),
