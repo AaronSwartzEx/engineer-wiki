@@ -98,6 +98,9 @@ export default function RawImpactAnalysis({ knowledgeBaseId }: { knowledgeBaseId
 
   const selectedCount = selectedPaths.length;
   const pages = analysis?.pages ?? [];
+  const hasCurrentRevisions = !!analysis && analysis.sources.every(
+    source => typeof source.current_revision === 'string' && source.current_revision.length > 0,
+  );
   const selectedSet = useMemo(() => new Set(selectedPaths), [selectedPaths]);
 
   function togglePage(path: string, checked: boolean) {
@@ -113,6 +116,10 @@ export default function RawImpactAnalysis({ knowledgeBaseId }: { knowledgeBaseId
 
   async function submitUpdate() {
     if (!analysis || selectedPaths.length === 0) return;
+    if (!hasCurrentRevisions) {
+      setJobError('至少一个 Raw Source 的当前 Revision 无法读取；请先恢复来源访问并重新分析。');
+      return;
+    }
     setSubmitting(true);
     setJobError(null);
     try {
@@ -123,6 +130,9 @@ export default function RawImpactAnalysis({ knowledgeBaseId }: { knowledgeBaseId
         operation: 'update',
         expected_base_snapshot_id: analysis.snapshot_id,
         expected_base_release_sequence: analysis.release_sequence,
+        expected_raw_revisions: Object.fromEntries(
+          analysis.sources.map(source => [source.source_id, source.current_revision as string]),
+        ),
         request: {
           goal: [
             '根据 Raw Revision 影响分析更新选定的 Wiki 页面。',
@@ -274,10 +284,13 @@ export default function RawImpactAnalysis({ knowledgeBaseId }: { knowledgeBaseId
               <p>创建新的持久 Production Job；不会直接修改正式 Wiki。完成后仍需重新核验并进入审核中心。</p>
             </div>
             <button type="button" className="review-action-button is-approve"
-              disabled={submitting || selectedCount === 0 || !!job}
+              disabled={submitting || selectedCount === 0 || !hasCurrentRevisions || !!job}
               onClick={() => void submitUpdate()}>
               <Send size={16} />{submitting ? '提交中…' : '创建 Update Job'}
             </button>
+            {!hasCurrentRevisions && (
+              <p className="review-form-note">无法读取全部依赖来源的当前 Revision；为避免使用与分析不一致的 Raw 输入，暂不允许提交。</p>
+            )}
           </section>
           {job && (
             <section className="raw-impact-job" role="status">
