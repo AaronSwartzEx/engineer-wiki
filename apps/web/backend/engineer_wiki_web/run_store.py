@@ -239,7 +239,8 @@ class RunStore:
                 required = {
                     "runs", "run_events", "query_workers", "deepquery_workers",
                     "chat_sessions", "chat_turns", "browser_identities",
-                    "production_jobs", "job_attempts", "job_events", "production_workers",\n                    "attempt_processes", "production_retry_requests",
+                    "production_jobs", "job_attempts", "job_events", "production_workers",
+                    "attempt_processes", "production_retry_requests",
                     "freeze_intents", "candidates", "validation_reports",
                     "users", "auth_sessions", "auth_login_attempts",
                     "principal_kb_roles", "raw_source_grants",
