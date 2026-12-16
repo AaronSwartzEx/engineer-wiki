@@ -92,9 +92,10 @@ class WindowsJob:
 
 
 class AgentProcess:
-    def __init__(self, proc, job=None):
+    def __init__(self, proc, job=None, process_start_time=None):
         self.proc = proc
         self.job = job
+        self.process_start_time = process_start_time
 
     @classmethod
     async def start(cls, command, *, cwd, env, on_started=None):
@@ -125,10 +126,11 @@ class AgentProcess:
                     raise HostStopUnconfirmed("无法确认启动失败的 ACP 进程已停止") from error
                 raise
         try:
+            process = psutil.Process(proc.pid)
+            owner.process_start_time = process.create_time()
             if on_started is not None:
-                process = psutil.Process(proc.pid)
                 group_id = None if windows else os.getpgid(proc.pid)
-                on_started(proc.pid, group_id, process.create_time())
+                on_started(proc.pid, group_id, owner.process_start_time)
             if windows or gated:
                 proc.stdin.write(b"G")
                 await proc.stdin.drain()
