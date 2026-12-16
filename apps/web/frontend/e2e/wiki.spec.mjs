@@ -437,7 +437,10 @@ test('Review Center resubmits a fresh Update Candidate after request changes', a
   await expect.poll(() => state.productionJobPolls).toBeGreaterThan(0);
   expect(state.productionJobRequest.request.goal).toContain('请补充启动模块的证据');
   expect(state.productionJobRequest.request.selected_paths).toContain('index.md');
-  await expect(page.getByText('candidate_' + '5'.repeat(32), { exact: true })).toBeVisible({ timeout: 15000 });
+  await expect.poll(() => state.productionJob?.status).toBe('delivered');
+  expect(state.reviewCandidates.some(item => item.candidate_id === 'candidate_' + '5'.repeat(32))).toBe(true);
+  await expect(page.locator('.review-detail-heading'))
+    .toContainText('candidate_' + '5'.repeat(32), { timeout: 15000 });
   expect(state.reviewDetail.candidate.status).toBe('changes_requested');
   expect(state.reviewDetail.decisions[0].candidate_id).toBe(state.reviewDetail.candidate.candidate_id);
   expect(state.reviewCandidates.some(item => item.candidate_id === 'candidate_' + '5'.repeat(32))).toBe(true);
