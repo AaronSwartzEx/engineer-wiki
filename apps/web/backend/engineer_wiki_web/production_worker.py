@@ -1135,7 +1135,14 @@ class ProductionWorker:
             try:
                 return self.jobs.acknowledge_cancel(**control.lease)
             except RunStateConflict:
-                return self.jobs.get_job(job["job_id"], owner_id=job["owner_id"])
+                current = self.jobs.get_job(job["job_id"], owner_id=job["owner_id"])
+                if current["status"] in {"cancel_requested", "interrupted"}:
+                    stopped = False
+                    self.close()
+                    raise HostStopUnconfirmed(
+                        "Worker 已失去取消确认 Lease；必须由 Supervisor 独立停止进程树。"
+                    )
+                return current
         except Exception as error:
             if isinstance(error, (AcpFailure, SessionPersistenceError, ProductionFailure, RawSnapshotError, SnapshotError)):
                 message = str(error)
@@ -1164,7 +1171,7 @@ class ProductionWorker:
             if self.supervisor_managed and stopped:
                 try:
                     current = self.jobs.get_job(job["job_id"], owner_id=job["owner_id"])
-                    if current["status"] != "interrupted":
+                    if current["status"] not in {"interrupted", "cancel_requested"}:
                         self.jobs.release_attempt_processes(control.lease["attempt_id"])
                 except Exception:
                     logger.warning(
