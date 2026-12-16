@@ -1,0 +1,510 @@
+"""Conservative impact analysis for changes to published Raw Source revisions."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import re
+import tempfile
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+from .deepquery_snapshot import RawSnapshotError, build_raw_catalog, cleanup_raw_snapshot
+from .models import KnowledgeBase, RawSource
+from .production_verification import _parse_locator
+from .publication_service import PublicationService
+from .run_store import RunStore
+from .snapshot_service import SnapshotError, SnapshotService
+
+
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_GIT_REVISION = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+_MAX_MARKDOWN_BYTES = 1024 * 1024
+
+
+class SourceImpactError(RuntimeError):
+    def __init__(self, message: str, code: str = "SOURCE_IMPACT_UNAVAILABLE", status_code: int = 409):
+        super().__init__(message)
+        self.code = code
+        self.status_code = status_code
+
+
+def _safe_wiki_path(value: object) -> PurePosixPath:
+    if not isinstance(value, str) or not value or "\\" in value:
+        raise SourceImpactError("Published Dependency Manifest 包含无效的 Wiki 页面路径。", "DEPENDENCY_MANIFEST_INVALID", 503)
+    path = PurePosixPath(value)
+    if path.is_absolute() or any(part in {"", ".", ".."} for part in path.parts):
+        raise SourceImpactError("Published Dependency Manifest 包含不安全的 Wiki 页面路径。", "DEPENDENCY_MANIFEST_INVALID", 503)
+    return path
+
+
+def _parse_fields(body: str) -> dict[str, str] | None:
+    fields: dict[str, str] = {}
+    for part in body.split(";"):
+        if not part.strip():
+            continue
+        match = re.fullmatch(r"\s*([a-z_][a-z_0-9]*)\s*=\s*(.*?)\s*", part)
+        if not match:
+            return None
+        key, value = match.groups()
+        if key in fields:
+            return None
+        fields[key] = value
+    return fields
+
+
+def _page_evidence_metadata(markdown_path: Path) -> dict[tuple[str, str, str], dict[str, str]]:
+    """Read only Evidence footnote metadata; never read Raw Source content."""
+    try:
+        if markdown_path.stat().st_size > _MAX_MARKDOWN_BYTES:
+            return {}
+        lines = markdown_path.read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeError):
+        return {}
+
+    definitions: dict[str, str] = {}
+    current_id: str | None = None
+    for line in lines:
+        definition = re.match(r"^\s{0,3}\[\^([^\]]+)\]:\s*(.*)$", line)
+        if definition:
+            current_id, body = definition.groups()
+            definitions[current_id] = body
+        elif current_id and (line.startswith("    ") or line.startswith("\t")):
+            definitions[current_id] += " " + line.strip()
+        else:
+            current_id = None
+
+    result: dict[tuple[str, str, str], dict[str, str]] = {}
+    for body in definitions.values():
+        fields = _parse_fields(body)
+        if fields is None:
+            continue
+        source_id = fields.get("source")
+        revision = fields.get("revision")
+        locator = fields.get("locator")
+        if source_id and revision and locator:
+            result[(source_id, revision, locator)] = fields
+    return result
+
+
+def _title(markdown_path: Path, relative: str) -> str:
+    try:
+        if markdown_path.stat().st_size > _MAX_MARKDOWN_BYTES:
+            return PurePosixPath(relative).stem
+        markdown = markdown_path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        return PurePosixPath(relative).stem
+    heading = re.search(r"(?m)^#[ \t]+(.+)$", markdown)
+    return heading.group(1).strip() if heading else PurePosixPath(relative).stem
+
+
+def _file_digest(entry: Any, adapter: str) -> str | None:
+    value = getattr(entry, "blob_sha", None) if adapter == "git" else getattr(entry, "sha256", None)
+    return value if isinstance(value, str) and value else None
+
+
+def _revision_records(dependency: dict) -> dict[str, set[str]]:
+    result: dict[str, set[str]] = {}
+    for item in dependency.get("revision_set", []):
+        if not isinstance(item, dict):
+            continue
+        source_id = item.get("source_id")
+        revision_id = item.get("revision_id")
+        if isinstance(source_id, str) and source_id and isinstance(revision_id, str) and revision_id:
+            result.setdefault(source_id, set()).add(revision_id)
+    for page in dependency.get("path_dependencies", []):
+        if not isinstance(page, dict):
+            continue
+        for item in page.get("revision_refs", []):
+            if not isinstance(item, dict):
+                continue
+            source_id = item.get("source_id")
+            revision_id = item.get("revision_id")
+            if isinstance(source_id, str) and source_id and isinstance(revision_id, str) and revision_id:
+                result.setdefault(source_id, set()).add(revision_id)
+    return result
+
+
+def analyze_raw_revision_impact(
+    knowledge_base: KnowledgeBase,
+    workspace_root: Path,
+    run_store: RunStore,
+    head: dict,
+) -> dict:
+    """Compare published Evidence revisions with current authorized Raw Source revisions.
+
+    Git sources are compared using exact historical Commit trees. Filesystem sources
+    have no historical archive, so only Evidence with a recorded file_sha256 can be
+    compared precisely; otherwise the impact is explicitly unknown.
+    """
+    dependency = head.get("dependency_manifest")
+    if not isinstance(dependency, dict):
+        raise SourceImpactError("Published Head 缺少 Dependency Manifest。", "HEAD_CORRUPT", 503)
+    raw_source_ids = dependency.get("raw_source_ids")
+    path_dependencies = dependency.get("path_dependencies")
+    if (
+        not isinstance(raw_source_ids, list)
+        or any(not isinstance(item, str) or not item for item in raw_source_ids)
+        or raw_source_ids != sorted(set(raw_source_ids))
+        or not isinstance(path_dependencies, list)
+    ):
+        raise SourceImpactError("Published Dependency Manifest 结构无效。", "DEPENDENCY_MANIFEST_INVALID", 503)
+
+    if not raw_source_ids:
+        return {
+            "knowledge_base_id": knowledge_base.knowledge_base_id,
+            "snapshot_id": head["current_snapshot_id"],
+            "release_sequence": head["release_sequence"],
+            "checked_at": datetime.now(timezone.utc).isoformat(),
+            "status": "no_raw_dependencies",
+            "summary": {
+                "source_count": 0, "changed_source_count": 0, "unknown_source_count": 0,
+                "affected_page_count": 0, "unknown_page_count": 0,
+            },
+            "sources": [],
+            "pages": [],
+            "limitations": ["当前正式 Wiki 没有声明 Raw Source 依赖。"],
+        }
+
+    configured = {source.id: source for source in knowledge_base.raw_sources}
+    if not set(raw_source_ids).issubset(configured):
+        raise SourceImpactError("当前 Raw Source 配置与正式 Wiki 的依赖清单不一致。", "RAW_SOURCE_CONFIG_CHANGED", 409)
+
+    sources_by_page: dict[str, dict] = {}
+    references_by_source: dict[str, list[dict]] = {source_id: [] for source_id in raw_source_ids}
+    unknown_pages: dict[str, dict] = {}
+    snapshot_service = SnapshotService(run_store, workspace_root)
+    wiki_relative = snapshot_service.wiki_relative_path(
+        knowledge_base.knowledge_base_id, head["current_snapshot_id"]
+    )
+    wiki_root = workspace_root / Path(wiki_relative)
+    publication = PublicationService(run_store, workspace_root, knowledge_base)
+    statement_context = publication._build_evidence_statement_context({
+        "artifact_bundle": {"wiki_root": wiki_root},
+        "dependency": dependency,
+    })
+
+    for item in path_dependencies:
+        if not isinstance(item, dict):
+            raise SourceImpactError("Published Dependency Manifest 路径记录无效。", "DEPENDENCY_MANIFEST_INVALID", 503)
+        relative = _safe_wiki_path(item.get("path")).as_posix()
+        page_file = wiki_root.joinpath(*PurePosixPath(relative).parts)
+        try:
+            snapshot_service._assert_safe_artifact_path(page_file, expect_directory=False)
+        except SnapshotError:
+            raise
+        page_title = _title(page_file, relative)
+        page_entry = sources_by_page.setdefault(relative, {
+            "path": relative,
+            "title": page_title,
+            "classification": item.get("classification", "unknown"),
+            "references": [],
+        })
+        evidence_refs = item.get("evidence_refs", [])
+        if not isinstance(evidence_refs, list):
+            evidence_refs = []
+        metadata = _page_evidence_metadata(page_file)
+        seen_source_ids: set[str] = set()
+        for reference in evidence_refs:
+            if not isinstance(reference, dict):
+                continue
+            source_id = reference.get("source_id")
+            revision_id = reference.get("revision_id")
+            locator = reference.get("locator")
+            if not all(isinstance(value, str) and value for value in (source_id, revision_id, locator)):
+                continue
+            if source_id not in references_by_source:
+                continue
+            seen_source_ids.add(source_id)
+            try:
+                locator_info = _parse_locator(locator)
+                raw_path = locator_info["path"]
+            except (TypeError, ValueError, KeyError):
+                raw_path = None
+            fields = metadata.get((source_id, revision_id, locator), {})
+            key = (relative, source_id, revision_id, locator)
+            context = statement_context.get(key, {})
+            record = {
+                "page_path": relative,
+                "source_id": source_id,
+                "previous_revision": revision_id,
+                "current_revision": None,
+                "locator": locator,
+                "raw_path": raw_path,
+                "footnote_id": context.get("footnote_id"),
+                "statement_excerpt": context.get("statement_excerpt"),
+                "file_sha256": fields.get("file_sha256"),
+                "status": "unknown",
+                "reason": "尚未完成来源版本比较。",
+            }
+            references_by_source[source_id].append(record)
+            page_entry["references"].append(record)
+
+        declared_sources = item.get("raw_source_ids", [])
+        if not isinstance(declared_sources, list):
+            declared_sources = []
+        for source_id in declared_sources:
+            if source_id in references_by_source and source_id not in seen_source_ids:
+                record = {
+                    "page_path": relative,
+                    "source_id": source_id,
+                    "previous_revision": None,
+                    "current_revision": None,
+                    "locator": None,
+                    "raw_path": None,
+                    "footnote_id": None,
+                    "statement_excerpt": None,
+                    "status": "unknown",
+                    "reason": "页面声明依赖该 Raw Source，但没有可定位的 Evidence Revision / Locator。",
+                }
+                references_by_source[source_id].append(record)
+                page_entry["references"].append(record)
+
+    revision_records = _revision_records(dependency)
+    source_results: list[dict] = []
+    changed_source_ids: set[str] = set()
+    unknown_source_ids: set[str] = set()
+    temporary = tempfile.TemporaryDirectory(prefix="engineer-wiki-source-impact-")
+    temporary_root = Path(temporary.name)
+    catalog_roots: list[Path] = []
+
+    try:
+        for index, source_id in enumerate(sorted(raw_source_ids)):
+            source = configured[source_id]
+            source_references = references_by_source.get(source_id, [])
+            previous_revisions = sorted({
+                item["previous_revision"]
+                for item in source_references
+                if isinstance(item.get("previous_revision"), str)
+            } | revision_records.get(source_id, set()))
+            source_summary = {
+                "source_id": source_id,
+                "adapter": source.adapter,
+                "previous_revisions": previous_revisions,
+                "current_revision": None,
+                "status": "unknown",
+                "changed_file_count": None,
+                "affected_reference_count": 0,
+                "unknown_reference_count": 0,
+                "message": None,
+            }
+            try:
+                source_kb = knowledge_base.model_copy(update={"raw_sources": [source]})
+                current_root = temporary_root / f"current-{index}"
+                current_catalog = build_raw_catalog(source_kb, workspace_root, current_root)
+                catalog_roots.append(current_catalog.root)
+                current_source = current_catalog.sources[source_id]
+                source_summary["current_revision"] = current_source.revision
+            except Exception as error:
+                source_summary["message"] = f"无法读取当前 Raw Revision（{type(error).__name__}）。"
+                unknown_source_ids.add(source_id)
+                for record in source_references:
+                    record["status"] = "unknown"
+                    record["reason"] = source_summary["message"]
+                source_summary["unknown_reference_count"] = len(source_references)
+                source_results.append(source_summary)
+                continue
+
+            if not previous_revisions:
+                source_summary["message"] = "Dependency Manifest 未记录该 Source 的历史 Evidence Revision。"
+                unknown_source_ids.add(source_id)
+                for record in source_references:
+                    record["status"] = "unknown"
+                    record["current_revision"] = current_source.revision
+                    record["reason"] = source_summary["message"]
+                source_summary["unknown_reference_count"] = len(source_references)
+                source_results.append(source_summary)
+                continue
+
+            changed_paths: set[str] = set()
+            revision_catalogs: dict[str, Any] = {}
+            for revision_index, previous_revision in enumerate(previous_revisions):
+                if previous_revision == current_source.revision:
+                    revision_catalogs[previous_revision] = None
+                    continue
+                if source.adapter == "filesystem":
+                    # Filesystem Adapter records an inventory digest, not historical bytes.
+                    revision_catalogs[previous_revision] = None
+                    continue
+                if not _GIT_REVISION.fullmatch(previous_revision):
+                    revision_catalogs[previous_revision] = False
+                    continue
+                try:
+                    historical_root = temporary_root / f"historical-{index}-{revision_index}"
+                    historical_catalog = build_raw_catalog(
+                        source_kb,
+                        workspace_root,
+                        historical_root,
+                        revision_overrides={source_id: previous_revision},
+                    )
+                    catalog_roots.append(historical_catalog.root)
+                    historical_source = historical_catalog.sources[source_id]
+                    revision_catalogs[previous_revision] = historical_source
+                    old_files = historical_source.files
+                    current_files = current_source.files
+                    changed_paths.update(
+                        path for path in (set(old_files) | set(current_files))
+                        if _file_digest(old_files.get(path), "git") != _file_digest(current_files.get(path), "git")
+                    )
+                except Exception:
+                    revision_catalogs[previous_revision] = False
+
+            for record in source_references:
+                previous_revision = record.get("previous_revision")
+                record["current_revision"] = current_source.revision
+                if not previous_revision or not record.get("raw_path"):
+                    record["status"] = "unknown"
+                    record["reason"] = "Evidence 缺少有效 Revision 或 Locator，无法建立来源映射。"
+                    continue
+                if previous_revision == current_source.revision:
+                    record["status"] = "unaffected"
+                    record["reason"] = "引用 Revision 与当前 Raw Source Revision 一致。"
+                    continue
+                if source.adapter == "git":
+                    historical_source = revision_catalogs.get(previous_revision)
+                    if historical_source is False or historical_source is None:
+                        record["status"] = "unknown"
+                        record["reason"] = "无法重新打开 Evidence 对应的历史 Git Commit。"
+                        continue
+                    old_file = historical_source.files.get(record["raw_path"])
+                    current_file = current_source.files.get(record["raw_path"])
+                    if old_file is None:
+                        record["status"] = "unknown"
+                        record["reason"] = "Evidence Locator 在其声明的历史 Revision 中无法定位。"
+                    elif current_file is None:
+                        record["status"] = "affected"
+                        record["reason"] = "Evidence 引用的 Raw 文件已从当前 Revision 删除。"
+                    elif _file_digest(old_file, "git") != _file_digest(current_file, "git"):
+                        record["status"] = "affected"
+                        record["reason"] = "Evidence 引用的 Raw 文件在新 Revision 中发生变化。"
+                    else:
+                        record["status"] = "unaffected"
+                        record["reason"] = "Raw Source Revision 已变化，但 Evidence 指向的文件内容保持不变。"
+                else:
+                    expected_file_sha = record.get("file_sha256")
+                    if not isinstance(expected_file_sha, str) or not _SHA256.fullmatch(expected_file_sha):
+                        record["status"] = "unknown"
+                        record["reason"] = "Filesystem 历史内容未归档，且 Evidence 未记录 file_sha256，无法确认文件是否变化。"
+                        continue
+                    current_file = current_source.files.get(record["raw_path"])
+                    if current_file is None:
+                        record["status"] = "affected"
+                        record["reason"] = "Evidence 引用的 Raw 文件已从当前 Revision 删除。"
+                    elif current_file.sha256 != expected_file_sha:
+                        record["status"] = "affected"
+                        record["reason"] = "Evidence 引用的 Raw 文件 SHA-256 已变化。"
+                    else:
+                        record["status"] = "unaffected"
+                        record["reason"] = "Raw Source Revision 已变化，但 Evidence 引用文件的 SHA-256 保持不变。"
+
+            affected_count = sum(item["status"] == "affected" for item in source_references)
+            unknown_count = sum(item["status"] == "unknown" for item in source_references)
+            source_summary["affected_reference_count"] = affected_count
+            source_summary["unknown_reference_count"] = unknown_count
+            source_summary["changed_file_count"] = (
+                len(changed_paths) if source.adapter == "git"
+                else len({item["raw_path"] for item in source_references if item["status"] == "affected"})
+                if current_source.revision not in previous_revisions else 0
+            )
+            if affected_count:
+                source_summary["status"] = "changed"
+                source_summary["message"] = "至少一条已引用 Evidence 的 Raw 文件发生变化。"
+                changed_source_ids.add(source_id)
+            elif unknown_count:
+                source_summary["status"] = "unknown"
+                source_summary["message"] = "部分 Evidence 无法与当前来源内容可靠比较。"
+                unknown_source_ids.add(source_id)
+            elif current_source.revision not in previous_revisions:
+                source_summary["status"] = "changed_unreferenced"
+                source_summary["message"] = "Source Revision 已变化，但所有可定位 Evidence 文件内容保持不变。"
+                changed_source_ids.add(source_id)
+            else:
+                source_summary["status"] = "unchanged"
+                source_summary["message"] = "Raw Source Revision 未变化。"
+            source_results.append(source_summary)
+    finally:
+        for root in reversed(catalog_roots):
+            try:
+                cleanup_raw_snapshot(root)
+            except OSError:
+                pass
+        temporary.cleanup()
+
+    # Pages with incomplete classification cannot be safely mapped to one Source.
+    any_source_changed = bool(changed_source_ids or unknown_source_ids)
+    if any_source_changed:
+        for item in path_dependencies:
+            if not isinstance(item, dict) or item.get("classification") != "unknown":
+                continue
+            relative = item.get("path")
+            if not isinstance(relative, str) or relative not in sources_by_page:
+                continue
+            page_entry = sources_by_page[relative]
+            if not page_entry["references"]:
+                page_entry["references"].append({
+                    "page_path": relative,
+                    "source_id": None,
+                    "previous_revision": None,
+                    "current_revision": None,
+                    "locator": None,
+                    "raw_path": None,
+                    "footnote_id": None,
+                    "statement_excerpt": None,
+                    "status": "unknown",
+                    "reason": "页面依赖分类未知；存在 Raw Source Revision 变化，无法判断该页面是否受影响。",
+                })
+
+    impacted_pages: list[dict] = []
+    unaffected_reference_count = 0
+    for page in sources_by_page.values():
+        affected = [item for item in page["references"] if item["status"] == "affected"]
+        unknown = [item for item in page["references"] if item["status"] == "unknown"]
+        unaffected_reference_count += sum(item["status"] == "unaffected" for item in page["references"])
+        if affected:
+            status = "affected"
+        elif unknown:
+            status = "unknown"
+        else:
+            continue
+        impacted_pages.append({
+            **page,
+            "status": status,
+            "affected_reference_count": len(affected),
+            "unknown_reference_count": len(unknown),
+        })
+    impacted_pages.sort(key=lambda item: (item["status"] != "affected", item["path"]))
+
+    affected_page_count = sum(item["status"] == "affected" for item in impacted_pages)
+    unknown_page_count = sum(item["status"] == "unknown" for item in impacted_pages)
+    changed_source_count = sum(item["status"] in {"changed", "changed_unreferenced"} for item in source_results)
+    unknown_source_count = sum(item["status"] == "unknown" for item in source_results)
+    if changed_source_count == 0 and unknown_source_count == 0:
+        status = "up_to_date"
+    elif affected_page_count:
+        status = "changes_detected"
+    elif unknown_page_count or unknown_source_count:
+        status = "impact_unknown"
+    else:
+        status = "no_linked_evidence_changed"
+
+    limitations = [
+        "影响分析只根据已记录的 Evidence Source / Revision / Locator 建立映射，不推断未声明的语义依赖。",
+        "Git 以文件级 Blob SHA 比较；文件发生变化即标记引用受影响，不声称已证明具体行或段落的语义变化。",
+        "Filesystem 不保存历史文件内容；Revision 变化后仅能用 Evidence 的 file_sha256 比较，缺少摘要时标记未知。",
+    ]
+    return {
+        "knowledge_base_id": knowledge_base.knowledge_base_id,
+        "snapshot_id": head["current_snapshot_id"],
+        "release_sequence": head["release_sequence"],
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+        "status": status,
+        "summary": {
+            "source_count": len(source_results),
+            "changed_source_count": changed_source_count,
+            "unknown_source_count": unknown_source_count,
+            "affected_page_count": affected_page_count,
+            "unknown_page_count": unknown_page_count,
+            "unaffected_reference_count": unaffected_reference_count,
+        },
+        "sources": source_results,
+        "pages": impacted_pages,
+        "limitations": limitations,
+    }
