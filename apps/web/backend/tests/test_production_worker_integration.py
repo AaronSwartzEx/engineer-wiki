@@ -239,7 +239,7 @@ def test_worker_recovers_frozen_candidate_and_delivers_once_with_blocked_source_
                 (queued["job_id"],),
             ).fetchall()
         ]
-    assert "job.delivered" in event_types
+    assert "candidate.delivered" in event_types
 
     # A subsequent Worker restart must not re-run the Agent or create another Candidate.
     final_worker = ProductionWorker(
