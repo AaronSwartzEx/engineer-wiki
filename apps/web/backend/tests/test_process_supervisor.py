@@ -21,9 +21,12 @@ def _spawn_process_group(*, child_new_session=False):
         {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
         if os.name == "nt" else {"start_new_session": True}
     )
+    child_code = "import time; time.sleep(120)"
+    if child_new_session and os.name != "nt":
+        child_code = "import os,time; os.setsid(); time.sleep(120)"
     script = (
         "import subprocess,sys,time; "
-        "child=subprocess.Popen([sys.executable,'-c','import os,time; os.setsid() if os.name != chr(110)+chr(116) else None; time.sleep(120)']); "
+        f"child=subprocess.Popen([sys.executable,'-c',{child_code!r}]); "
         "print(child.pid, flush=True); time.sleep(120)"
     )
     process = subprocess.Popen(
