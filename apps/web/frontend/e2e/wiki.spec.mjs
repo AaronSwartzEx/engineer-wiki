@@ -6,7 +6,7 @@ const overview = { page_id: 'overview', title: '演示总览', path: 'index.md' 
 const core = { page_id: 'core', title: '核心模块', path: 'modules/core.md' };
 const pages = [overview, core];
 
-async function fixture(page, { authenticated = true, auditTrace = false, rawImpact = false } = {}) {
+async function fixture(page, { authenticated = true, auditTrace = false } = {}) {
   const candidateId = 'candidate_' + '1'.repeat(32);
   const approvalId = 'approval_' + '2'.repeat(32);
   const baseSnapshotId = original;
@@ -462,11 +462,11 @@ async function openWorkspace(page) {
 }
 
 test('Raw Revision impact analysis submits only selected pages as a new Update Job', async ({ page }) => {
-  const state = await fixture(page, { rawImpact: true });
+  const state = await fixture(page);
   await page.goto('/?kb=demo&tab=impact');
 
   await expect(page.getByRole('heading', { name: 'Raw Revision 影响分析' })).toBeVisible();
-  await expect(page.getByText('source-a', { exact: true })).toBeVisible();
+  await expect(page.locator('.raw-impact-source-title')).toContainText('source-a');
   const affectedPage = page.locator('.raw-impact-page').filter({ hasText: '演示总览' });
   const unknownPage = page.locator('.raw-impact-page').filter({ hasText: '核心模块' });
   await expect(affectedPage.locator('input[type="checkbox"]')).toBeChecked();
