@@ -659,7 +659,22 @@ export default function ReviewCenter({ knowledgeBaseId }: { knowledgeBaseId: str
                         <div><strong>{decisionLabel(item.decision)}</strong><time dateTime={item.created_at}>{formatDate(item.created_at)}</time></div>
                         <p>{item.reason}</p>
                         <small>审核人 {item.principal_id} · 决定 {shortId(item.decision_id, 20)}
-                          {item.approval_id ? ' · Approval ' + shortId(item.approval_id, 20) : ''}</small>
+                          {item.approval_id ? ' · Approval ' + shortId(item.approval_id, 20) : ''}
+                          {item.target_visibility_scope ? ' · 目标范围 ' + item.target_visibility_scope : ''}</small>
+                        <div className="review-decision-report-bindings">
+                          {Object.entries(item.report_summary ?? {}).map(([reportType, value]) => {
+                            const report = value && typeof value === 'object'
+                              ? value as Record<string, unknown> : {};
+                            return <span key={reportType}>
+                              {reportType} · {statusLabel(textValue(report.status))} · {shortId(textValue(report.report_id, ''), 18)}
+                            </span>;
+                          })}
+                        </div>
+                        {item.evidence_classifications.length > 0 && (
+                          <small>Evidence 分类：{item.evidence_classifications.map(value =>
+                            value.criticality + ' (' + shortId(value.finding_id, 18) + ')',
+                          ).join('、')}</small>
+                        )}
                         {item.waivers.length > 0 && <ul className="review-waiver-history">
                           {item.waivers.map(waiver => <li key={waiver.finding_id}>
                             Waiver · {waiver.source_id} / {waiver.revision}：{waiver.reason}
