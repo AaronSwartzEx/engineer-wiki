@@ -576,6 +576,59 @@ export async function fetchChat(chatId: string, signal?: AbortSignal, afterTurn 
 }
 
 
+export interface ProductionJob {
+  job_id: string;
+  knowledge_base_id: string;
+  operation: 'ingest' | 'update' | 'import' | string;
+  request: { goal: string; selected_paths: string[] };
+  base_snapshot_id: string;
+  base_release_sequence: number;
+  status: string;
+  active_attempt?: {
+    attempt_id: string;
+    attempt_no: number;
+    status: string;
+    error_message?: string | null;
+  } | null;
+  created_at: string;
+  updated_at: string;
+  delivered_at?: string | null;
+  runner_available?: boolean;
+  message?: string;
+}
+
+export interface CreateProductionJobPayload {
+  contract_version: '1';
+  idempotency_key: string;
+  knowledge_base_id: string;
+  operation: 'ingest' | 'update';
+  request: { goal: string; selected_paths: string[] };
+}
+
+export async function createProductionJob(
+  payload: CreateProductionJobPayload,
+): Promise<ProductionJob> {
+  const response = await sessionFetch('/api/v1/production-jobs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) throw await readApiError(response);
+  return await response.json() as ProductionJob;
+}
+
+export async function fetchProductionJob(
+  jobId: string,
+  signal?: AbortSignal,
+): Promise<ProductionJob> {
+  const response = await sessionFetch(
+    '/api/v1/production-jobs/' + encodeURIComponent(jobId),
+    { signal, cache: 'no-store' },
+  );
+  if (!response.ok) throw await readApiError(response);
+  return await response.json() as ProductionJob;
+}
+
 export type CandidateDecision = 'approve' | 'reject' | 'request_changes';
 
 export interface ReviewCandidateSummary {
@@ -761,7 +814,7 @@ export async function fetchReleaseHistory(
   signal?: AbortSignal,
 ): Promise<ReleaseHistory> {
   const response = await sessionFetch(
-    '/api/v1/knowledge-bases/' + encodeURIComponent(knowledgeBaseId) + '/releases?limit=100',
+    '/api/v1/knowledge-bases/' + encodeURIComponent(knowledgeBaseId) + '/releases?limit=500',
     { signal, cache: 'no-store' },
   );
   if (!response.ok) throw await readApiError(response);
