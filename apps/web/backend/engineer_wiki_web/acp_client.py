@@ -336,15 +336,17 @@ async def run_turn(command, *, workspace, env, prompt, checkpoint, timeout,
         except Exception as error:
             raise HostStopUnconfirmed("无法确认 ACP 进程树已停止") from error
         finally:
-            if stopped and on_process_stopped is not None:
-                on_process_stopped(proc.pid, owner.process_start_time)
             try:
-                if conn is not None:
-                    with contextlib.suppress(Exception):
-                        await asyncio.wait_for(conn.close(), 2)
+                if stopped and on_process_stopped is not None:
+                    on_process_stopped(proc.pid, owner.process_start_time)
             finally:
-                stderr_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await stderr_task
+                try:
+                    if conn is not None:
+                        with contextlib.suppress(Exception):
+                            await asyncio.wait_for(conn.close(), 2)
+                finally:
+                    stderr_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await stderr_task
         if persistence_error is not None:
             raise persistence_error
