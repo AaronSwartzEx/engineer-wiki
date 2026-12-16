@@ -877,7 +877,13 @@ class ProductionJobStore:
                 ).fetchone()
         return row is not None
 
-    def claim_next_job(self, worker_id: str, *, lease_seconds: int = 120) -> dict | None:
+    def claim_next_job(
+        self,
+        worker_id: str,
+        *,
+        lease_seconds: int = 120,
+        process_identity: dict | None = None,
+    ) -> dict | None:
         if not _WORKER_ID_RE.fullmatch(worker_id):
             raise ValueError("worker_id 格式无效")
         if not 5 <= lease_seconds <= 3600:
@@ -908,6 +914,32 @@ class ProductionJobStore:
                    WHERE job_id=? AND status='queued'""",
                 (lease_generation, now, row["job_id"]),
             )
+            if process_identity is not None:
+                pid = process_identity.get("pid")
+                process_group_id = process_identity.get("process_group_id")
+                process_start_time = process_identity.get("process_start_time")
+                if (
+                    not isinstance(pid, int) or pid <= 0
+                    or process_group_id is not None
+                    and (not isinstance(process_group_id, int) or process_group_id <= 0)
+                    or not isinstance(process_start_time, (int, float))
+                    or process_start_time <= 0
+                ):
+                    raise ValueError("Worker process identity 无效")
+                connection.execute(
+                    """INSERT INTO attempt_processes (
+                        process_id,attempt_id,process_kind,pid,process_group_id,
+                        process_start_time,state,created_at
+                    ) VALUES (?,?, 'worker',?,?,?,'active',?)""",
+                    (
+                        "process_" + uuid.uuid4().hex,
+                        attempt["attempt_id"],
+                        pid,
+                        process_group_id,
+                        float(process_start_time),
+                        now,
+                    ),
+                )
             self._append_event(
                 connection,
                 job_id=row["job_id"],
