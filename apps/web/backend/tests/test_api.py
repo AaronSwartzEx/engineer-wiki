@@ -206,6 +206,8 @@ def test_reader_uses_the_immutable_published_snapshot_after_source_edits(tmp_pat
 
     first = client.get("/api/v1/knowledge-bases/demo/snapshot")
     assert first.status_code == 200
+    assert first.headers["cache-control"] == "no-store"
+    assert "cookie" in first.headers.get("vary", "").lower()
     first_body = first.json()
     assert first_body["snapshot_id"].startswith("sha256:")
     assert first_body["visibility_manifest_id"]
@@ -215,6 +217,8 @@ def test_reader_uses_the_immutable_published_snapshot_after_source_edits(tmp_pat
     source.write_text("# Unpublished External Edit\n", encoding="utf-8")
     second = client.get("/api/v1/knowledge-bases/demo/snapshot")
     assert second.status_code == 200
+    assert second.headers["cache-control"] == "no-store"
+    assert "cookie" in second.headers.get("vary", "").lower()
     assert second.json()["snapshot_id"] == first_body["snapshot_id"]
     assert second.json()["pages"][0]["title"] == "Published Version"
 
@@ -248,6 +252,8 @@ def test_search_endpoint_returns_results_from_reader_snapshot(tmp_path, monkeypa
     )
 
     assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert "cookie" in response.headers.get("vary", "").lower()
     body = response.json()
     assert body["snapshot_id"] == "snapshot-current"
     assert body["visibility_manifest_id"]
@@ -279,6 +285,8 @@ def test_reader_page_request_rejects_a_changed_snapshot(tmp_path, monkeypatch):
         params={"snapshot_id": snapshot["snapshot_id"]},
     )
     assert current.status_code == 200
+    assert current.headers["cache-control"] == "no-store"
+    assert "cookie" in current.headers.get("vary", "").lower()
     assert current.json()["snapshot_id"] == snapshot["snapshot_id"]
     assert current.json()["visibility_manifest_id"] == snapshot["visibility_manifest_id"]
     assert current.json()["release_sequence"] == snapshot["release_sequence"]
@@ -393,9 +401,11 @@ def test_graph_endpoint_returns_reader_snapshot_relationships(tmp_path, monkeypa
     )
 
     assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert "cookie" in response.headers.get("vary", "").lower()
     body = response.json()
     assert body["snapshot_id"] == "snapshot-current"
-    assert body["visibility_manifest_id"]
+    assert body["visibility_manifest_id"
     assert body["release_sequence"] == 1
     assert body["total_pages"] == 2
     assert body["indexed_edge_count"] == 2
