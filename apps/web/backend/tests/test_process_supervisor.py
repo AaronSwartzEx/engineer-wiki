@@ -19,13 +19,30 @@ def _spawn_process_group():
         {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
         if os.name == "nt" else {"start_new_session": True}
     )
-    return subprocess.Popen(
-        [sys.executable, "-c", "import time; time.sleep(120)"],
+    script = (
+        "import subprocess,sys,time; "
+        "child=subprocess.Popen([sys.executable,'-c','import time;time.sleep(120)']); "
+        "print(child.pid, flush=True); time.sleep(120)"
+    )
+    process = subprocess.Popen(
+        [sys.executable, "-c", script],
         stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
+        text=True,
         **options,
     )
+    assert process.stdout is not None
+    process.child_pid = int(process.stdout.readline().strip())
+    return process
+
+
+def _not_running(pid):
+    try:
+        process = psutil.Process(pid)
+        return process.status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return True
 
 
 def _register_process(jobs, lease, kind, process):
@@ -74,11 +91,19 @@ def test_supervisor_stops_worker_and_agent_process_trees_before_retry(tmp_path):
         agent.poll()
         assert worker.returncode is not None
         assert agent.returncode is not None
+        assert _not_running(worker.child_pid)
+        assert _not_running(agent.child_pid)
     finally:
         for process in (worker, agent):
             if process.poll() is None:
                 process.kill()
                 process.wait(timeout=5)
+            child_pid = getattr(process, "child_pid", None)
+            if child_pid is not None and psutil.pid_exists(child_pid):
+                try:
+                    psutil.Process(child_pid).kill()
+                except psutil.NoSuchProcess:
+                    pass
 
 
 def test_supervisor_fails_closed_when_attempt_has_no_registered_worker(tmp_path):
