@@ -1,0 +1,104 @@
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+
+import psutil
+import pytest
+
+from engineer_wiki_web.production_store import ProductionJobStore
+from engineer_wiki_web.process_supervisor import ProductionProcessSupervisor
+
+from test_production_store import _create, _lease, _store
+
+
+def _spawn_process_group():
+    options = (
+        {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+        if os.name == "nt" else {"start_new_session": True}
+    )
+    return subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(120)"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        **options,
+    )
+
+
+def _register_process(jobs, lease, kind, process):
+    identity = psutil.Process(process.pid)
+    group_id = None if os.name == "nt" else os.getpgid(process.pid)
+    return jobs.register_attempt_process(
+        **lease,
+        process_kind=kind,
+        pid=process.pid,
+        process_group_id=group_id,
+        process_start_time=identity.create_time(),
+    )
+
+
+def test_supervisor_stops_worker_and_agent_process_trees_before_retry(tmp_path):
+    run_store, _ = _store(tmp_path)
+    jobs = ProductionJobStore(run_store, stop_verifier=None)
+    queued, _ = _create(jobs)
+    claimed = jobs.claim_next_job("worker-supervised", lease_seconds=5)
+    lease = _lease(claimed, "worker-supervised")
+    jobs.mark_running(**lease)
+
+    worker = _spawn_process_group()
+    agent = _spawn_process_group()
+    try:
+        _register_process(jobs, lease, "worker", worker)
+        _register_process(jobs, lease, "agent", agent)
+        future = datetime.now(timezone.utc) + timedelta(seconds=10)
+        assert jobs.interrupt_expired_leases(now=future) == 1
+
+        supervisor = ProductionProcessSupervisor(run_store)
+        assert supervisor.stop_attempt(queued["job_id"], lease["attempt_id"]) is True
+        assert jobs.list_attempt_processes(
+            queued["job_id"], lease["attempt_id"], active_only=True,
+        ) == []
+
+        # Popen.poll() reaps child-process zombies on POSIX after stop confirmation.
+        worker.poll()
+        agent.poll()
+        assert worker.returncode is not None
+        assert agent.returncode is not None
+    finally:
+        for process in (worker, agent):
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
+
+
+def test_supervisor_fails_closed_when_attempt_has_no_registered_worker(tmp_path):
+    run_store, _ = _store(tmp_path)
+    jobs = ProductionJobStore(run_store, stop_verifier=None)
+    queued, _ = _create(jobs)
+    claimed = jobs.claim_next_job("worker-unregistered", lease_seconds=5)
+    lease = _lease(claimed, "worker-unregistered")
+    jobs.mark_running(**lease)
+    jobs.interrupt_expired_leases(
+        now=datetime.now(timezone.utc) + timedelta(seconds=10),
+    )
+
+    assert ProductionProcessSupervisor(run_store).stop_attempt(
+        queued["job_id"], lease["attempt_id"],
+    ) is False
+
+
+def test_supervisor_rejects_reused_pid_identity_without_terminating_process(tmp_path):
+    run_store, _ = _store(tmp_path)
+    supervisor = ProductionProcessSupervisor(run_store)
+    process = psutil.Process(os.getpid())
+    record = {
+        "pid": os.getpid(),
+        "process_group_id": None if os.name == "nt" else os.getpgrp(),
+        "process_start_time": process.create_time() - 10,
+    }
+
+    assert supervisor._stop_record(record) is False
+    assert psutil.pid_exists(os.getpid())
