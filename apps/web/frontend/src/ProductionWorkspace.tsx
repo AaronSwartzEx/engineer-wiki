@@ -161,7 +161,10 @@ export default function ProductionWorkspace({ knowledgeBaseId }: { knowledgeBase
     }
   }
 
-  const canCancel = selectedJob && ['queued', 'starting', 'running', 'cancel_requested', 'freezing'].includes(selectedJob.status);
+  const canCancel = selectedJob && (
+    ['queued', 'starting', 'running', 'cancel_requested', 'freezing'].includes(selectedJob.status)
+    || selectedJob.status === 'interrupted' && Boolean(selectedJob.cancel_requested_at)
+  );
 
   return (
     <main className="production-workspace">
@@ -245,7 +248,7 @@ export default function ProductionWorkspace({ knowledgeBaseId }: { knowledgeBase
               <span>{selectedJob.job_id}</span>
             </div>
             <div className="production-actions">
-              {selectedJob.status === 'interrupted' && (
+              {selectedJob.status === 'interrupted' && !selectedJob.cancel_requested_at && (
                 <button type="button" className="production-retry"
                   onClick={() => void retry(selectedJob)}
                   disabled={retrying || selectedJob.active_attempt?.supervisor?.state === 'unregistered'}>
@@ -255,7 +258,7 @@ export default function ProductionWorkspace({ knowledgeBaseId }: { knowledgeBase
               {canCancel && (
                 <button type="button" className="production-cancel"
                   onClick={() => void cancel(selectedJob)} disabled={selectedJob.status === 'cancel_requested'}>
-                  <Ban size={15} /> 取消任务
+                  <Ban size={15} /> {selectedJob.status === 'interrupted' ? '确认停止并取消' : '取消任务'}
                 </button>
               )}
             </div>
@@ -270,7 +273,9 @@ export default function ProductionWorkspace({ knowledgeBaseId }: { knowledgeBase
           </dl>
           {selectedJob.status === 'interrupted' && (
             <p className="production-supervisor-status" role="status">
-              {selectedJob.active_attempt?.supervisor?.state === 'unregistered'
+              {selectedJob.cancel_requested_at
+                ? '取消请求已记录；必须由 Supervisor 确认 Worker / ACP 进程树停止后才能完成取消。'
+                : selectedJob.active_attempt?.supervisor?.state === 'unregistered'
                 ? '未登记可验证的进程身份；为避免误杀其他进程，系统禁止自动重试。'
                 : selectedJob.active_attempt?.supervisor?.state === 'stopped'
                   ? 'Supervisor 已确认本 Attempt 的进程树停止。'
