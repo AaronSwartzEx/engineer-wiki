@@ -58,3 +58,92 @@ Windows 和 Linux 分别记录；真实 TRAE 未验证的平台不得标记为�
 - [ ] 目标平台 A01–A03 与 C01–C07 实机通过。
 - [ ] README 和安装命令从干净工作区验证。
 - [ ] 未解决问题、适用平台及限制已记录。
+
+## 4. Production Job + TRAE ACP 实机验收
+
+本节验证真实 TRAE ACP Agent 能否执行 Ingest / Update。它与 CI 中的 Fake ACP Host 集成测试是两项独立证据：CI 验证 Worker 状态机、冻结恢复和单次交付；本节验证真实 CLI、Skill 安装、模型执行及 Web 到 Worker 的链路。不得用其中一项替代另一项。
+
+### 前置条件
+
+- 使用隔离的测试 Knowledge Base；不得在正式知识库上进行故障注入或破坏性测试。
+- 测试 Knowledge Base 已完成 Initial Import，存在状态为 `published` 的 Published Head。
+- `config.yaml` 为该 Knowledge Base 配置至少一个 Raw Source；Raw Source 配置必须与当前 Published Head 的依赖清单一致。
+- 当前登录账号具有该 Knowledge Base 的 `kb.produce` 权限，以及本次任务所需全部 Raw Source 的 `raw.read` Grant。
+- 当前运行用户的 TRAE 全局 Skills 目录中安装了 `wiki-ingest` 和 `wiki-update`。安装目录必须是 TRAE 实际使用的全局目录（支持 `~/.trae-cn/skills` 或 `~/.trae/skills`）；不要把项目级 Skill 目录当作 Worker 的发现位置。
+- `traecli` 已安装、登录，并能被启动 Engineer Wiki 的同一 OS 用户从 PATH 找到。记录 TRAE CLI 版本及模型配置。
+
+从 Monorepo 根目录安装或更新 Skills（将 target 替换为实际使用的全局目录）：
+
+Linux：
+```bash
+.venv/bin/python packages/wiki-skills/scripts/install.py --target "$HOME/.trae-cn/skills"
+```
+
+Windows PowerShell：
+```powershell
+.\.venv\Scripts\python.exe packages/wiki-skills/scripts/install.py --target "$env:USERPROFILE\.trae-cn\skills"
+```
+
+若受管 Skill 目录已存在，安装器默认拒绝覆盖。确认已备份且确实要替换时才增加 `--force`。若 TRAE 使用 `~/.trae/skills`，将 target 改为该目录。不要在两个全局根目录保留内容不同的同名 Skill，否则会触发 Fingerprint 冲突。
+
+### 启动与执行
+
+1. 确认 `apps/web/config.yaml` 指向测试 Wiki，并配置测试 Raw Source。不要为了本次验收临时改动正式知识库的 Raw Source。
+2. 从 Monorepo 根目录使用已安装后端依赖的 Python 环境启动完整工作台：
+
+   Linux：
+   ```bash
+   .venv/bin/python -m engineer_wiki_web.launch
+   ```
+
+   Windows PowerShell：
+   ```powershell
+   .\.venv\Scripts\python.exe -m engineer_wiki_web.launch
+   ```
+
+   不要使用 `--web-only`：该模式不会启动 Query、DeepQuery 或 Production Worker。完整启动器会先执行 TRAE ACP 预检；存在 Raw Source 配置时会启动 Production Worker，并等待其心跳就绪。启动日志中应看到工作台就绪，且没有 Worker 退出或 ACP 预检错误。
+
+3. 登录 Web，选择测试 Knowledge Base，打开「知识生产」。
+4. 创建一条小范围 Ingest 任务：目标应明确、可在测试资料中核验；可将页面范围限制为一个或两个相对路径。等待任务终态。
+5. 再创建一条 Update 任务，要求修改同一测试 Wiki 中一个已有页面，检查其 Diff 是否只包含预期内容。
+6. 打开「审核中心」查看两个候选。此次验收只验证候选生成，不批准、不发布测试候选；确保 Published Head 和 Release Sequence 没有变化。
+7. 关闭工作台并重新启动，再打开「审核中心」，确认已交付候选和报告仍然存在。该步骤验证正常重启后的持久性，不等同于“冻结后、交付前崩溃”故障注入。
+
+### 通过标准
+
+| ID | 检查 | 通过标准 |
+|---|---|---|
+| P01 | Skill 预检 | Ingest / Update 提交均成功；若 Skill 缺失或 Fingerprint 冲突，服务端应拒绝创建任务 |
+| P02 | Worker 就绪 | 完整启动器等待 Production Worker 心跳；提交任务后不长期停留在 queued |
+| P03 | Ingest 执行 | Job 为 `delivered`，Active Attempt 为 `succeeded`，审核中心出现唯一的待审核 Candidate |
+| P04 | Update 执行 | Job 成功交付；Candidate Diff 与任务目标一致，没有修改范围外页面 |
+| P05 | 报告完整性 | Candidate 具有 lint、source_verification、ai_review、agent_runtime 四类报告 |
+| P06 | 报告绑定 | 四类报告的 `base_snapshot_id`、`candidate_snapshot_id`、Job Input Revision Set、Candidate Evidence Revision Set、Dependency Manifest 和 Visibility Manifest 均一致 |
+| P07 | 来源核验 | 可精确重放的 Evidence 标记为 verified；不可恢复的历史 Revision 必须标记 BLOCKED / unverified，保留具体 Locator 和失败原因，并阻断批准 |
+| P08 | Agent Runtime | 若 TRAE 没有提供可验证的 Skill 加载事件，状态必须保持 UNKNOWN；不得把“文件已安装”或“提示词要求使用 Skill”写成已加载 |
+| P09 | 重启持久性 | 正常关闭并重启后，Job、Candidate 和报告仍可读取；不额外生成 Candidate，Published Head 不变 |
+
+AI Review 的 `PARTIAL` 表示 Review 已执行且没有要求返工的 Finding，不代表使用了独立模型。报告会明确记录其运行上下文和限制。Source Verification 的 BLOCKED 不应导致 Candidate 丢失，但必须阻断批准和发布。
+
+### 自动化与实机证据边界
+
+- `test_production_worker_integration.py` 使用真实 `ProductionWorker.run_once()`、SQLite、Snapshot / Artifact Store 和 Fake ACP Host，验证候选冻结后中断、重启恢复、单次交付、四类报告绑定以及不可恢复 Raw Revision 阻断。
+- Fake ACP Host 不证明 TRAE CLI、真实模型或 Agent Skill 的实际加载。P01–P09 必须在受支持的真实 TRAE 环境记录结果。
+- 当前平台不暴露可移植的 Skill Loaded 事件；因此 Agent Runtime 保持 UNKNOWN 是正确结果，不得将它作为 P01 失败，也不得伪造 PASS。
+- 不要通过直接编辑 SQLite 状态、删除 Worker Lease 或手工改写 Candidate 来模拟恢复。冻结后中断的恢复行为由集成测试覆盖；真实环境只做正常停止 / 重启验收。
+
+### 验收记录
+
+| 项目 | 实际记录 |
+|---|---|
+| Main commit / Web commit | 待填写 |
+| OS / Python | 待填写 |
+| TRAE CLI 版本 / 模型 | 待填写 |
+| Skill Fingerprint（Ingest / Update） | 待填写 |
+| Knowledge Base ID / Published Snapshot | 待填写 |
+| Ingest Job ID / Candidate ID | 待填写 |
+| Update Job ID / Candidate ID | 待填写 |
+| 四类报告状态及绑定核对 | 待填写 |
+| Published Head / Release Sequence 是否保持不变 | 待填写 |
+| 结果、日志位置及未解决问题 | 待填写 |
+
