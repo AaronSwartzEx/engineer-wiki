@@ -721,6 +721,7 @@ export default function ReviewCenter({ knowledgeBaseId }: { knowledgeBaseId: str
                   <div><span>基线 Snapshot</span><code>{shortId(candidate.base_snapshot_id, 26)}</code></div>
                   <div><span>候选 Snapshot</span><code>{shortId(candidate.candidate_snapshot_id, 26)}</code></div>
                   <div><span>基线 Release</span><strong>#{candidate.base_release_sequence}</strong></div>
+                  <div><span>Production Job</span><code>{shortId(candidate.job_id, 24)}</code></div>
                   <div><span>发布目标</span><strong>{visibilityMode === 'source_intersection' ? '具备全部 Raw 权限的读者' : visibilityMode === 'kb_readers' ? '全部知识库读者' : '隔离 / 未知'}</strong></div>
                 </div>
 
