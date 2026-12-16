@@ -1,0 +1,255 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { FormEvent } from 'react';
+import { Activity, Ban, ClipboardList, Play, RefreshCw } from 'lucide-react';
+import {
+  cancelProductionJob,
+  createProductionJob,
+  fetchProductionJobEvents,
+  fetchProductionJobs,
+} from './api';
+import type { ProductionJob, ProductionJobEvent } from './api';
+
+const statusLabels: Record<string, string> = {
+  queued: '排队中',
+  starting: '启动中',
+  running: '执行中',
+  cancel_requested: '正在取消',
+  freezing: '冻结候选',
+  completed: '已完成',
+  delivered: '候选已交付',
+  failed: '执行失败',
+  cancelled: '已取消',
+  interrupted: '执行中断',
+};
+
+function formatTime(value?: string | null): string {
+  if (!value) return '—';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+}
+
+function statusClass(status: string): string {
+  if (['completed', 'delivered'].includes(status)) return 'production-status is-success';
+  if (['failed', 'interrupted'].includes(status)) return 'production-status is-error';
+  if (['queued', 'starting', 'running', 'freezing', 'cancel_requested'].includes(status)) {
+    return 'production-status is-active';
+  }
+  return 'production-status';
+}
+
+export default function ProductionWorkspace({ knowledgeBaseId }: { knowledgeBaseId: string }) {
+  const [jobs, setJobs] = useState<ProductionJob[]>([]);
+  const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
+  const [events, setEvents] = useState<ProductionJobEvent[]>([]);
+  const [operation, setOperation] = useState<'ingest' | 'update'>('update');
+  const [goal, setGoal] = useState('');
+  const [pathsText, setPathsText] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const selectedJob = useMemo(
+    () => jobs.find(job => job.job_id === selectedJobId) ?? jobs[0] ?? null,
+    [jobs, selectedJobId],
+  );
+
+  const loadJobs = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const result = await fetchProductionJobs(knowledgeBaseId, signal);
+      setJobs(result);
+      setSelectedJobId(current => current && result.some(job => job.job_id === current)
+        ? current : result[0]?.job_id ?? null);
+      setError(null);
+    } catch (cause) {
+      if (!signal?.aborted) setError(cause instanceof Error ? cause.message : '无法读取生产任务');
+    } finally {
+      if (!signal?.aborted) setLoading(false);
+    }
+  }, [knowledgeBaseId]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadJobs(controller.signal);
+    const timer = window.setInterval(() => void loadJobs(), 4000);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [loadJobs]);
+
+  useEffect(() => {
+    if (!selectedJob) {
+      setEvents([]);
+      return;
+    }
+    const controller = new AbortController();
+    void fetchProductionJobEvents(selectedJob.job_id, controller.signal)
+      .then(result => setEvents(result))
+      .catch(cause => {
+        if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : '无法读取任务事件');
+      });
+    return () => controller.abort();
+  }, [selectedJob?.job_id, selectedJob?.updated_at]);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!goal.trim()) return;
+    setSubmitting(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const created = await createProductionJob({
+        contract_version: '1',
+        idempotency_key: 'web-' + crypto.randomUUID(),
+        knowledge_base_id: knowledgeBaseId,
+        operation,
+        request: {
+          goal: goal.trim(),
+          selected_paths: pathsText.split('\n').map(path => path.trim()).filter(Boolean),
+        },
+      });
+      setGoal('');
+      setPathsText('');
+      setSelectedJobId(created.job_id);
+      setNotice(created.runner_available === false
+        ? '任务已创建并固定输入版本，等待 Production Worker 执行。'
+        : '任务已提交，Production Worker 正在处理。');
+      await loadJobs();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '创建生产任务失败');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function cancel(job: ProductionJob) {
+    setError(null);
+    try {
+      await cancelProductionJob(job.job_id);
+      setNotice('已提交取消请求。');
+      await loadJobs();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '取消任务失败');
+    }
+  }
+
+  const canCancel = selectedJob && ['queued', 'starting', 'running', 'cancel_requested', 'freezing'].includes(selectedJob.status);
+
+  return (
+    <main className="production-workspace">
+      <header className="production-heading">
+        <div>
+          <span className="production-eyebrow"><Activity size={14} /> KNOWLEDGE PRODUCTION</span>
+          <h1>知识生产</h1>
+          <p>提交 Ingest / Update 任务。任务只生成待审核候选，不会直接修改正式 Wiki。</p>
+        </div>
+        <button className="icon-button" type="button" onClick={() => void loadJobs()} disabled={loading}>
+          <RefreshCw size={16} /> 刷新
+        </button>
+      </header>
+
+      {error && <p className="production-notice is-error" role="alert">{error}</p>}
+      {notice && <p className="production-notice" role="status">{notice}</p>}
+
+      <div className="production-layout">
+        <section className="production-panel production-create">
+          <div className="production-panel-heading">
+            <h2><Play size={17} /> 新建任务</h2>
+            <span>输入目标与可选范围</span>
+          </div>
+          <form onSubmit={event => void submit(event)}>
+            <label htmlFor="production-operation">任务类型</label>
+            <select id="production-operation" value={operation}
+              onChange={event => setOperation(event.target.value as 'ingest' | 'update')}>
+              <option value="update">Update · 更新现有 Wiki</option>
+              <option value="ingest">Ingest · 构建知识内容</option>
+            </select>
+            <label htmlFor="production-goal">任务目标</label>
+            <textarea id="production-goal" rows={5} maxLength={4000} required
+              placeholder="例如：梳理设备启动流程，补充关键模块职责和调用关系。"
+              value={goal} onChange={event => setGoal(event.target.value)} />
+            <label htmlFor="production-paths">限定页面路径（可选，每行一个）</label>
+            <textarea id="production-paths" rows={4}
+              placeholder={'例如：\narchitecture/startup.md\nmodules/power.md'}
+              value={pathsText} onChange={event => setPathsText(event.target.value)} />
+            <p className="production-help">提交时服务端会固定当前 Published Snapshot、Raw Revision Set 和 Skill 指纹。</p>
+            <button className="production-submit" type="submit" disabled={submitting || !goal.trim()}>
+              <Play size={15} /> {submitting ? '正在提交…' : '提交生产任务'}
+            </button>
+          </form>
+        </section>
+
+        <section className="production-panel production-queue">
+          <div className="production-panel-heading">
+            <h2><ClipboardList size={17} /> 任务记录</h2>
+            <span>{jobs.length} 项</span>
+          </div>
+          {loading && jobs.length === 0 ? (
+            <p className="production-empty" role="status">正在加载任务…</p>
+          ) : jobs.length === 0 ? (
+            <p className="production-empty">还没有生产任务。创建任务后，执行状态和事件会显示在这里。</p>
+          ) : (
+            <ul className="production-job-list">
+              {jobs.map(job => (
+                <li key={job.job_id}>
+                  <button type="button" className="production-job-button"
+                    aria-current={selectedJob?.job_id === job.job_id ? 'true' : undefined}
+                    onClick={() => setSelectedJobId(job.job_id)}>
+                    <span className="production-job-title">
+                      <strong>{job.operation === 'ingest' ? 'Ingest' : 'Update'}</strong>
+                      <span className={statusClass(job.status)}>{statusLabels[job.status] ?? job.status}</span>
+                    </span>
+                    <span>{job.request.goal}</span>
+                    <small>{formatTime(job.created_at)}</small>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </div>
+
+      {selectedJob && (
+        <section className="production-panel production-detail">
+          <div className="production-panel-heading">
+            <div>
+              <h2>任务详情</h2>
+              <span>{selectedJob.job_id}</span>
+            </div>
+            {canCancel && (
+              <button type="button" className="production-cancel"
+                onClick={() => void cancel(selectedJob)} disabled={selectedJob.status === 'cancel_requested'}>
+                <Ban size={15} /> 取消任务
+              </button>
+            )}
+          </div>
+          <dl className="production-meta">
+            <div><dt>状态</dt><dd><span className={statusClass(selectedJob.status)}>{statusLabels[selectedJob.status] ?? selectedJob.status}</span></dd></div>
+            <div><dt>正式版本</dt><dd>Release #{selectedJob.base_release_sequence}</dd></div>
+            <div><dt>创建时间</dt><dd>{formatTime(selectedJob.created_at)}</dd></div>
+            <div><dt>更新时间</dt><dd>{formatTime(selectedJob.updated_at)}</dd></div>
+            <div><dt>Attempt</dt><dd>{selectedJob.active_attempt?.attempt_no ?? '—'}</dd></div>
+            <div><dt>候选交付</dt><dd>{formatTime(selectedJob.delivered_at)}</dd></div>
+          </dl>
+          {selectedJob.active_attempt?.error_message && (
+            <p className="production-notice is-error">{selectedJob.active_attempt.error_message}</p>
+          )}
+          <div className="production-events">
+            <h3>执行事件</h3>
+            {events.length === 0 ? <p className="production-empty">暂无事件记录。</p> : (
+              <ol>
+                {events.map(item => (
+                  <li key={item.cursor}>
+                    <time>{formatTime(item.created_at)}</time>
+                    <div><strong>{item.event_type}</strong><p>{item.message}</p></div>
+                  </li>
+                ))}
+              </ol>
+            )}
+          </div>
+        </section>
+      )}
+    </main>
+  );
+}
