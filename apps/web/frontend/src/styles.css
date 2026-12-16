@@ -1956,6 +1956,7 @@ button, input, select, textarea { color: var(--label-primary); }
   display: grid; gap: .75rem; padding: .9rem; border: 1px solid var(--line);
   border-radius: .65rem; background: #192129;
 }
+.publisher-queue-list { display: grid; gap: .75rem; }
 .review-approval-blockers {
   padding: .7rem .8rem; border: 1px solid #665438; border-radius: .5rem; background: #30291f; color: var(--warning);
 }
