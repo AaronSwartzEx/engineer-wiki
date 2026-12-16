@@ -790,7 +790,7 @@ def test_publisher_discovers_minimal_approved_candidate_without_review_or_raw_ac
     assert service.list_publishable_candidates(publisher) == []
 
 
-def test_review_and_publish_require_separate_explicit_roles(tmp_path):
+def test_review_and_publish_require_separate_explicit_roles(tmp_path, monkeypatch):
     store, kb, actor, _, _, snapshot_service, _ = _setup(tmp_path)
     created = _make_candidate(
         tmp_path, store, kb, actor, snapshot_service,
@@ -816,6 +816,11 @@ def test_review_and_publish_require_separate_explicit_roles(tmp_path):
 
     service = PublicationService(store, tmp_path, kb)
     approval = _approve(service, created["candidate"]["candidate_id"], reviewer)
+
+    def fail_if_candidate_bundle_is_loaded(_candidate_id):
+        pytest.fail("A Reviewer without kb.publish must be rejected before Candidate artifacts are loaded.")
+
+    monkeypatch.setattr(service, "_load_candidate_bundle", fail_if_candidate_bundle_is_loaded)
     with pytest.raises(AuthorizationDenied):
         service.publish(
             created["candidate"]["candidate_id"],
@@ -829,6 +834,10 @@ def test_review_and_publish_require_separate_explicit_roles(tmp_path):
                 reason="Reviewer cannot publish",
             ),
         )
+    monkeypatch.setattr(
+        service, "_load_candidate_bundle",
+        PublicationService._load_candidate_bundle.__get__(service),
+    )
     published = service.publish(
         created["candidate"]["candidate_id"],
         publisher,
