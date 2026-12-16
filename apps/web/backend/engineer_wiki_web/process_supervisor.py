@@ -93,8 +93,16 @@ class ProductionProcessSupervisor:
             return False
 
         same = self._same_process(pid, start_time)
-        if same is False or same is True and os.getpgid(pid) != group_id:
+        if same is False:
             return False
+        if same is True:
+            try:
+                if os.getpgid(pid) != group_id:
+                    return False
+            except ProcessLookupError:
+                same = None
+            except OSError:
+                return False
         if same is None and not self._group_exists(group_id):
             return True
         if not self._group_active(group_id):
@@ -175,7 +183,10 @@ class ProductionProcessSupervisor:
             return False
 
         worker = workers[0]
-        if not self._stop_record(worker):
+        try:
+            if not self._stop_record(worker):
+                return False
+        except (psutil.Error, OSError):
             return False
         self.jobs.mark_attempt_process_stopped(
             attempt_id,
@@ -195,7 +206,10 @@ class ProductionProcessSupervisor:
         except Exception:
             return False
         for agent in agents:
-            if not self._stop_record(agent):
+            try:
+                if not self._stop_record(agent):
+                    return False
+            except (psutil.Error, OSError):
                 return False
             self.jobs.mark_attempt_process_stopped(
                 attempt_id,
