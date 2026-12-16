@@ -616,6 +616,8 @@ export interface CreateProductionJobPayload {
   knowledge_base_id: string;
   operation: 'ingest' | 'update';
   request: { goal: string; selected_paths: string[] };
+  expected_base_snapshot_id?: string;
+  expected_base_release_sequence?: number;
 }
 
 export async function createProductionJob(
