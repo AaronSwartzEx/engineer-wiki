@@ -19,6 +19,7 @@ import {
 } from './api';
 import type {
   CandidateDecision,
+  ReleaseRecord,
   ReviewCandidateDetail,
   ReviewCandidateSummary,
   ReviewFinding,
@@ -230,7 +231,8 @@ export default function ReviewCenter({ knowledgeBaseId }: { knowledgeBaseId: str
   const aiFindings = findings(aiReport);
   const candidate = detail?.candidate;
   const visibilityMode = textValue(detail?.visibility_manifest?.visibility_mode, '');
-  const targetScope = visibilityMode === 'source_intersection' ? 'source_intersection' : 'kb_readers';
+  const targetScope: 'source_intersection' | 'kb_readers' = visibilityMode === 'source_intersection'
+    ? 'source_intersection' : 'kb_readers';
   const approval = [...(detail?.decisions ?? [])].reverse().find(item => item.decision === 'approve' && item.approval_id);
   const baseMatchesHead = !!candidate && !!head
     && head.current_snapshot_id === candidate.base_snapshot_id
