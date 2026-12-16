@@ -931,6 +931,10 @@ class ProductionWorker:
         reconciled = 0
         for intent in self.jobs.list_frozen_intents(limit=100):
             last_heartbeat = 0.0
+            process_identity = None
+            process_registered = False
+            release_safe = True
+            process_callbacks = {}
 
             def reconciliation_checkpoint():
                 nonlocal last_heartbeat
@@ -948,12 +952,49 @@ class ProductionWorker:
                     last_heartbeat = time.monotonic()
 
             try:
-                result = self._finalize_intent(intent, checkpoint=reconciliation_checkpoint)
+                if self.supervisor_managed:
+                    process_identity = ProductionProcessSupervisor.capture_current_process()
+                    self.jobs.register_reconciliation_process(
+                        intent["intent_id"],
+                        process_kind="reconciler",
+                        **process_identity,
+                    )
+                    process_registered = True
+
+                    def agent_started(
+                        pid: int, process_group_id: int | None, process_start_time: float,
+                    ) -> None:
+                        self.jobs.register_reconciliation_process(
+                            intent["intent_id"],
+                            process_kind="agent",
+                            pid=pid,
+                            process_group_id=process_group_id,
+                            process_start_time=process_start_time,
+                        )
+
+                    def agent_stopped(pid: int, process_start_time: float) -> None:
+                        self.jobs.mark_attempt_process_stopped(
+                            intent["attempt_id"],
+                            pid=pid,
+                            process_start_time=process_start_time,
+                        )
+
+                    process_callbacks = {
+                        "on_process_started": agent_started,
+                        "on_process_stopped": agent_stopped,
+                    }
+
+                result = self._finalize_intent(
+                    intent,
+                    checkpoint=reconciliation_checkpoint,
+                    process_callbacks=process_callbacks,
+                )
                 if not result.get("skipped"):
                     reconciled += 1
-            except (RunStateConflict, RunNotFound):
+            except (RunStateConflict, RunNotFound, QueryCancelled):
                 continue
-            except HostStopUnconfirmed:
+            except (HostStopUnconfirmed, KeyboardInterrupt):
+                release_safe = False
                 self.close()
                 raise
             except Exception as error:
@@ -961,6 +1002,32 @@ class ProductionWorker:
                     "Freeze Intent %s reconciliation deferred (%s)",
                     intent["intent_id"], type(error).__name__,
                 )
+            finally:
+                if process_registered and release_safe:
+                    try:
+                        self.jobs.release_reconciliation_process(
+                            intent["attempt_id"],
+                            pid=process_identity["pid"],
+                            process_start_time=process_identity["process_start_time"],
+                        )
+                        records = self.jobs.list_attempt_processes(
+                            intent["job_id"], intent["attempt_id"], active_only=False,
+                        )
+                        if any(
+                            item["process_kind"] == "worker"
+                            and item["pid"] == process_identity["pid"]
+                            and abs(
+                                item["process_start_time"]
+                                - process_identity["process_start_time"]
+                            ) <= 0.01
+                            for item in records
+                        ):
+                            self.jobs.release_attempt_processes(intent["attempt_id"])
+                    except Exception:
+                        logger.warning(
+                            "Freeze Intent %s: Reconciler 进程登记释放失败",
+                            intent["intent_id"],
+                        )
         return reconciled
 
     def run_once(self) -> dict | None:
