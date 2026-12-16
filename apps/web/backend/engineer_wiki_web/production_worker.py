@@ -890,6 +890,14 @@ class ProductionWorker:
                 nonlocal last_heartbeat
                 now = time.monotonic()
                 if now - last_heartbeat >= 5:
+                    current_job = self.jobs.get_job(
+                        intent["job_id"], owner_id=intent["owner_id"],
+                    )
+                    if (
+                        current_job.get("cancel_requested_at") is not None
+                        or current_job.get("status") not in {"freezing", "interrupted"}
+                    ):
+                        raise QueryCancelled()
                     self.jobs.announce_worker(self.worker_id)
                     last_heartbeat = time.monotonic()
 
