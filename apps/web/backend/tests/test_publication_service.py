@@ -410,7 +410,7 @@ def test_candidate_evidence_finding_includes_the_citing_markdown_statement(tmp_p
     created = _make_candidate(
         tmp_path, store, kb, actor, snapshot_service,
         key="evidence-statement",
-        content_text=statement + "\\n\\n" + footnote,
+        content_text=statement + "\n\n" + footnote,
         raw_evidence=True,
     )
 
