@@ -79,7 +79,7 @@ def _configure_git_workspace(tmp_path: Path, monkeypatch) -> tuple[Path, str]:
 
 def _configure_filesystem_workspace(
     tmp_path: Path, monkeypatch, *, include_file_sha256: bool,
- ) -> tuple[Path, str]:
+) -> tuple[Path, str]:
     _configure_project_root(tmp_path, monkeypatch)
     source = tmp_path / "raw" / "source-a"
     source.mkdir(parents=True)
