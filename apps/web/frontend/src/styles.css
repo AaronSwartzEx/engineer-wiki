@@ -2176,6 +2176,8 @@ button, input, select, textarea { color: var(--label-primary); }
 .production-submit:disabled, .production-cancel:disabled, .production-retry:disabled { opacity: .55; cursor: not-allowed; }
 .production-actions { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
 .production-retry { background: var(--accent-wash); color: var(--accent); }
+.production-supervisor-status { margin: 0; padding: .65rem .8rem; border: 1px solid var(--line); border-radius: 9px; color: var(--muted); background: var(--raised); font-size: .78rem; line-height: 1.5; }
+.production-supervisor-status span { margin-inline-start: .35rem; opacity: .8; }
 .production-cancel { background: transparent; color: var(--danger); }
 .production-notice { margin: 0; padding: .7rem .85rem; border: 1px solid var(--line); border-radius: 9px; color: var(--accent); background: var(--raised); font-size: .82rem; }
 .production-notice.is-error { color: var(--danger); }
