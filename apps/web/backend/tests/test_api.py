@@ -266,15 +266,16 @@ def test_reader_page_request_rejects_a_changed_snapshot(tmp_path, monkeypatch):
     from test_auth_helpers import authenticated_client
     client = authenticated_client(tmp_path)
     snapshot = client.get("/api/v1/knowledge-bases/demo/snapshot").json()
+    page_id = snapshot["pages"][0]["page_id"]
     page = client.get(
-        "/api/v1/knowledge-bases/demo/pages/index",
+        f"/api/v1/knowledge-bases/demo/pages/{page_id}",
         params={"snapshot_id": "sha256:" + "f" * 64},
     )
     assert page.status_code == 409
     assert page.json()["detail"]["code"] == "snapshot_changed"
 
     current = client.get(
-        "/api/v1/knowledge-bases/demo/pages/index",
+        f"/api/v1/knowledge-bases/demo/pages/{page_id}",
         params={"snapshot_id": snapshot["snapshot_id"]},
     )
     assert current.status_code == 200
@@ -283,7 +284,7 @@ def test_reader_page_request_rejects_a_changed_snapshot(tmp_path, monkeypatch):
     assert current.json()["release_sequence"] == snapshot["release_sequence"]
 
     stale_visibility = client.get(
-        "/api/v1/knowledge-bases/demo/pages/index",
+        f"/api/v1/knowledge-bases/demo/pages/{page_id}",
         params={
             "snapshot_id": snapshot["snapshot_id"],
             "visibility_manifest_id": "f" * 64,
