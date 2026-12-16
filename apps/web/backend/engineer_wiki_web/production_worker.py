@@ -1041,13 +1041,18 @@ class ProductionWorker:
                 dependency_manifest_id=frozen["dependency_manifest"]["dependency_manifest_id"],
                 visibility_manifest_id=frozen["visibility_manifest"]["visibility_manifest_id"],
             )
-            self._finalize_intent(
+            finalized = self._finalize_intent(
                 next(
                     item for item in self.jobs.list_frozen_intents(limit=100)
                     if item["intent_id"] == intent["intent_id"]
                 ),
                 checkpoint=control.checkpoint,
             )
+            if finalized.get("skipped"):
+                current = self.jobs.get_job(job["job_id"], owner_id=job["owner_id"])
+                if current["status"] == "cancel_requested":
+                    return self.jobs.acknowledge_cancel(**control.lease)
+                return current
             return self.jobs.get_job(job["job_id"], owner_id=job["owner_id"])
         except (HostStopUnconfirmed, KeyboardInterrupt):
             stopped = False
