@@ -405,7 +405,7 @@ def test_graph_endpoint_returns_reader_snapshot_relationships(tmp_path, monkeypa
     assert "cookie" in response.headers.get("vary", "").lower()
     body = response.json()
     assert body["snapshot_id"] == "snapshot-current"
-    assert body["visibility_manifest_id"
+    assert body["visibility_manifest_id"]
     assert body["release_sequence"] == 1
     assert body["total_pages"] == 2
     assert body["indexed_edge_count"] == 2
