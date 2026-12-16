@@ -675,6 +675,11 @@ export default function ReviewCenter({ knowledgeBaseId }: { knowledgeBaseId: str
                             value.criticality + ' (' + shortId(value.finding_id, 18) + ')',
                           ).join('、')}</small>
                         )}
+                        {item.ai_review_acknowledgements.length > 0 && (
+                          <small>AI Review 已逐项确认：{item.ai_review_acknowledgements.map(value =>
+                            shortId(value, 20),
+                          ).join('、')}</small>
+                        )}
                         {item.waivers.length > 0 && <ul className="review-waiver-history">
                           {item.waivers.map(waiver => <li key={waiver.finding_id}>
                             Waiver · {waiver.source_id} / {waiver.revision}：{waiver.reason}
