@@ -181,24 +181,25 @@ class ProductionProcessSupervisor:
     def stop_attempt(self, job_id: str, attempt_id: str) -> bool:
         """Stop the Worker first, then all ACP groups registered by its launch gate."""
         try:
-            records = self.jobs.list_attempt_processes(job_id, attempt_id, active_only=True)
+            records = self.jobs.list_attempt_processes(job_id, attempt_id, active_only=False)
         except Exception:
             return False
         workers = [item for item in records if item["process_kind"] == "worker"]
-        if len(workers) != 1:
+        if len(workers) != 1 or workers[0]["state"] not in {"active", "stopped"}:
             return False
 
         worker = workers[0]
-        try:
-            if not self._stop_record(worker):
+        if worker["state"] == "active":
+            try:
+                if not self._stop_record(worker):
+                    return False
+            except (psutil.Error, OSError):
                 return False
-        except (psutil.Error, OSError):
-            return False
-        self.jobs.mark_attempt_process_stopped(
-            attempt_id,
-            pid=worker["pid"],
-            process_start_time=worker["process_start_time"],
-        )
+            self.jobs.mark_attempt_process_stopped(
+                attempt_id,
+                pid=worker["pid"],
+                process_start_time=worker["process_start_time"],
+            )
 
         # The ACP launch gate writes its registry row before releasing the Agent.
         # Once the Worker is gone, no additional Agent can be launched.
