@@ -58,4 +58,4 @@ All writes use the existing authenticated session and CSRF protection. The UI do
 
 ## Current implementation boundary
 
-The first UI slice supports candidate inspection, report and Evidence coverage display, per-finding non-critical Evidence Waivers, AI finding acknowledgements, decision history, separate publication, and release-to-candidate navigation. It does not create a new Ingest / Update job from the Review Center; after request_changes, production is initiated through the existing production entry point and the original Candidate remains immutable.
+The Review Center supports candidate inspection, report and Evidence coverage display, per-finding non-critical Evidence Waivers, AI finding acknowledgements, decision history, separate publication, and release-to-candidate navigation. After `request_changes`, a reviewer with `kb.produce` can create a new Update Job directly from the original Candidate detail. The new Candidate is independent and re-enters the full validation / review flow; the original Candidate and its decision history remain immutable.
