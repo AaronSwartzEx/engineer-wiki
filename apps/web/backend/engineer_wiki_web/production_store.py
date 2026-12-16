@@ -1507,16 +1507,24 @@ class ProductionJobStore:
                     "该 Attempt 已有活动 Reconciler，拒绝并发接管。",
                     code="RECONCILER_ALREADY_ACTIVE",
                 )
-            connection.execute(
-                """INSERT INTO attempt_processes (
-                    process_id,attempt_id,process_kind,pid,process_group_id,
-                    process_start_time,state,created_at
-                ) VALUES (?,?,?,?,?,?,'active',?)""",
-                (
-                    process_id, intent["attempt_id"], process_kind, pid,
-                    process_group_id, float(process_start_time), now,
-                ),
-            )
+            try:
+                connection.execute(
+                    """INSERT INTO attempt_processes (
+                        process_id,attempt_id,process_kind,pid,process_group_id,
+                        process_start_time,state,created_at
+                    ) VALUES (?,?,?,?,?,?,'active',?)""",
+                    (
+                        process_id, intent["attempt_id"], process_kind, pid,
+                        process_group_id, float(process_start_time), now,
+                    ),
+                )
+            except sqlite3.IntegrityError as error:
+                if process_kind == "reconciler":
+                    raise RunStateConflict(
+                        "该 Attempt 已有活动 Reconciler，拒绝并发接管。",
+                        code="RECONCILER_ALREADY_ACTIVE",
+                    ) from error
+                raise
         return process_id
 
     def release_reconciliation_process(
