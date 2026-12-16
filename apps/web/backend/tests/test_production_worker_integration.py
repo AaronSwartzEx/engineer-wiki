@@ -166,7 +166,7 @@ def test_worker_recovers_frozen_candidate_and_delivers_once_with_blocked_source_
 
     with store._connection() as connection:
         frozen = connection.execute(
-            "SELECT intent_id,candidate_id,state FROM freeze_intents WHERE job_id=?",
+            "SELECT intent_id,attempt_id,candidate_id,state FROM freeze_intents WHERE job_id=?",
             (queued["job_id"],),
         ).fetchall()
         assert len(frozen) == 1
@@ -224,7 +224,7 @@ def test_worker_recovers_frozen_candidate_and_delivers_once_with_blocked_source_
     )
     assert restarted_worker.run_once() is None
     restarted_worker.close()
-    assert supervisors[0].calls == [(queued["job_id"], frozen[0]["intent_id"], True)]
+    assert supervisors[0].calls == [(queued["job_id"], frozen[0]["attempt_id"], True)]
 
     jobs = ProductionJobStore(store)
     delivered = jobs.get_job(queued["job_id"], owner_id=client._test_principal.principal_id)
