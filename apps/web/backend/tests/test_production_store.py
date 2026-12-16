@@ -155,7 +155,8 @@ def test_schema_v6_upgrade_adds_job_tables_without_rewriting_chat_data(tmp_path)
             "principal_permissions", "raw_source_grants", "principal_kb_roles", "audit_events",
             "auth_sessions", "auth_login_attempts", "users",
             "validation_reports", "candidates", "freeze_intents",
-            "job_events", "job_attempts", "production_jobs",
+            "job_events", "attempt_processes", "production_retry_requests",
+            "job_attempts", "production_jobs",
             "initial_import_requests", "release_events", "knowledge_base_heads",
             "snapshot_visibility_manifests", "snapshot_dependency_manifests", "snapshots",
         ):
@@ -173,8 +174,8 @@ def test_schema_v6_upgrade_adds_job_tables_without_rewriting_chat_data(tmp_path)
             )
         }
         assert {
-            "production_jobs", "job_attempts", "job_events",
-            "freeze_intents", "candidates", "validation_reports",
+            "production_jobs", "job_attempts", "job_events", "attempt_processes",
+            "production_retry_requests", "freeze_intents", "candidates", "validation_reports",
             "snapshots", "snapshot_dependency_manifests",
             "snapshot_visibility_manifests", "knowledge_base_heads",
             "release_events", "initial_import_requests", "review_rounds", "review_decisions",
