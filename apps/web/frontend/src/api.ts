@@ -689,6 +689,22 @@ export async function cancelProductionJob(jobId: string): Promise<ProductionJob>
   return await response.json() as ProductionJob;
 }
 
+export async function retryProductionJob(
+  jobId: string,
+  idempotencyKey: string,
+): Promise<ProductionJob> {
+  const response = await sessionFetch(
+    '/api/v1/production-jobs/' + encodeURIComponent(jobId) + '/retry',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idempotency_key: idempotencyKey }),
+    },
+  );
+  if (!response.ok) throw await readApiError(response);
+  return await response.json() as ProductionJob;
+}
+
 export type CandidateDecision = 'approve' | 'reject' | 'request_changes';
 
 export interface ReviewCandidateSummary {
