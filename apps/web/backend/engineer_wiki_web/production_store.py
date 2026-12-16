@@ -1433,7 +1433,12 @@ class ProductionJobStore:
                 )
                 connection.execute(
                     """UPDATE job_attempts SET status='interrupted',updated_at=?,
-                       lease_expires_at=NULL WHERE attempt_id=(
+                       lease_expires_at=NULL,
+                       error_message=COALESCE(
+                           error_message,
+                           'Worker Lease 已过期；必须由 Supervisor 确认旧 Worker / Agent 进程树停止。'
+                       )
+                       WHERE attempt_id=(
                            SELECT active_attempt_id FROM production_jobs WHERE job_id=?
                        )""",
                     (current, job_id),
