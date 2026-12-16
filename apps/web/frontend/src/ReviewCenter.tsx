@@ -230,7 +230,10 @@ export default function ReviewCenter({ knowledgeBaseId }: { knowledgeBaseId: str
         ?? nextCandidates[0]?.candidate_id ?? null);
     } catch (loadError) {
       if (loadError instanceof DOMException && loadError.name === 'AbortError') return;
-      if (!signal?.aborted) setError(loadError instanceof Error ? loadError.message : '无法加载审核数据');
+      if (!signal?.aborted) {
+        setAccessMode('review');
+        setError(loadError instanceof Error ? loadError.message : '无法加载审核数据');
+      }
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
