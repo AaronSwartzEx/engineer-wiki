@@ -171,6 +171,14 @@ def test_worker_recovers_frozen_candidate_and_delivers_once_with_blocked_source_
             (queued["job_id"],),
         ).fetchone()[0] == 0
 
+    jobs = ProductionJobStore(store)
+    assert jobs.interrupt_expired_leases(
+        now=datetime.now(timezone.utc) + timedelta(seconds=400),
+    ) == 1
+    assert jobs.get_job(
+        queued["job_id"], owner_id=client._test_principal.principal_id,
+    )["status"] == "interrupted"
+
     restarted_host = _FakeProductionHost()
     restarted_worker = ProductionWorker(
         tmp_path, store, restarted_host, "worker-after-restart", settings=settings,
@@ -254,6 +262,43 @@ def test_worker_recovers_frozen_candidate_and_delivers_once_with_blocked_source_
             (queued["job_id"],),
         ).fetchone()[0] == 1
 
+def test_reconciler_does_not_take_over_a_frozen_job_with_a_live_lease(
+    tmp_path, monkeypatch,
+):
+    _configure_workspace(tmp_path, monkeypatch)
+    client, queued = _create_job(tmp_path, monkeypatch)
+    store = RunStore.for_workspace(tmp_path)
+    settings = Settings.from_project()
+    host = _FakeProductionHost()
+
+    class _FreezeOnlyWorker(ProductionWorker):
+        def _finalize_intent(self, intent, *, checkpoint=None, process_callbacks=None):
+            raise RuntimeError("simulated stop after durable freeze")
+
+    first = _FreezeOnlyWorker(
+        tmp_path, store, host, "worker-freeze-owner", settings=settings,
+    )
+    first.run_once()
+    first.close()
+
+    class _MustNotReconcileWorker(ProductionWorker):
+        def _finalize_intent(self, intent, *, checkpoint=None, process_callbacks=None):
+            raise AssertionError("Reconciler must not preempt a live Lease")
+
+    second = _MustNotReconcileWorker(
+        tmp_path, store, host, "worker-concurrent-reconciler", settings=settings,
+    )
+    assert second.run_once() is None
+    second.close()
+
+    jobs = ProductionJobStore(store)
+    current = jobs.get_job(
+        queued["job_id"], owner_id=client._test_principal.principal_id,
+    )
+    assert current["status"] == "freezing"
+    assert host.review_calls == []
+
+
 def test_cancel_requested_after_candidate_freeze_is_acknowledged_and_aborts_intent(
     tmp_path, monkeypatch,
 ):
@@ -329,6 +374,7 @@ def test_retry_api_uses_supervisor_is_idempotent_and_audits_actor(
 
     monkeypatch.setattr(main_module, "ProductionProcessSupervisor", _supervisor_factory)
     store = RunStore.for_workspace(tmp_path)
+    monkeypatch.setattr(main_module, "_load_run_store", lambda settings: store)
     jobs = ProductionJobStore(store)
     claimed = jobs.claim_next_job("worker-api-retry", lease_seconds=5)
     lease = {
@@ -401,6 +447,7 @@ def test_cancel_api_uses_supervisor_for_interrupted_attempt(
 
     monkeypatch.setattr(main_module, "ProductionProcessSupervisor", _supervisor_factory)
     store = RunStore.for_workspace(tmp_path)
+    monkeypatch.setattr(main_module, "_load_run_store", lambda settings: store)
     jobs = ProductionJobStore(store)
     claimed = jobs.claim_next_job("worker-api-cancel", lease_seconds=5)
     lease = {
