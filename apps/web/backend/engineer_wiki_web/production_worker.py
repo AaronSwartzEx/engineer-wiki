@@ -952,8 +952,34 @@ class ProductionWorker:
                     last_heartbeat = time.monotonic()
 
             try:
+                if intent.get("cancel_requested_at") is not None:
+                    continue
                 if self.supervisor_managed:
                     process_identity = ProductionProcessSupervisor.capture_current_process()
+                    existing_processes = self.jobs.list_attempt_processes(
+                        intent["job_id"], intent["attempt_id"], active_only=True,
+                    )
+                    if any(
+                        item["process_kind"] in {"worker", "reconciler"}
+                        and item["pid"] == process_identity["pid"]
+                        and abs(
+                            item["process_start_time"]
+                            - process_identity["process_start_time"]
+                        ) <= 0.01
+                        for item in existing_processes
+                    ):
+                        self.close()
+                        raise HostStopUnconfirmed(
+                            "当前 Worker 仍属于待恢复 Attempt；先退出，再由新 Worker 接管 Reconciler。"
+                        )
+                    if not ProductionProcessSupervisor(self.store).stop_attempt(
+                        intent["job_id"], intent["attempt_id"],
+                    ):
+                        logger.warning(
+                            "Freeze Intent %s: 旧 Worker / Agent 进程停止未确认，暂缓 Reconcile",
+                            intent["intent_id"],
+                        )
+                        continue
                     self.jobs.register_reconciliation_process(
                         intent["intent_id"],
                         process_kind="reconciler",
