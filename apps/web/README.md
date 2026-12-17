@@ -155,6 +155,10 @@ python -m uvicorn engineer_wiki_web.main:app --host 127.0.0.1 --port 8000 --prox
 
 本次 Run Store schema v15 新增 `auth_login_rate_limits` 持久化客户端和全局额度，原有账号、会话与组合限流记录继续保留。升级前停止 API 与 Worker 并备份数据库。
 
+### 账号会话续期
+
+每次认证都从 SQLite 检查账号是否启用、会话是否撤销，以及空闲 / 绝对过期时间，不缓存认证状态。账号会话空闲有效期为 12 小时，绝对有效期为 30 天。普通读取不获取写锁；距离上次持久化 Touch 达到 60 秒时，才在短写事务中重新检查有效性并更新 `last_seen_at` 与 `idle_expires_at`，且不超过绝对到期时间。并发请求共享同一持久化窗口，不依赖单进程内存。空闲时间以最近一次持久化 Touch 为准，因此实际最后一次活动可能比记录晚不足 60 秒（会话最多提前不足 60 秒空闲过期）；撤销、停用与绝对过期仍实时校验。本次无需数据库迁移，继续使用 schema v15。
+
 ## 开发与验收
 
 后端使用 Python / FastAPI / SQLite；前端使用 React / TypeScript / Vite。

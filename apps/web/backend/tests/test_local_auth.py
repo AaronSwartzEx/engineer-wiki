@@ -1,8 +1,9 @@
 import hashlib
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from threading import Event
+from threading import Barrier, Event
 from types import SimpleNamespace
 
 import pytest
@@ -385,6 +386,224 @@ def test_login_fails_closed_when_rate_limit_store_is_unavailable(tmp_path, monke
     assert response.status_code == 503
     assert response.json()["detail"]["code"] == "RUN_STORE_UNAVAILABLE"
     assert "set-cookie" not in response.headers
+
+
+@pytest.fixture
+def session_clock(monkeypatch):
+    class Clock(datetime):
+        instant = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.instant
+
+    monkeypatch.setattr(local_auth, "datetime", Clock)
+    return Clock
+
+
+def _session_times(store, token):
+    with sqlite3.connect(store.database_path) as connection:
+        return connection.execute(
+            """SELECT last_seen_at,idle_expires_at,absolute_expires_at
+               FROM auth_sessions WHERE token_hash=?""",
+            (hashlib.sha256(token.encode()).hexdigest(),),
+        ).fetchone()
+
+
+def _trace_store(store, monkeypatch, statements):
+    connect = store._connect
+
+    def traced_connect():
+        connection = connect()
+        connection.set_trace_callback(statements.append)
+        return connection
+
+    monkeypatch.setattr(store, "_connect", traced_connect)
+
+
+def test_session_touch_window_avoids_writes_and_renews_at_boundary(tmp_path, monkeypatch, session_clock):
+    auth, user = _admin(tmp_path)
+    token = auth.authenticate("wiki.admin", "correct horse battery staple", "local").session_token
+    original = _session_times(auth.run_store, token)
+    statements = []
+    _trace_store(auth.run_store, monkeypatch, statements)
+
+    for _ in range(59):
+        session_clock.instant += timedelta(seconds=1)
+        assert auth.get_session(token)["user_id"] == user["user_id"]
+        assert auth.get_session("unknown-token") is None
+    assert not any("BEGIN IMMEDIATE" in sql or sql.startswith("UPDATE auth_sessions") for sql in statements)
+    assert _session_times(auth.run_store, token) == original
+
+    session_clock.instant += timedelta(seconds=1)
+    assert auth.get_session(token)["user_id"] == user["user_id"]
+    updated = _session_times(auth.run_store, token)
+    assert updated == (
+        "2026-01-01T00:01:00.000Z", "2026-01-01T12:01:00.000Z", original[2],
+    )
+    for _ in range(20):
+        assert auth.get_session(token)
+    assert sum(sql.startswith("BEGIN IMMEDIATE") for sql in statements) == 1
+    assert sum(sql.startswith("UPDATE auth_sessions") for sql in statements) == 1
+
+
+def test_recent_session_read_does_not_wait_for_reserved_write_lock(tmp_path, session_clock):
+    auth, _ = _admin(tmp_path)
+    token = auth.authenticate("wiki.admin", "correct horse battery staple", "local").session_token
+    reader = LocalAuthStore(RunStore(auth.run_store.database_path))
+
+    with auth.run_store._transaction():
+        # A rollback journal RESERVED lock permits reads but not another
+        # BEGIN IMMEDIATE. A recent session must finish while this lock is held.
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            pending = executor.submit(reader.get_session, token)
+            assert pending.result(timeout=2) is not None
+
+
+def test_concurrent_session_touches_share_one_persisted_window(tmp_path, monkeypatch, session_clock):
+    auth, _ = _admin(tmp_path)
+    token = auth.authenticate("wiki.admin", "correct horse battery staple", "local").session_token
+    session_clock.instant += timedelta(minutes=1)
+    readers = [LocalAuthStore(RunStore(auth.run_store.database_path)) for _ in range(6)]
+    ready = Barrier(len(readers))
+    statements = []
+
+    def synchronized_transaction(transaction):
+        @contextmanager
+        def synchronized():
+            # All readers have observed an overdue session before any can
+            # obtain the write lock. Rechecking under that lock is essential.
+            ready.wait(timeout=10)
+            with transaction() as connection:
+                yield connection
+        return synchronized
+
+    for reader in readers:
+        store = reader.run_store
+        _trace_store(store, monkeypatch, statements)
+        monkeypatch.setattr(store, "_transaction", synchronized_transaction(store._transaction))
+
+    with ThreadPoolExecutor(max_workers=len(readers)) as executor:
+        results = list(executor.map(lambda reader: reader.get_session(token), readers))
+    assert all(result is not None for result in results)
+    assert sum(sql.startswith("UPDATE auth_sessions") for sql in statements) == 1
+    assert _session_times(auth.run_store, token)[0] == "2026-01-01T00:01:00.000Z"
+
+    # Subsequently even these independent stores can use the read-only path.
+    assert all(reader.get_session(token) for reader in readers)
+    assert sum(sql.startswith("BEGIN IMMEDIATE") for sql in statements) == len(readers)
+
+
+@pytest.mark.parametrize("change", ["revoke", "disable", "idle_expire", "absolute_expire"])
+def test_overdue_touch_revalidates_session_after_acquiring_write_lock(
+    tmp_path, monkeypatch, session_clock, change,
+):
+    auth, _ = _admin(tmp_path)
+    token = auth.authenticate("wiki.admin", "correct horse battery staple", "local").session_token
+    other = LocalAuthStore(RunStore(auth.run_store.database_path))
+    original = _session_times(auth.run_store, token)
+    session_clock.instant += timedelta(minutes=1)
+    transaction = auth.run_store._transaction
+
+    @contextmanager
+    def racing_transaction():
+        # Make an invalidating change after the read-only lookup but before
+        # the overdue touch obtains its write lock.
+        if change == "revoke":
+            other.revoke_session(token)
+        else:
+            with other.run_store._transaction() as connection:
+                if change == "disable":
+                    connection.execute("UPDATE users SET enabled=0")
+                elif change == "idle_expire":
+                    connection.execute("UPDATE auth_sessions SET idle_expires_at='2026-01-01T00:01:00.000Z'")
+                else:
+                    connection.execute("UPDATE auth_sessions SET absolute_expires_at='2026-01-01T00:01:00.000Z'")
+        with transaction() as connection:
+            yield connection
+
+    monkeypatch.setattr(auth.run_store, "_transaction", racing_transaction)
+    statements = []
+    _trace_store(auth.run_store, monkeypatch, statements)
+    assert auth.get_session(token) is None
+    assert not any(sql.startswith("UPDATE auth_sessions") for sql in statements)
+    assert _session_times(auth.run_store, token)[0] == original[0]
+
+
+@pytest.mark.parametrize("change", ["revoke", "disable", "idle_expire", "absolute_expire"])
+def test_recent_session_checks_current_account_and_expiry_without_write(
+    tmp_path, monkeypatch, session_clock, change,
+):
+    auth, _ = _admin(tmp_path)
+    token = auth.authenticate("wiki.admin", "correct horse battery staple", "local").session_token
+    session_clock.instant += timedelta(seconds=30)
+    if change == "revoke":
+        auth.revoke_session(token)
+    else:
+        with auth.run_store._transaction() as connection:
+            if change == "disable":
+                connection.execute("UPDATE users SET enabled=0")
+            else:
+                column = "idle_expires_at" if change == "idle_expire" else "absolute_expires_at"
+                connection.execute(f"UPDATE auth_sessions SET {column}='2026-01-01T00:00:30.000Z'")
+    statements = []
+    _trace_store(auth.run_store, monkeypatch, statements)
+    assert auth.get_session(token) is None
+    assert not any("BEGIN IMMEDIATE" in sql or sql.startswith("UPDATE auth_sessions") for sql in statements)
+
+
+def test_session_expiry_while_waiting_for_touch_lock(tmp_path, monkeypatch, session_clock):
+    auth, _ = _admin(tmp_path)
+    token = auth.authenticate("wiki.admin", "correct horse battery staple", "local").session_token
+    original = _session_times(auth.run_store, token)
+    session_clock.instant += timedelta(minutes=1)
+    transaction = auth.run_store._transaction
+
+    @contextmanager
+    def delayed_transaction():
+        with transaction() as connection:
+            session_clock.instant += timedelta(hours=12)
+            yield connection
+
+    monkeypatch.setattr(auth.run_store, "_transaction", delayed_transaction)
+    assert auth.get_session(token) is None
+    assert _session_times(auth.run_store, token) == original
+
+
+def test_skipped_touch_does_not_extend_persisted_idle_deadline(tmp_path, session_clock):
+    auth, _ = _admin(tmp_path)
+    token = auth.authenticate("wiki.admin", "correct horse battery staple", "local").session_token
+    original = _session_times(auth.run_store, token)
+    session_clock.instant += timedelta(seconds=59)
+    assert auth.get_session(token)
+    assert _session_times(auth.run_store, token) == original
+    session_clock.instant += timedelta(hours=12, seconds=-59)
+    assert auth.get_session(token) is None
+    assert _session_times(auth.run_store, token) == original
+
+
+def test_session_touch_caps_absolute_expiry_and_survives_backup_restore(tmp_path, session_clock):
+    auth, _ = _admin(tmp_path)
+    token = auth.authenticate("wiki.admin", "correct horse battery staple", "local").session_token
+    with auth.run_store._transaction() as connection:
+        connection.execute("UPDATE auth_sessions SET absolute_expires_at='2026-01-01T00:01:30.000Z'")
+    session_clock.instant += timedelta(minutes=1)
+    assert auth.get_session(token)
+    assert _session_times(auth.run_store, token) == (
+        "2026-01-01T00:01:00.000Z", "2026-01-01T00:01:30.000Z", "2026-01-01T00:01:30.000Z",
+    )
+    backup = tmp_path / "backup.sqlite3"
+    with sqlite3.connect(auth.run_store.database_path) as source, sqlite3.connect(backup) as target:
+        source.backup(target)
+    restored = LocalAuthStore(RunStore(backup))
+    session_clock.instant += timedelta(seconds=29)
+    assert restored.get_session(token)
+    assert _session_times(restored.run_store, token) == _session_times(auth.run_store, token)
+    session_clock.instant += timedelta(seconds=1)
+    assert restored.get_session(token) is None
+    with sqlite3.connect(backup) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 15
+        assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
 
 
 def test_auth_session_expires_after_idle_timeout(tmp_path):

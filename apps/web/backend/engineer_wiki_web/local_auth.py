@@ -21,6 +21,7 @@ _USERNAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{2,63}$")
 _MIN_PASSWORD_LENGTH = 12
 _MAX_PASSWORD_LENGTH = 1024
 _IDLE_TTL = timedelta(hours=12)
+_SESSION_TOUCH_INTERVAL = timedelta(minutes=1)
 _ABSOLUTE_TTL = timedelta(days=30)
 _LOGIN_WINDOW = timedelta(minutes=15)
 _MAX_LOGIN_FAILURES = 10
@@ -477,29 +478,55 @@ class LocalAuthStore:
             public_user = self._public_user(current)
         return AuthenticatedSession(session_token, csrf_token, public_user)
 
+    @staticmethod
+    def _read_session(connection: sqlite3.Connection, digest: str) -> sqlite3.Row | None:
+        return connection.execute(
+            """SELECT s.session_id,u.user_id,u.username,u.display_name,u.is_admin,
+                      u.enabled,u.created_at,u.last_login_at,s.last_seen_at,
+                      s.idle_expires_at,s.absolute_expires_at
+               FROM auth_sessions s JOIN users u ON u.user_id=s.user_id
+               WHERE s.token_hash=? AND s.revoked_at IS NULL AND u.enabled=1""",
+            (digest,),
+        ).fetchone()
+
+    @staticmethod
+    def _session_is_active(row: sqlite3.Row, now: datetime) -> bool:
+        timestamp = _timestamp(now)
+        return row["idle_expires_at"] > timestamp and row["absolute_expires_at"] > timestamp
+
+    @staticmethod
+    def _session_touch_due(row: sqlite3.Row, now: datetime) -> bool:
+        return row["last_seen_at"] <= _timestamp(now - _SESSION_TOUCH_INTERVAL)
+
     def get_session(self, token: str | None) -> dict[str, Any] | None:
         if not token or len(token) > 256:
             return None
         digest = self._digest(token)
+        # No cache: even within the touch interval every request reads the
+        # current session and account state, without acquiring a write lock.
+        with self.run_store._connection() as connection:
+            row = self._read_session(connection, digest)
         now = datetime.now(timezone.utc)
-        timestamp = _timestamp(now)
+        if row is None or not self._session_is_active(row, now):
+            return None
+        if not self._session_touch_due(row, now):
+            return self._public_user(row)
+
+        # Release the read connection before acquiring the write lock. Re-read
+        # under that lock: a concurrent touch, revoke, account disable or
+        # expiry while waiting must not be overwritten by the earlier result.
         with self.run_store._transaction() as connection:
-            row = connection.execute(
-                """SELECT s.session_id,s.user_id,u.user_id,u.username,u.display_name,u.is_admin,
-                          u.enabled,u.created_at,u.last_login_at,s.absolute_expires_at
-                   FROM auth_sessions s JOIN users u ON u.user_id=s.user_id
-                   WHERE s.token_hash=? AND s.revoked_at IS NULL
-                     AND s.idle_expires_at>? AND s.absolute_expires_at>? AND u.enabled=1""",
-                (digest, timestamp, timestamp),
-            ).fetchone()
-            if row is None:
+            row = self._read_session(connection, digest)
+            now = datetime.now(timezone.utc)
+            if row is None or not self._session_is_active(row, now):
                 return None
-            idle_expiry = min(now + _IDLE_TTL,
-                              datetime.fromisoformat(row["absolute_expires_at"].replace("Z", "+00:00")))
-            connection.execute(
-                "UPDATE auth_sessions SET last_seen_at=?,idle_expires_at=? WHERE session_id=?",
-                (timestamp, _timestamp(idle_expiry), row["session_id"]),
-            )
+            if self._session_touch_due(row, now):
+                idle_expiry = min(now + _IDLE_TTL,
+                                  datetime.fromisoformat(row["absolute_expires_at"].replace("Z", "+00:00")))
+                connection.execute(
+                    "UPDATE auth_sessions SET last_seen_at=?,idle_expires_at=? WHERE session_id=?",
+                    (_timestamp(now), _timestamp(idle_expiry), row["session_id"]),
+                )
             return self._public_user(row)
 
     def resolve_principal(self, token: str | None):
