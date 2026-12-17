@@ -153,7 +153,7 @@ def test_schema_v6_upgrade_adds_job_tables_without_rewriting_chat_data(tmp_path)
         for table in (
             "review_decisions", "review_rounds",
             "principal_permissions", "raw_source_grants", "principal_kb_roles", "audit_events",
-            "auth_sessions", "auth_login_attempts", "users",
+            "auth_sessions", "auth_login_attempts", "auth_login_rate_limits", "users",
             "validation_reports", "candidates", "freeze_intents",
             "job_events", "attempt_processes", "production_retry_requests",
             "job_attempts", "production_jobs",
@@ -167,7 +167,7 @@ def test_schema_v6_upgrade_adds_job_tables_without_rewriting_chat_data(tmp_path)
 
     assert upgraded.get_chat(chat["chat_id"])["snapshot_id"] == "a" * 64
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 14
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 15
         tables = {
             row[0] for row in connection.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'"
@@ -186,13 +186,14 @@ def test_schema_v13_migration_adds_process_supervisor_tables(tmp_path):
     database = tmp_path / "runs.sqlite3"
     RunStore(database)
     with sqlite3.connect(database) as connection:
+        connection.execute("DROP TABLE auth_login_rate_limits")
         connection.execute("DROP TABLE production_retry_requests")
         connection.execute("DROP TABLE attempt_processes")
         connection.execute("PRAGMA user_version=13")
 
     RunStore(database)
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 14
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 15
         tables = {
             row[0] for row in connection.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'"

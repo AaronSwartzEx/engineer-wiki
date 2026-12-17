@@ -122,14 +122,38 @@ Windows PowerShell：
 
 ## 运行边界与数据
 
-- 默认启动器仍仅监听 127.0.0.1。团队可使用同源 HTTPS 反向代理部署：构建 frontend/dist，代理 /api 到仅监听回环地址的 FastAPI，保留原始 Host、由可信代理设置 X-Forwarded-Proto=https，禁止直接暴露后端。Worker 与 SQLite 仍在同一服务端。
+- 默认启动器仅监听 127.0.0.1，并关闭 Uvicorn 的代理头解析（开发用 Vite 代理不是受信任的身份来源）。团队使用同源 HTTPS 反向代理时，应独立启动 FastAPI、构建 frontend/dist 并按下面的信任边界配置反向代理；Worker 与 SQLite 仍在同一服务端。
 - 浏览器匿名身份自动初始化；服务端 SQLite 保存独立 Query / DeepQuery 历史，所有会话、Run、事件、证据及追问按 owner_id 隔离。Cookie 使用 HttpOnly / SameSite=Lax，HTTPS 下使用 Secure 与 __Host- 前缀。HTTP 仅允许回环开发环境。浏览器身份默认 180 天，打开会话时续期；清除 Cookie、换浏览器或过期将失去旧历史访问权。
 - 匿名身份不是真实员工认证；同一浏览器配置共享身份。所有访问者仍共享 Wiki、Raw Source 配置及 Agent 的服务端权限。仅向受信任团队开放，并在部署层限制网络访问、保护服务账号与文件权限。
 - 管理员负责配置授权的 Markdown Wiki 目录和 DeepQuery Raw Sources。Reader / 普通 Chat 只消费 Markdown Wiki；DeepQuery Worker 只读取配置中明确授权的 Raw Source，并在固定 Revision 上按需搜索和读取代码、普通文本和 DOCX 文档，独立校验原始文件摘要与 Evidence Locator。Web 不负责生成或修改 Wiki，也不会自动扫描未授权目录。
 - Chat 回答中的 Footnotes / 脚注属于模型生成内容，若出现会默认折叠并标注“未经独立验证”；独立 `citations` 字段由 Web 校验页面是否属于当前快照，并单独显示为可点击 Wiki 页面入口。该校验只确认页面归属，不代表逐条事实已完成证据级验证。
-- Chat、回答和事件保存在 runtime/state/runs.sqlite3（schema v6）；搜索索引保存在 runtime/search-index，可随时重建。备份、恢复或升级前停止后端及 Worker。旧数据库升级要求见[架构说明](docs/architecture.md)。
+- Chat、回答和事件保存在 runtime/state/runs.sqlite3（schema v15）；搜索索引保存在 runtime/search-index，可随时重建。备份、恢复或升级前停止后端及 Worker。旧数据库升级要求见[架构说明](docs/architecture.md)。
 - POSIX 系统将搜索索引目录限制为 0700、数据库文件限制为 0600。Windows 的文件权限依赖配置工作区的 ACL，应用不会擅自重写 ACL；请确保工作区 ACL 仅授予预期用户。
 - 同一 Chat 绑定固定 Wiki 内容快照；刷新后快照变化应新建会话。
+
+### 登录限流与反向代理
+
+账号登录入口对每个通过请求格式和 Origin 检查的凭据尝试，在 Argon2 校验前原子占用 SQLite 中的额度：
+
+| 范围 | 默认额度 | 处理 |
+|---|---|---|
+| 用户名 + 客户端 | 15 分钟内 10 次失败或进行中的尝试 | 成功登录清除该组合；达到上限后至少阻止 5 分钟，且直到失败窗口结束 |
+| 客户端 | 1 分钟内 30 次获准校验 | 计入成功及失败的尝试；成功不重置 |
+| 全局（同一 Run Store） | 1 分钟内 120 次获准校验 | 跨用户名、客户端及共享同一 SQLite 的 API 进程；成功不重置 |
+
+拒绝请求返回 HTTP 429 / `LOGIN_RATE_LIMITED`，`Retry-After` 指示剩余等待秒数；拒绝不会延长窗口或触发密码哈希。聚合窗口从首个获准请求开始，不是滑动窗口。已有认证会话不受登录限流影响；部署在共享 NAT / 代理后的用户可能共享客户端额度。全局额度饱和时，新登录（包括使用同一认证方法的管理 CLI）也会暂时受限，因此应同时在反向代理层限制请求速率和并发；此机制不是完整的 DDoS 防御。
+
+应用仅使用 ASGI server 已解析的 `request.client.host`，不读取 `X-Forwarded-For`、`Forwarded` 或 `X-Real-IP` 作为客户端身份。远程部署必须显式配置代理信任边界，例如单跳、与后端同机的可信代理：
+
+~~~bash
+python -m uvicorn engineer_wiki_web.main:app --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips 127.0.0.1
+~~~
+
+- 仅允许可信代理访问后端端口；不要使用 `--forwarded-allow-ips '*'`，不要将 API 端口直接暴露给用户。
+- 代理必须**覆盖**来自外部请求的 `X-Forwarded-For` 和 `X-Forwarded-Proto`，使用其实际连接对端 IP 与 HTTPS 协议；保留原始 Host。清除不使用的客户端身份头。多跳代理需另行建立并验证完整信任链，不可直接沿用单跳配置。
+- 直接访问或不需要代理头的部署应显式使用 `--no-proxy-headers`。未正确转发客户端 IP 时，同一个代理后的用户将共享限额，而不是信任未经验证的请求头。
+
+本次 Run Store schema v15 新增 `auth_login_rate_limits` 持久化客户端和全局额度，原有账号、会话与组合限流记录继续保留。升级前停止 API 与 Worker 并备份数据库。
 
 ## 开发与验收
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import secrets
 import sqlite3
@@ -23,6 +24,9 @@ _IDLE_TTL = timedelta(hours=12)
 _ABSOLUTE_TTL = timedelta(days=30)
 _LOGIN_WINDOW = timedelta(minutes=15)
 _MAX_LOGIN_FAILURES = 10
+_LOGIN_ADMISSION_WINDOW = timedelta(minutes=1)
+_MAX_CLIENT_LOGIN_ATTEMPTS = 30
+_MAX_GLOBAL_LOGIN_ATTEMPTS = 120
 _PASSWORDS = PasswordHasher()
 _DUMMY_HASH = _PASSWORDS.hash(secrets.token_urlsafe(32))
 
@@ -101,7 +105,9 @@ class AuthenticationError(RuntimeError):
 
 
 class LoginRateLimited(AuthenticationError):
-    pass
+    def __init__(self, now: datetime, blocked_until: datetime) -> None:
+        super().__init__("登录次数过多，请稍后重试")
+        self.retry_after = max(1, math.ceil((blocked_until - now).total_seconds()))
 
 
 class LocalAuthStore:
@@ -339,66 +345,88 @@ class LocalAuthStore:
             )
             return self._public_user(updated)
 
-    def _check_throttle(self, connection: sqlite3.Connection, username_key: str, client_key: str, now: datetime) -> None:
-        row = connection.execute(
+    @staticmethod
+    def _reserve_login_attempt(
+        connection: sqlite3.Connection, username_key: str, client_key: str, now: datetime,
+    ) -> None:
+        """Atomically admit before password verification; no slow hash under the write lock.
+
+        Pair reservations count as failures until a successful login clears that pair.
+        Client and global budgets count all admitted attempts, including successful ones.
+        """
+        timestamp = _timestamp(now)
+        pair = connection.execute(
             """SELECT failure_count,window_started_at,blocked_until
                FROM auth_login_attempts WHERE username_key=? AND client_key=?""",
             (username_key, client_key),
         ).fetchone()
-        if row is None:
-            return
-        timestamp = _timestamp(now)
-        if row["blocked_until"] and row["blocked_until"] > timestamp:
-            raise LoginRateLimited("登录失败次数过多，请稍后重试")
-        try:
-            started = datetime.fromisoformat(row["window_started_at"].replace("Z", "+00:00"))
-        except (TypeError, ValueError):
-            return
-        if now - started < _LOGIN_WINDOW and row["failure_count"] >= _MAX_LOGIN_FAILURES:
-            raise LoginRateLimited("登录失败次数过多，请稍后重试")
+        count, started = 0, timestamp
+        deadlines = []
+        if pair is not None:
+            window_start = datetime.fromisoformat(pair["window_started_at"].replace("Z", "+00:00"))
+            window_end = window_start + _LOGIN_WINDOW
+            if now < window_end:
+                count, started = int(pair["failure_count"]), pair["window_started_at"]
+                if count >= _MAX_LOGIN_FAILURES:
+                    deadlines.append(window_end)
+            if pair["blocked_until"]:
+                blocked_until = datetime.fromisoformat(pair["blocked_until"].replace("Z", "+00:00"))
+                if now < blocked_until:
+                    deadlines.append(blocked_until)
 
-    def _record_failure(self, username_key: str, client_key: str) -> None:
-        now = datetime.now(timezone.utc)
-        timestamp = _timestamp(now)
-        with self.run_store._transaction() as connection:
-            stale_before = _timestamp(now - timedelta(days=1))
-            connection.execute("DELETE FROM auth_login_attempts WHERE updated_at<?", (stale_before,))
+        budgets = []
+        for scope, key, limit in (
+            ("client", client_key, _MAX_CLIENT_LOGIN_ATTEMPTS),
+            ("global", "", _MAX_GLOBAL_LOGIN_ATTEMPTS),
+        ):
             row = connection.execute(
-                """SELECT failure_count,window_started_at FROM auth_login_attempts
-                   WHERE username_key=? AND client_key=?""",
-                (username_key, client_key),
+                """SELECT attempt_count,window_expires_at FROM auth_login_rate_limits
+                   WHERE scope=? AND bucket_key=? AND window_expires_at>?""",
+                (scope, key, timestamp),
             ).fetchone()
-            if row is None:
-                count, started = 1, timestamp
-            else:
-                try:
-                    window_start = datetime.fromisoformat(row["window_started_at"].replace("Z", "+00:00"))
-                except (TypeError, ValueError):
-                    window_start = now - _LOGIN_WINDOW
-                if now - window_start >= _LOGIN_WINDOW:
-                    count, started = 1, timestamp
-                else:
-                    count, started = int(row["failure_count"]) + 1, row["window_started_at"]
-            blocked_until = _timestamp(now + timedelta(minutes=5)) if count >= _MAX_LOGIN_FAILURES else None
-            connection.execute(
-                """INSERT INTO auth_login_attempts
-                   (username_key,client_key,failure_count,window_started_at,blocked_until,updated_at)
-                   VALUES (?,?,?,?,?,?)
-                   ON CONFLICT(username_key,client_key) DO UPDATE SET
-                     failure_count=excluded.failure_count,
-                     window_started_at=excluded.window_started_at,
-                     blocked_until=excluded.blocked_until,
-                     updated_at=excluded.updated_at""",
-                (username_key, client_key, count, started, blocked_until, timestamp),
-            )
+            attempts = int(row["attempt_count"]) if row else 0
+            expires = row["window_expires_at"] if row else _timestamp(now + _LOGIN_ADMISSION_WINDOW)
+            if attempts >= limit:
+                deadlines.append(datetime.fromisoformat(expires.replace("Z", "+00:00")))
+            budgets.append((scope, key, attempts + 1, expires))
+
+        if deadlines:
+            raise LoginRateLimited(now, max(deadlines))
+
+        # Denials are read-only and must not perform stale-row maintenance.
+        connection.execute(
+            "DELETE FROM auth_login_rate_limits WHERE window_expires_at<=?", (timestamp,)
+        )
+        connection.execute(
+            "DELETE FROM auth_login_attempts WHERE updated_at<?",
+            (_timestamp(now - timedelta(days=1)),),
+        )
+        count += 1
+        blocked_until = _timestamp(now + timedelta(minutes=5)) if count >= _MAX_LOGIN_FAILURES else None
+        connection.execute(
+            """INSERT INTO auth_login_attempts
+               (username_key,client_key,failure_count,window_started_at,blocked_until,updated_at)
+               VALUES (?,?,?,?,?,?)
+               ON CONFLICT(username_key,client_key) DO UPDATE SET
+                 failure_count=excluded.failure_count,
+                 window_started_at=excluded.window_started_at,
+                 blocked_until=excluded.blocked_until,
+                 updated_at=excluded.updated_at""",
+            (username_key, client_key, count, started, blocked_until, timestamp),
+        )
+        connection.executemany(
+            """INSERT INTO auth_login_rate_limits(scope,bucket_key,attempt_count,window_expires_at)
+               VALUES (?,?,?,?) ON CONFLICT(scope,bucket_key) DO UPDATE SET
+               attempt_count=excluded.attempt_count,window_expires_at=excluded.window_expires_at""",
+            budgets,
+        )
 
     def authenticate(self, username: str, password: str, client_key: str) -> AuthenticatedSession:
         request = LoginRequest(username=username, password=password)
         username_key = self._username_key(request.username)
         client_digest = self._digest(client_key or "unknown")
-        now = datetime.now(timezone.utc)
-        with self.run_store._connection() as connection:
-            self._check_throttle(connection, username_key, client_digest, now)
+        with self.run_store._transaction() as connection:
+            self._reserve_login_attempt(connection, username_key, client_digest, datetime.now(timezone.utc))
             row = connection.execute(
                 "SELECT * FROM users WHERE username_key=?", (username_key,)
             ).fetchone()
@@ -409,7 +437,6 @@ class LocalAuthStore:
         except (VerifyMismatchError, VerificationError, InvalidHashError):
             verified = False
         if row is None or not row["enabled"] or not verified:
-            self._record_failure(username_key, client_digest)
             raise AuthenticationError("用户名或密码错误")
         replacement_hash = _PASSWORDS.hash(password) if _PASSWORDS.check_needs_rehash(encoded_hash) else None
 

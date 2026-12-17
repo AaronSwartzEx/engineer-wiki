@@ -48,7 +48,7 @@ def test_schema_v7_chat_sessions_survive_backup_and_restore(tmp_path: Path):
 
     with sqlite3.connect(backup) as connection:
         assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 14
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 15
 
     restored = RunStore(backup)
     reopened_chat = restored.get_chat(chat["chat_id"])
