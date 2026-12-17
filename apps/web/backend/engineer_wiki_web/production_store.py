@@ -428,7 +428,7 @@ class ProductionJobStore:
 
     def get_import_state(self, job_id: str, *, owner_id: str) -> dict:
         """Return the durable state of a platform-managed Import job."""
-        with self.run_store._connection() as connection:
+        with self.run_store._read_transaction() as connection:
             job = self._get_job_row(connection, job_id, owner_id)
             if job["operation"] != "import":
                 raise RunStateConflict("Job 不是平台 Import Job。", "IMPORT_JOB_INVALID")
@@ -585,10 +585,10 @@ class ProductionJobStore:
         if len(source_ids) != len(set(source_ids)):
             raise ValueError("raw_source_ids 不能包含重复 ID")
         source_ids.sort()
-        now_dt = _now()
-        now = _timestamp(now_dt)
-        expires = _timestamp(now_dt + timedelta(seconds=lease_seconds))
         with self.run_store._transaction() as connection:
+            now_dt = _now()
+            now = _timestamp(now_dt)
+            expires = _timestamp(now_dt + timedelta(seconds=lease_seconds))
             intent = connection.execute(
                 "SELECT * FROM freeze_intents WHERE intent_id=?",
                 (intent_id,),
@@ -801,7 +801,7 @@ class ProductionJobStore:
             return True
 
     def get_job(self, job_id: str, *, owner_id: str) -> dict:
-        with self.run_store._connection() as connection:
+        with self.run_store._read_transaction() as connection:
             row = self._get_job_row(connection, job_id, owner_id)
             return self._job_with_attempt(connection, row)
 
@@ -814,7 +814,7 @@ class ProductionJobStore:
     ) -> list[dict]:
         if not 1 <= limit <= 100:
             raise ValueError("limit 必须在 1 到 100 之间")
-        with self.run_store._connection() as connection:
+        with self.run_store._read_transaction() as connection:
             rows = connection.execute(
                 """SELECT * FROM production_jobs
                    WHERE owner_id=? AND knowledge_base_id=?
@@ -833,7 +833,7 @@ class ProductionJobStore:
     ) -> dict:
         if cursor < 0 or not 1 <= limit <= 500:
             raise ValueError("cursor 或 limit 超出允许范围")
-        with self.run_store._connection() as connection:
+        with self.run_store._read_transaction() as connection:
             self._get_job_row(connection, job_id, owner_id)
             rows = connection.execute(
                 """SELECT cursor,event_type,status,level,message,created_at
@@ -897,10 +897,10 @@ class ProductionJobStore:
             raise ValueError("worker_id 格式无效")
         if not 5 <= lease_seconds <= 3600:
             raise ValueError("lease_seconds 必须在 5 到 3600 秒之间")
-        now_dt = _now()
-        now = _timestamp(now_dt)
-        expires = _timestamp(now_dt + timedelta(seconds=lease_seconds))
         with self.run_store._transaction() as connection:
+            now_dt = _now()
+            now = _timestamp(now_dt)
+            expires = _timestamp(now_dt + timedelta(seconds=lease_seconds))
             row = connection.execute(
                 """SELECT j.* FROM production_jobs j
                    JOIN job_attempts a ON a.attempt_id=j.active_attempt_id
@@ -1008,10 +1008,10 @@ class ProductionJobStore:
     ) -> dict:
         if not 5 <= lease_seconds <= 3600:
             raise ValueError("lease_seconds 必须在 5 到 3600 秒之间")
-        now_dt = _now()
-        now = _timestamp(now_dt)
-        expires = _timestamp(now_dt + timedelta(seconds=lease_seconds))
         with self.run_store._transaction() as connection:
+            now_dt = _now()
+            now = _timestamp(now_dt)
+            expires = _timestamp(now_dt + timedelta(seconds=lease_seconds))
             self._require_lease(
                 connection,
                 job_id=job_id,
@@ -2133,7 +2133,7 @@ class ProductionJobStore:
         return [dict(row) for row in rows]
 
     def get_candidate(self, candidate_id: str, *, owner_id: str) -> dict:
-        with self.run_store._connection() as connection:
+        with self.run_store._read_transaction() as connection:
             row = connection.execute(
                 """SELECT c.* FROM candidates c
                    JOIN production_jobs j ON j.job_id=c.job_id

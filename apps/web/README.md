@@ -159,6 +159,48 @@ python -m uvicorn engineer_wiki_web.main:app --host 127.0.0.1 --port 8000 --prox
 
 每次认证都从 SQLite 检查账号是否启用、会话是否撤销，以及空闲 / 绝对过期时间，不缓存认证状态。账号会话空闲有效期为 12 小时，绝对有效期为 30 天。普通读取不获取写锁；距离上次持久化 Touch 达到 60 秒时，才在短写事务中重新检查有效性并更新 `last_seen_at` 与 `idle_expires_at`，且不超过绝对到期时间。并发请求共享同一持久化窗口，不依赖单进程内存。空闲时间以最近一次持久化 Touch 为准，因此实际最后一次活动可能比记录晚不足 60 秒（会话最多提前不足 60 秒空闲过期）；撤销、停用与绝对过期仍实时校验。本次无需数据库迁移，继续使用 schema v15。
 
+### SQLite 并发与数据库维护
+
+Run Store 默认沿用 SQLite 的 rollback journal（新库通常为 DELETE），不在 API 或 Worker 启动时自动切换持久化的 journal mode。支持管理员在满足版本和存储条件后离线启用 WAL。WAL 可让读事务与写事务并行，但同一数据库仍只有一个写者；不适合 SMB / NFS / 网络共享盘。[SQLite 官方 WAL 说明（含 WAL-reset 数据损坏问题）](https://sqlite.org/wal.html#the_wal_reset_bug)。因旧版 SQLite 存在 WAL-reset 竞态，程序仅允许已确认修复的上游版本（3.51.3+、3.44.6 系列修复版本或 3.50.7 系列修复版本）启用 / 打开 WAL；版本指 Python 实际链接的 SQLite 库，而不是系统 sqlite3 命令的版本。第三方更早版本的补丁无法自动识别，保守拒绝。
+
+- 单条查询使用短连接；Chat、DeepQuery 和 Production Job / Attempt / Candidate 等多表聚合读取使用短只读事务，避免同一次响应混合不同提交版本。原子领取、状态变更、事件和租约续期保持 `BEGIN IMMEDIATE`；在获取写锁后计算租约到期时间，避免锁等待消耗有效租期。
+- 所有 Run Store 连接启用外键约束、5 秒 busy timeout 与 FULL 同步级别，不对未知失败自动重放写操作。数据库压力或锁竞争仍可能造成暂时不可用；避免长事务和事务内模型、子进程、网络或大文件 I/O。
+- WAL 使用 SQLite 默认自动 checkpoint；不要在服务运行时手动删除 `runs.sqlite3-wal` 或 `runs.sqlite3-shm`，不要只复制主数据库作为备份。
+
+维护命令以当前 `config.yaml` 的 workspace_root 为准（也可在子命令前显式指定 `--workspace-root`）。检查运行库、模式和 schema：
+
+~~~bash
+python -m engineer_wiki_web.database_maintenance status
+~~~
+
+停止所有 API、Query / DeepQuery / Production Worker 和管理 CLI，确认没有外部 SQLite 连接。在受控、本地磁盘上的安全目录生成**新文件**备份（拒绝覆盖已有文件，校验 integrity_check / foreign_key_check）：
+
+~~~bash
+python -m engineer_wiki_web.database_maintenance backup runs.backup.sqlite3 --offline-confirmed
+~~~
+
+确认所有进程使用上述安全 SQLite 版本、数据库在同一台机器的本地文件系统、已完成备份与恢复演练后，可以启用 WAL；旧环境推荐保留 DELETE。
+
+~~~bash
+python -m engineer_wiki_web.database_maintenance journal-mode wal --offline-confirmed --local-filesystem-confirmed
+~~~
+
+如需回退，仍须先停止所有进程，并使用支持 WAL 的运行库：
+
+~~~bash
+python -m engineer_wiki_web.database_maintenance journal-mode delete --offline-confirmed
+~~~
+
+两个确认参数是管理员声明，不是自动检测进程或文件系统的保证。备份是独立 DELETE 模式的 SQLite 文件，**只包含数据库**，不包含 Wiki、Raw、Candidate / Snapshot artifacts 等文件。恢复前停止所有进程，备份当前完整 workspace 状态，将原数据库及相关 sidecar 文件整体移至安全留存目录，再将核验过的备份放回 `runtime/state/runs.sqlite3`；不要让旧 WAL / SHM 文件与恢复后的主文件混用。工作区的持久化 artifacts 需使用同一停机时间点的文件备份；恢复数据库和 artifacts 后再启动服务。备份文件和目录必须保持与原数据库同等级的访问权限，Windows 需配置 ACL。
+
+并发回归测试可在目标机器复跑：
+
+~~~bash
+python -m pytest -q -s apps/web/backend/tests/test_sqlite_concurrency.py
+~~~
+
+测试使用独立进程并发领取 Query / DeepQuery / Production 任务、写事件、续租并读取会话和任务快照，验证无重复领取、事件游标完整、Job/Attempt 一致和备份恢复。未经 WAL 修复的运行库跳过 WAL 实跑用例，仍执行 DELETE 和版本拒绝测试。无需 schema 迁移。
+
 ## 开发与验收
 
 后端使用 Python / FastAPI / SQLite；前端使用 React / TypeScript / Vite。
