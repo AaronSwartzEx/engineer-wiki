@@ -31,6 +31,8 @@ def test_full_launch_probes_before_starting_and_waits_for_its_own_worker(monkeyp
 
     def start(command, cwd, cleanup):
         nonlocal worker_id
+        if "uvicorn" in command:
+            assert "--no-proxy-headers" in command
         if "engineer_wiki_web.query_worker" in command:
             assert events == ["probe", "start", "start"]
             assert "--external-isolation-confirmed" not in command

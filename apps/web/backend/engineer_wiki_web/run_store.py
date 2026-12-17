@@ -139,9 +139,9 @@ class RunStore:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 version = int(connection.execute("PRAGMA user_version").fetchone()[0])
-                if version not in {0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14}:
+                if version not in {0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}:
                     raise RunStoreError(f"Run Store schema {version} 不支持直接升级；请先备份并使用 v3 版本升级")
-                if version not in {4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14}:
+                if version not in {4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}:
                     table = "runs_v4" if version == 3 else "runs"
                     connection.execute(f"""CREATE TABLE {table} (
                         run_id TEXT PRIMARY KEY, knowledge_base_id TEXT NOT NULL,
@@ -236,13 +236,16 @@ class RunStore:
                 if version < 14:
                     self._upgrade_production_supervisor(connection)
                     connection.execute("PRAGMA user_version=14")
+                if version < 15:
+                    self._upgrade_login_rate_limits(connection)
+                    connection.execute("PRAGMA user_version=15")
                 required = {
                     "runs", "run_events", "query_workers", "deepquery_workers",
                     "chat_sessions", "chat_turns", "browser_identities",
                     "production_jobs", "job_attempts", "job_events", "production_workers",
                     "attempt_processes", "production_retry_requests",
                     "freeze_intents", "candidates", "validation_reports",
-                    "users", "auth_sessions", "auth_login_attempts",
+                    "users", "auth_sessions", "auth_login_attempts", "auth_login_rate_limits",
                     "principal_kb_roles", "raw_source_grants",
                     "principal_permissions", "audit_events",
                     "snapshots", "snapshot_dependency_manifests",
@@ -259,6 +262,25 @@ class RunStore:
                 raise
             finally:
                 connection.execute("PRAGMA foreign_keys=ON")
+
+    @staticmethod
+    def _upgrade_login_rate_limits(connection: sqlite3.Connection) -> None:
+        """Persist aggregate login admission budgets across API processes."""
+        connection.execute("""CREATE TABLE IF NOT EXISTS auth_login_rate_limits (
+            scope TEXT NOT NULL CHECK (scope IN ('client','global')),
+            bucket_key TEXT NOT NULL,
+            attempt_count INTEGER NOT NULL CHECK (attempt_count >= 0),
+            window_expires_at TEXT NOT NULL,
+            PRIMARY KEY(scope,bucket_key)
+        )""")
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_auth_login_rate_limits_expires "
+            "ON auth_login_rate_limits(window_expires_at)"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_auth_login_attempts_updated_at "
+            "ON auth_login_attempts(updated_at)"
+        )
 
     @staticmethod
     def _upgrade_production_supervisor(connection: sqlite3.Connection) -> None:

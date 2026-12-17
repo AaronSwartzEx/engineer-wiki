@@ -162,7 +162,7 @@ def run(args: argparse.Namespace) -> None:
     with ExitStack() as cleanup:
         processes["Web API"] = _start([
             sys.executable, "-m", "uvicorn", "engineer_wiki_web.main:app",
-            "--host", HOST, "--port", str(API_PORT),
+            "--host", HOST, "--port", str(API_PORT), "--no-proxy-headers",
         ], project, cleanup)
         processes["Web 前端"] = _start([
             node, str(vite), "--host", HOST, "--port", str(args.frontend_port), "--strictPort",

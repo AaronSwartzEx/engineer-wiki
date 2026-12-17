@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import re
 import sqlite3
@@ -908,6 +909,17 @@ def _check_auth_csrf(request: Request, csrf_cookie_name: str) -> None:
         raise HTTPException(status_code=403, detail={"code": "CSRF_INVALID", "message": "CSRF 校验失败"})
 
 
+def _login_client_key(request: Request) -> str:
+    # ASGI server owns the proxy trust boundary. Never parse request headers here.
+    try:
+        address = ipaddress.ip_address(request.client.host) if request.client else None
+    except ValueError:
+        return "unknown"
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    return str(address) if address is not None else "unknown"
+
+
 @app.post("/api/v1/auth/login")
 def login(payload: LoginRequest, request: Request) -> Response:
     _check_auth_origin(request)
@@ -916,7 +928,7 @@ def login(payload: LoginRequest, request: Request) -> Response:
         auth_store = _auth_store()
         session = auth_store.authenticate(
             payload.username, payload.password,
-            request.client.host if request.client else "unknown",
+            _login_client_key(request),
         )
         previous_token = request.cookies.get(cookie_name)
         if previous_token and previous_token != session.session_token:
@@ -925,13 +937,15 @@ def login(payload: LoginRequest, request: Request) -> Response:
         raise HTTPException(
             status_code=429,
             detail={"code": "LOGIN_RATE_LIMITED", "message": str(error)},
-            headers={"Retry-After": "300"},
+            headers={"Retry-After": str(error.retry_after)},
         ) from error
     except AuthenticationError as error:
         raise HTTPException(
             status_code=401,
             detail={"code": "INVALID_CREDENTIALS", "message": "用户名或密码错误"},
         ) from error
+    except (RunStoreError, OSError, sqlite3.Error) as error:
+        raise _run_store_http_error(error) from error
     response = JSONResponse(
         {"authenticated": True, "user": session.user, "csrf_token": session.csrf_token},
         headers={"Cache-Control": "no-store"},
