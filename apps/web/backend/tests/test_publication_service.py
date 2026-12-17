@@ -686,7 +686,111 @@ def test_noncritical_unavailable_evidence_requires_current_raw_grant_and_explici
         service.get_candidate(created["candidate"]["candidate_id"], actor)
 
 
-def test_review_and_publish_require_separate_explicit_roles(tmp_path):
+
+def test_publisher_discovers_minimal_approved_candidate_without_review_or_raw_access(tmp_path, monkeypatch):
+    raw_sources = [{
+        "id": "source-a",
+        "adapter": "filesystem",
+        "location": "raw/source-a",
+    }]
+    store, kb, actor, _, acl, snapshot_service, _ = _setup(
+        tmp_path, raw_sources=raw_sources,
+    )
+    created = _make_candidate(
+        tmp_path, store, kb, actor, snapshot_service,
+        key="publisher-discovery", content_text="Publisher-only Candidate.", raw_evidence=True,
+    )
+
+    auth = LocalAuthStore(store)
+    reviewer_user = auth.create_user(
+        "wiki.discovery-reviewer", "correct horse battery staple",
+        actor_principal_id=actor.principal_id, reason="Publisher discovery test",
+    )
+    reviewer = Principal.from_user(reviewer_user)
+    acl.grant_role(
+        actor, reviewer_user["user_id"], "demo", "reviewer",
+        "Publisher discovery test",
+    )
+    acl.grant_raw_read(
+        actor, reviewer_user["user_id"], "demo", "source-a",
+        "Reviewer needs the Candidate Raw Evidence scope",
+    )
+
+    publisher_user = auth.create_user(
+        "wiki.discovery-publisher", "correct horse battery staple",
+        actor_principal_id=actor.principal_id, reason="Publisher discovery test",
+    )
+    publisher = Principal.from_user(publisher_user)
+    acl.grant_role(
+        actor, publisher_user["user_id"], "demo", "publisher",
+        "Publisher discovery test",
+    )
+
+    service = PublicationService(store, tmp_path, kb)
+    detail = service.get_candidate(created["candidate"]["candidate_id"], reviewer)
+    finding = detail["reports"]["source_verification"]["findings"][0]
+    approval = _approve(
+        service,
+        created["candidate"]["candidate_id"],
+        reviewer,
+        key="publisher-discovery-approval",
+        extra={
+            "evidence_classifications": [{
+                "finding_id": finding["finding_id"],
+                "criticality": "non_critical",
+            }],
+            "waivers": [{
+                "finding_id": finding["finding_id"],
+                "reason": "The exact historical filesystem revision is unavailable; retain its Raw scope.",
+            }],
+        },
+    )
+
+    assert acl.has_kb_permission(publisher, "demo", "kb.publish")
+    assert not acl.has_kb_permission(publisher, "demo", "kb.review")
+    assert not acl.has_raw_read(publisher, "demo", "source-a")
+
+    def fail_if_candidate_bundle_is_loaded(_candidate_id):
+        pytest.fail("Publisher discovery must not load Candidate artifacts, Evidence, or Raw manifests.")
+
+    monkeypatch.setattr(service, "_load_candidate_bundle", fail_if_candidate_bundle_is_loaded)
+    summaries = service.list_publishable_candidates(publisher)
+    assert len(summaries) == 1
+    summary = summaries[0]
+    assert set(summary) == {
+        "candidate_id",
+        "operation",
+        "status",
+        "base_snapshot_id",
+        "base_release_sequence",
+        "approval_id",
+        "approved_at",
+        "created_at",
+    }
+    assert summary["candidate_id"] == created["candidate"]["candidate_id"]
+    assert summary["status"] == "approved"
+    assert summary["approval_id"] == approval["approval_id"]
+    with pytest.raises(AuthorizationDenied):
+        service.get_candidate(summary["candidate_id"], publisher)
+
+    monkeypatch.setattr(service, "_load_candidate_bundle", PublicationService._load_candidate_bundle.__get__(service))
+    published = service.publish(
+        summary["candidate_id"],
+        publisher,
+        PublishRequest(
+            contract_version="1",
+            idempotency_key="publisher-discovery-publish",
+            approval_id=summary["approval_id"],
+            expected_current_snapshot_id=summary["base_snapshot_id"],
+            expected_current_release_sequence=summary["base_release_sequence"],
+            reason="Publish the independently approved Candidate.",
+        ),
+    )
+    assert published["head"]["release_sequence"] == 2
+    assert service.list_publishable_candidates(publisher) == []
+
+
+def test_review_and_publish_require_separate_explicit_roles(tmp_path, monkeypatch):
     store, kb, actor, _, _, snapshot_service, _ = _setup(tmp_path)
     created = _make_candidate(
         tmp_path, store, kb, actor, snapshot_service,
@@ -712,6 +816,11 @@ def test_review_and_publish_require_separate_explicit_roles(tmp_path):
 
     service = PublicationService(store, tmp_path, kb)
     approval = _approve(service, created["candidate"]["candidate_id"], reviewer)
+
+    def fail_if_candidate_bundle_is_loaded(_candidate_id):
+        pytest.fail("A Reviewer without kb.publish must be rejected before Candidate artifacts are loaded.")
+
+    monkeypatch.setattr(service, "_load_candidate_bundle", fail_if_candidate_bundle_is_loaded)
     with pytest.raises(AuthorizationDenied):
         service.publish(
             created["candidate"]["candidate_id"],
@@ -725,6 +834,10 @@ def test_review_and_publish_require_separate_explicit_roles(tmp_path):
                 reason="Reviewer cannot publish",
             ),
         )
+    monkeypatch.setattr(
+        service, "_load_candidate_bundle",
+        PublicationService._load_candidate_bundle.__get__(service),
+    )
     published = service.publish(
         created["candidate"]["candidate_id"],
         publisher,

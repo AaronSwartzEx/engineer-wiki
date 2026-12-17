@@ -67,11 +67,13 @@ export async function logout(): Promise<void> {
 
 export class ApiError extends Error {
   code?: string;
+  status?: number;
 
-  constructor(message: string, code?: string) {
+  constructor(message: string, code?: string, status?: number) {
     super(message);
     this.name = 'ApiError';
     this.code = code;
+    this.status = status;
   }
 }
 
@@ -135,12 +137,20 @@ async function readApiError(response: Response): Promise<ApiError> {
     const body = await response.json() as {
       detail?: { code?: string; message?: string } | string;
     };
-    if (typeof body.detail === 'string') return new ApiError(body.detail);
-    if (body.detail?.message) return new ApiError(body.detail.message, body.detail.code);
+    if (typeof body.detail === 'string') {
+      return new ApiError(body.detail, undefined, response.status);
+    }
+    if (body.detail && typeof body.detail === 'object') {
+      return new ApiError(
+        body.detail.message ?? ('请求失败：HTTP ' + response.status),
+        body.detail.code,
+        response.status,
+      );
+    }
   } catch {
     // Use the HTTP status below when the response is not JSON.
   }
-  return new ApiError('请求失败：HTTP ' + response.status);
+  return new ApiError('请求失败：HTTP ' + response.status, undefined, response.status);
 }
 
 export async function fetchKnowledgeBases(signal?: AbortSignal): Promise<KnowledgeBaseCatalog> {
@@ -731,6 +741,17 @@ export interface ReviewCandidateSummary {
   created_at: string;
 }
 
+export interface PublishableCandidateSummary {
+  candidate_id: string;
+  operation: 'ingest' | 'update' | 'import' | string;
+  status: 'approved';
+  base_snapshot_id: string;
+  base_release_sequence: number;
+  approval_id: string;
+  approved_at: string;
+  created_at: string;
+}
+
 export interface ReviewFinding {
   finding_id?: string;
   path?: string | null;
@@ -877,6 +898,18 @@ export async function fetchReviewCandidates(
   );
   if (!response.ok) throw await readApiError(response);
   return ((await response.json()) as { candidates: ReviewCandidateSummary[] }).candidates;
+}
+
+export async function fetchPublishableCandidates(
+  knowledgeBaseId: string,
+  signal?: AbortSignal,
+): Promise<PublishableCandidateSummary[]> {
+  const response = await sessionFetch(
+    '/api/v1/knowledge-bases/' + encodeURIComponent(knowledgeBaseId) + '/publishable-candidates?limit=100',
+    { signal, cache: 'no-store' },
+  );
+  if (!response.ok) throw await readApiError(response);
+  return ((await response.json()) as { candidates: PublishableCandidateSummary[] }).candidates;
 }
 
 export async function fetchReviewCandidate(

@@ -11,14 +11,17 @@ import {
   X,
 } from 'lucide-react';
 import {
+  ApiError,
   createProductionJob,
   fetchProductionJob,
+  fetchPublishableCandidates,
   fetchReleaseHistory,
   fetchReviewCandidate,
   fetchReviewCandidates,
   publishReviewCandidate,
   submitCandidateReviewDecision,
 } from './api';
+import PublisherQueue from './PublisherQueue';
 import type {
   CandidateDecision,
   ProductionJob,
@@ -145,6 +148,7 @@ function ReportCard({
 
 export default function ReviewCenter({ knowledgeBaseId }: { knowledgeBaseId: string }) {
   const [pane, setPane] = useState<Pane>('review');
+  const [accessMode, setAccessMode] = useState<'checking' | 'review' | 'publisher'>('checking');
   const [filter, setFilter] = useState<CandidateFilter>(() =>
     new URLSearchParams(window.location.search).has('candidate') ? 'all' : 'pending_review',
   );
@@ -184,11 +188,40 @@ export default function ReviewCenter({ knowledgeBaseId }: { knowledgeBaseId: str
     setLoading(true);
     setError(null);
     try {
-      const [nextCandidates, releaseHistory] = await Promise.all([
-        fetchReviewCandidates(knowledgeBaseId, signal),
-        fetchReleaseHistory(knowledgeBaseId, signal),
-      ]);
+      let nextCandidates: ReviewCandidateSummary[];
+      try {
+        nextCandidates = await fetchReviewCandidates(knowledgeBaseId, signal);
+      } catch (candidateError) {
+        if (
+          candidateError instanceof ApiError
+          && (candidateError.status === 403 || candidateError.code === 'PERMISSION_DENIED')
+        ) {
+          // A 403 on the review list is not sufficient to assume Publisher access:
+          // Candidate owners may still be allowed to open a directly linked detail.
+          try {
+            await fetchPublishableCandidates(knowledgeBaseId, signal);
+            if (!signal?.aborted) setAccessMode('publisher');
+            return;
+          } catch (publishError) {
+            if (publishError instanceof DOMException && publishError.name === 'AbortError') return;
+            if (
+              publishError instanceof ApiError
+              && (publishError.status === 403 || publishError.code === 'PERMISSION_DENIED')
+            ) {
+              if (!signal?.aborted) {
+                setAccessMode('review');
+                setError(candidateError.message);
+              }
+              return;
+            }
+            throw publishError;
+          }
+        }
+        throw candidateError;
+      }
+      const releaseHistory = await fetchReleaseHistory(knowledgeBaseId, signal);
       if (signal?.aborted) return;
+      setAccessMode('review');
       setCandidates(nextCandidates);
       setReleases(releaseHistory.releases);
       setHead(releaseHistory.head);
@@ -197,7 +230,10 @@ export default function ReviewCenter({ knowledgeBaseId }: { knowledgeBaseId: str
         ?? nextCandidates[0]?.candidate_id ?? null);
     } catch (loadError) {
       if (loadError instanceof DOMException && loadError.name === 'AbortError') return;
-      if (!signal?.aborted) setError(loadError instanceof Error ? loadError.message : '无法加载审核数据');
+      if (!signal?.aborted) {
+        setAccessMode('review');
+        setError(loadError instanceof Error ? loadError.message : '无法加载审核数据');
+      }
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
@@ -210,7 +246,7 @@ export default function ReviewCenter({ knowledgeBaseId }: { knowledgeBaseId: str
   }, [knowledgeBaseId]);
 
   useEffect(() => {
-    if (!selectedId) {
+    if (accessMode !== 'review' || !selectedId) {
       setDetail(null);
       return;
     }
@@ -255,7 +291,7 @@ export default function ReviewCenter({ knowledgeBaseId }: { knowledgeBaseId: str
         if (!controller.signal.aborted) setDetailLoading(false);
       });
     return () => controller.abort();
-  }, [selectedId, knowledgeBaseId, detailRevision]);
+  }, [selectedId, knowledgeBaseId, detailRevision, accessMode]);
 
   useEffect(() => {
     if (!reworkJob || reworkJobSourceCandidateId !== selectedId || !reworkJob.runner_available
@@ -599,6 +635,10 @@ export default function ReviewCenter({ knowledgeBaseId }: { knowledgeBaseId: str
   const operation = candidate ? operationLabel(candidate.operation) : '';
   const canReview = candidate?.status === 'pending_review';
   const canPublish = candidate?.status === 'approved' && !!approval?.approval_id && baseMatchesHead;
+
+  if (accessMode === 'publisher') {
+    return <PublisherQueue knowledgeBaseId={knowledgeBaseId} />;
+  }
 
   return (
     <main className="workspace-content review-center" aria-labelledby="review-center-title">

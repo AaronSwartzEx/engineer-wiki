@@ -42,6 +42,23 @@ def test_review_and_release_routes_enforce_reviewer_and_publisher_roles(tmp_path
     candidates = reviewer.get("/api/v1/knowledge-bases/demo/candidates")
     assert candidates.status_code == 200, candidates.text
     assert candidates.json()["candidates"] == []
+    reviewer_publish_queue = reviewer.get(
+        "/api/v1/knowledge-bases/demo/publishable-candidates"
+    )
+    assert reviewer_publish_queue.status_code == 403
+
+    publisher = authenticated_client(
+        tmp_path,
+        username="wiki.publisher",
+        role="publisher",
+        raw_access=False,
+    )
+    publish_queue = publisher.get(
+        "/api/v1/knowledge-bases/demo/publishable-candidates"
+    )
+    assert publish_queue.status_code == 200, publish_queue.text
+    assert publish_queue.json()["candidates"] == []
+    assert publisher.get("/api/v1/knowledge-bases/demo/candidates").status_code == 403
 
     releases = reviewer.get("/api/v1/knowledge-bases/demo/releases")
     assert releases.status_code == 200, releases.text
@@ -71,5 +88,9 @@ def test_review_and_release_routes_enforce_reviewer_and_publisher_roles(tmp_path
     )
     denied_candidates = reader.get("/api/v1/knowledge-bases/demo/candidates")
     assert denied_candidates.status_code == 403
+    reader_publish_queue = reader.get(
+        "/api/v1/knowledge-bases/demo/publishable-candidates"
+    )
+    assert reader_publish_queue.status_code == 403
     reader_releases = reader.get("/api/v1/knowledge-bases/demo/releases")
     assert reader_releases.status_code == 200

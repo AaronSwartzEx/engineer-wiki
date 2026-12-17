@@ -1049,6 +1049,74 @@ class PublicationService:
             visible.append(candidate)
         return visible
 
+    def list_publishable_candidates(
+        self,
+        actor: Principal,
+        *,
+        limit: int = 50,
+    ) -> list[dict]:
+        """Return metadata-only summaries for approved Candidates awaiting publication.
+
+        This deliberately does not load Candidate bundles, manifests, reports, Evidence,
+        or Raw content. A Publisher can discover work without receiving review access.
+        """
+        if not 1 <= limit <= 100:
+            raise ValueError("limit 必须在 1 到 100 之间")
+        with self.run_store._connection() as connection:
+            user = self._active_user(connection, actor)
+            self._require_permission(
+                connection, actor, self.knowledge_base_id, "kb.publish",
+                is_system_admin=bool(user["is_admin"]),
+            )
+            rows = connection.execute(
+                """SELECT
+                       c.candidate_id,
+                       j.operation,
+                       c.status,
+                       c.base_snapshot_id,
+                       c.base_release_sequence,
+                       rd.approval_id,
+                       rd.created_at AS approved_at,
+                       c.created_at
+                   FROM candidates c
+                   JOIN production_jobs j ON j.job_id=c.job_id
+                   JOIN knowledge_base_heads h
+                     ON h.knowledge_base_id=j.knowledge_base_id
+                   JOIN review_rounds rr
+                     ON rr.candidate_id=c.candidate_id AND rr.status='approved'
+                   JOIN review_decisions rd
+                     ON rd.decision_id=(
+                         SELECT decision_id
+                         FROM review_decisions
+                         WHERE candidate_id=c.candidate_id
+                           AND review_round_id=rr.review_round_id
+                           AND decision='approve'
+                           AND approval_id IS NOT NULL
+                         ORDER BY created_at DESC,decision_id DESC
+                         LIMIT 1
+                     )
+                   WHERE j.knowledge_base_id=?
+                     AND c.status='approved'
+                     AND c.base_snapshot_id=h.current_snapshot_id
+                     AND c.base_release_sequence=h.release_sequence
+                   ORDER BY c.created_at DESC,c.candidate_id DESC
+                   LIMIT ?""",
+                (self.knowledge_base_id, limit),
+            ).fetchall()
+        # Keep this response intentionally small: no Job internals, manifests,
+        # Candidate artifacts, Diff, reports, Evidence, or Raw Source identifiers.
+        fields = (
+            "candidate_id",
+            "operation",
+            "status",
+            "base_snapshot_id",
+            "base_release_sequence",
+            "approval_id",
+            "approved_at",
+            "created_at",
+        )
+        return [{key: row[key] for key in fields} for row in rows]
+
     def _validate_approval_gate(
         self,
         bundle: dict,
@@ -1498,6 +1566,13 @@ class PublicationService:
         actor: Principal,
         request: PublishRequest,
     ) -> dict:
+        # Reject non-Publishers before loading Candidate artifacts or manifests.
+        with self.run_store._connection() as connection:
+            user = self._active_user(connection, actor)
+            self._require_permission(
+                connection, actor, self.knowledge_base_id, "kb.publish",
+                is_system_admin=bool(user["is_admin"]),
+            )
         bundle = self._load_candidate_bundle(candidate_id)
         candidate = bundle["candidate"]
         mode = bundle["visibility"]["visibility_mode"]
@@ -1508,15 +1583,10 @@ class PublicationService:
         elif bundle["dependency"].get("raw_source_ids"):
             raise SnapshotError("kb_readers Manifest 不能包含 Raw 依赖。", "VISIBILITY_MANIFEST_INVALID", 503)
 
-        # Check the publisher and the Approval's reviewer before allowing
-        # index creation for a not-yet-published Candidate. The publisher need
-        # not be the reviewer; the final transaction repeats every check.
+        # The Publisher was checked before Candidate artifact loading. Validate
+        # the Approval's reviewer before index creation; the final transaction
+        # repeats the authorization and approval checks.
         with self.run_store._connection() as connection:
-            user = self._active_user(connection, actor)
-            self._require_permission(
-                connection, actor, self.knowledge_base_id, "kb.publish",
-                is_system_admin=bool(user["is_admin"]),
-            )
             approval = connection.execute(
                 """SELECT * FROM review_decisions
                    WHERE approval_id=? AND candidate_id=? AND decision='approve'""",
