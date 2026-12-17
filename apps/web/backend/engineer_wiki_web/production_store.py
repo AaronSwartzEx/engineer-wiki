@@ -855,8 +855,8 @@ class ProductionJobStore:
             raise ValueError("worker_id 格式无效")
         if not 5 <= ttl_seconds <= 300:
             raise ValueError("ttl_seconds 必须在 5 到 300 秒之间")
-        expires = _timestamp(_now() + timedelta(seconds=ttl_seconds))
-        with self.run_store._connection() as connection:
+        with self.run_store._transaction() as connection:
+            expires = _timestamp(_now() + timedelta(seconds=ttl_seconds))
             connection.execute(
                 """INSERT INTO production_workers (worker_id,expires_at)
                    VALUES (?,?)
@@ -865,7 +865,7 @@ class ProductionJobStore:
             )
 
     def withdraw_worker(self, worker_id: str) -> None:
-        with self.run_store._connection() as connection:
+        with self.run_store._transaction() as connection:
             connection.execute(
                 "DELETE FROM production_workers WHERE worker_id=?",
                 (worker_id,),

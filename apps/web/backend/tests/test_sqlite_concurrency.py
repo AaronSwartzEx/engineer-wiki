@@ -217,6 +217,71 @@ def test_worker_claim_and_heartbeat_lease_start_after_write_lock(tmp_path, monke
     assert expiry == run_store._timestamp(instant + timedelta(seconds=5))
 
 
+def test_busy_write_admission_retries_before_body_and_restores_timeout(tmp_path, monkeypatch):
+    store = RunStore(tmp_path / "runs.sqlite3")
+    monkeypatch.setattr(run_store, "_WRITE_LOCK_ATTEMPT_MS", 10)
+    monkeypatch.setattr(run_store, "_WRITE_LOCK_TIMEOUT_SECONDS", 1)
+    with closing(sqlite3.connect(store.database_path, isolation_level=None)) as blocker:
+        blocker.execute("BEGIN IMMEDIATE")
+        retries = []
+
+        def release_after_busy(delay):
+            retries.append(delay)
+            blocker.rollback()
+
+        monkeypatch.setattr(run_store.time, "sleep", release_after_busy)
+        bodies = []
+        with store._transaction() as connection:
+            bodies.append(1)
+            assert connection.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
+            connection.execute("CREATE TABLE lock_retry_probe (value INTEGER)")
+            connection.execute("INSERT INTO lock_retry_probe VALUES (1)")
+        assert len(retries) == 1
+        assert bodies == [1]
+        with store._connection() as connection:
+            assert connection.execute("SELECT value FROM lock_retry_probe").fetchone()[0] == 1
+
+
+def test_busy_write_admission_exhausts_budget_without_entering_body(tmp_path, monkeypatch):
+    store = RunStore(tmp_path / "runs.sqlite3")
+    monkeypatch.setattr(run_store, "_WRITE_LOCK_ATTEMPT_MS", 10)
+    monkeypatch.setattr(run_store, "_WRITE_LOCK_TIMEOUT_SECONDS", 0.05)
+    with closing(sqlite3.connect(store.database_path, isolation_level=None)) as blocker:
+        blocker.execute("BEGIN IMMEDIATE")
+        with pytest.raises(sqlite3.OperationalError) as caught:
+            with store._transaction():
+                pytest.fail("Write body must not execute without the lock")
+        assert caught.value.sqlite_errorcode == sqlite3.SQLITE_BUSY
+        blocker.rollback()
+    assert store.create_chat("demo", "a" * 64)
+
+
+def test_nonbusy_admission_error_and_transaction_body_are_not_retried(tmp_path, monkeypatch):
+    store = RunStore(tmp_path / "runs.sqlite3")
+
+    def unexpected_retry(delay):
+        pytest.fail("Only SQLITE_BUSY during write admission may retry")
+
+    monkeypatch.setattr(run_store.time, "sleep", unexpected_retry)
+    with store._connection() as connection:
+        connection.execute("BEGIN")
+        with pytest.raises(sqlite3.OperationalError) as caught:
+            store._begin_write(connection)
+        assert caught.value.sqlite_errorcode == sqlite3.SQLITE_ERROR
+        connection.rollback()
+    bodies = []
+    with pytest.raises(sqlite3.OperationalError):
+        with store._transaction() as connection:
+            bodies.append(1)
+            connection.execute("CREATE TABLE rollback_probe (value INTEGER)")
+            connection.execute("INSERT INTO nonexisting_table VALUES (1)")
+    assert bodies == [1]
+    with store._connection() as connection:
+        assert connection.execute(
+            "SELECT name FROM sqlite_master WHERE name='rollback_probe'"
+        ).fetchone() is None
+
+
 _start_barrier = None
 
 

@@ -164,7 +164,7 @@ python -m uvicorn engineer_wiki_web.main:app --host 127.0.0.1 --port 8000 --prox
 Run Store 默认沿用 SQLite 的 rollback journal（新库通常为 DELETE），不在 API 或 Worker 启动时自动切换持久化的 journal mode。支持管理员在满足版本和存储条件后离线启用 WAL。WAL 可让读事务与写事务并行，但同一数据库仍只有一个写者；不适合 SMB / NFS / 网络共享盘。[SQLite 官方 WAL 说明（含 WAL-reset 数据损坏问题）](https://sqlite.org/wal.html#the_wal_reset_bug)。因旧版 SQLite 存在 WAL-reset 竞态，程序仅允许已确认修复的上游版本（3.51.3+、3.44.6 系列修复版本或 3.50.7 系列修复版本）启用 / 打开 WAL；版本指 Python 实际链接的 SQLite 库，而不是系统 sqlite3 命令的版本。第三方更早版本的补丁无法自动识别，保守拒绝。
 
 - 单条查询使用短连接；Chat、DeepQuery 和 Production Job / Attempt / Candidate 等多表聚合读取使用短只读事务，避免同一次响应混合不同提交版本。原子领取、状态变更、事件和租约续期保持 `BEGIN IMMEDIATE`；在获取写锁后计算租约到期时间，避免锁等待消耗有效租期。
-- 所有 Run Store 连接启用外键约束、5 秒 busy timeout 与 FULL 同步级别，不对未知失败自动重放写操作。数据库压力或锁竞争仍可能造成暂时不可用；避免长事务和事务内模型、子进程、网络或大文件 I/O。
+- 所有 Run Store 连接启用外键约束、5 秒普通语句 busy timeout 与 FULL 同步级别。写事务在执行任何业务 SQL 之前，对 BEGIN IMMEDIATE 的 SQLITE_BUSY 使用最长 20 秒的有限退避重试（单次等待最多 1 秒）；事务正文和提交不会自动重放。数据库压力或锁竞争仍可能造成暂时不可用；避免长事务和事务内模型、子进程、网络或大文件 I/O。
 - WAL 使用 SQLite 默认自动 checkpoint；不要在服务运行时手动删除 `runs.sqlite3-wal` 或 `runs.sqlite3-shm`，不要只复制主数据库作为备份。
 
 维护命令以当前 `config.yaml` 的 workspace_root 为准（也可在子命令前显式指定 `--workspace-root`）。检查运行库、模式和 schema：

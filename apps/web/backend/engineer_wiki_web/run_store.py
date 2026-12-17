@@ -3,10 +3,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import random
 import re
 import secrets
 import sqlite3
 import threading
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -20,6 +22,8 @@ _LEGACY_OWNER = "legacy"
 _BROWSER_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
 _BROWSER_TTL = timedelta(days=180)
 _BUSY_TIMEOUT_MS = 5000
+_WRITE_LOCK_TIMEOUT_SECONDS = 20
+_WRITE_LOCK_ATTEMPT_MS = 1000
 
 _RUN_OUTCOMES = {"PASS", "PARTIAL", "BLOCKED", "FAIL"}
 _WORKER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
@@ -168,6 +172,30 @@ class RunStore:
         finally:
             connection.close()
 
+    @staticmethod
+    def _begin_write(connection: sqlite3.Connection) -> None:
+        """Retry only write admission, before any application mutation."""
+        deadline = time.monotonic() + _WRITE_LOCK_TIMEOUT_SECONDS
+        while True:
+            remaining_ms = max(1, int((deadline - time.monotonic()) * 1000))
+            attempt_ms = min(_BUSY_TIMEOUT_MS, _WRITE_LOCK_ATTEMPT_MS, remaining_ms)
+            connection.execute(f"PRAGMA busy_timeout = {attempt_ms}")
+            try:
+                connection.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as error:
+                if (getattr(error, "sqlite_errorcode", 0) & 0xff) != sqlite3.SQLITE_BUSY:
+                    raise
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise
+                # Short, jittered retries reduce lockstep competition among workers.
+                time.sleep(min(remaining, random.uniform(0.025, 0.1)))
+                if time.monotonic() >= deadline:
+                    raise
+            else:
+                connection.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}")
+                return
+
     @contextmanager
     def _read_transaction(self) -> Iterator[sqlite3.Connection]:
         """A short, consistent multi-statement read snapshot, never a writer."""
@@ -183,7 +211,7 @@ class RunStore:
         # Stop API and Workers before upgrading. Schema migrations are transactional.
         with self._connection() as connection:
             connection.execute("PRAGMA foreign_keys=OFF")
-            connection.execute("BEGIN IMMEDIATE")
+            self._begin_write(connection)
             try:
                 version = int(connection.execute("PRAGMA user_version").fetchone()[0])
                 if version not in {0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}:
@@ -980,7 +1008,7 @@ class RunStore:
     def _transaction(self) -> Iterator[sqlite3.Connection]:
         connection = self._connect()
         try:
-            connection.execute("BEGIN IMMEDIATE")
+            self._begin_write(connection)
             yield connection
             connection.commit()
         except Exception:
