@@ -3,10 +3,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import random
 import re
 import secrets
 import sqlite3
 import threading
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -19,6 +21,9 @@ from .paths import is_mount_point
 _LEGACY_OWNER = "legacy"
 _BROWSER_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
 _BROWSER_TTL = timedelta(days=180)
+_BUSY_TIMEOUT_MS = 5000
+_WRITE_LOCK_TIMEOUT_SECONDS = 20
+_WRITE_LOCK_ATTEMPT_MS = 1000
 
 _RUN_OUTCOMES = {"PASS", "PARTIAL", "BLOCKED", "FAIL"}
 _WORKER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
@@ -52,6 +57,34 @@ def _timestamp(value: datetime | None = None) -> str:
     return current.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace(
         "+00:00", "Z"
     )
+
+
+def wal_runtime_supported(version: tuple[int, ...] | None = None) -> bool:
+    """Upstream fixes for the SQLite WAL-reset corruption race."""
+    version = sqlite3.sqlite_version_info if version is None else version
+    return version >= (3, 51, 3) or (
+        version[:2] == (3, 44) and version >= (3, 44, 6)
+    ) or (
+        version[:2] == (3, 50) and version >= (3, 50, 7)
+    )
+
+
+def require_safe_wal_runtime(database_path: Path) -> None:
+    """Fail before opening an existing WAL database on an unverified runtime.
+
+    Journal changes are an offline administrative operation; all API and Worker
+    processes must use a supported SQLite runtime before a switch.
+    """
+    if wal_runtime_supported() or not database_path.exists():
+        return
+    with database_path.open("rb") as file:
+        header = file.read(20)
+    # SQLite file header read/write format versions are 2 in WAL mode.
+    if header[:16] == b"SQLite format 3\x00" and 2 in header[18:20]:
+        raise RunStoreError(
+            "当前 SQLite 运行库未确认修复 WAL-reset 问题；"
+            "请使用 SQLite 3.51.3+ 或官方修复回移版本打开 WAL 数据库"
+        )
 
 
 def _workspace_store_path(workspace_root: Path) -> Path:
@@ -102,6 +135,7 @@ class RunStore:
                 raise RunStoreError("Run Store 数据库不能是符号链接")
             if self.database_path.exists() and not self.database_path.is_file():
                 raise RunStoreError("Run Store 数据库路径不是普通文件")
+            require_safe_wal_runtime(self.database_path)
             self._initialize()
             os.chmod(self.database_path, 0o600)
         except RunStoreError:
@@ -116,13 +150,19 @@ class RunStore:
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(
             self.database_path,
-            timeout=5.0,
+            timeout=_BUSY_TIMEOUT_MS / 1000,
             isolation_level=None,
         )
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys = ON")
-        connection.execute("PRAGMA busy_timeout = 5000")
-        return connection
+        try:
+            connection.row_factory = sqlite3.Row
+            connection.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}")
+            connection.execute("PRAGMA foreign_keys = ON")
+            # Keep durable commits in both rollback-journal and optional WAL mode.
+            connection.execute("PRAGMA synchronous = FULL")
+            return connection
+        except BaseException:
+            connection.close()
+            raise
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
@@ -132,11 +172,46 @@ class RunStore:
         finally:
             connection.close()
 
+    @staticmethod
+    def _begin_write(connection: sqlite3.Connection) -> None:
+        """Retry only write admission, before any application mutation."""
+        deadline = time.monotonic() + _WRITE_LOCK_TIMEOUT_SECONDS
+        while True:
+            remaining_ms = max(1, int((deadline - time.monotonic()) * 1000))
+            attempt_ms = min(_BUSY_TIMEOUT_MS, _WRITE_LOCK_ATTEMPT_MS, remaining_ms)
+            connection.execute(f"PRAGMA busy_timeout = {attempt_ms}")
+            try:
+                connection.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as error:
+                if (getattr(error, "sqlite_errorcode", 0) & 0xff) != sqlite3.SQLITE_BUSY:
+                    raise
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise
+                # Short, jittered retries reduce lockstep competition among workers.
+                time.sleep(min(remaining, random.uniform(0.025, 0.1)))
+                if time.monotonic() >= deadline:
+                    raise
+            else:
+                connection.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}")
+                return
+
+    @contextmanager
+    def _read_transaction(self) -> Iterator[sqlite3.Connection]:
+        """A short, consistent multi-statement read snapshot, never a writer."""
+        with self._connection() as connection:
+            connection.execute("PRAGMA query_only = ON")
+            connection.execute("BEGIN")
+            try:
+                yield connection
+            finally:
+                connection.rollback()
+
     def _initialize(self) -> None:
         # Stop API and Workers before upgrading. Schema migrations are transactional.
         with self._connection() as connection:
             connection.execute("PRAGMA foreign_keys=OFF")
-            connection.execute("BEGIN IMMEDIATE")
+            self._begin_write(connection)
             try:
                 version = int(connection.execute("PRAGMA user_version").fetchone()[0])
                 if version not in {0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}:
@@ -933,7 +1008,7 @@ class RunStore:
     def _transaction(self) -> Iterator[sqlite3.Connection]:
         connection = self._connect()
         try:
-            connection.execute("BEGIN IMMEDIATE")
+            self._begin_write(connection)
             yield connection
             connection.commit()
         except Exception:
@@ -1257,7 +1332,7 @@ class RunStore:
         self, parent_run_id: str, knowledge_base_id: str, snapshot_id: str,
         *, owner_id: str,
     ) -> dict:
-        with self._connection() as connection:
+        with self._read_transaction() as connection:
             return self._validate_deepquery_parent(
                 connection, parent_run_id, knowledge_base_id, snapshot_id, owner_id,
             )
@@ -1436,7 +1511,7 @@ class RunStore:
             return sessions
 
     def get_deepquery_session(self, knowledge_base_id: str, session_id: str, *, owner_id: str = _LEGACY_OWNER) -> dict:
-        with self._connection() as connection:
+        with self._read_transaction() as connection:
             indexed, children, _ = self._deepquery_session_rows(connection, knowledge_base_id, owner_id)
             root = indexed.get(session_id)
             if root is None or json.loads(root["request_json"]).get("input", {}).get("parent_run_id"):
@@ -1465,7 +1540,7 @@ class RunStore:
             }
 
     def list_events(self, run_id: str, *, cursor: int = 0, limit: int = 100, owner_id: str | None = None) -> dict:
-        with self._connection() as connection:
+        with self._read_transaction() as connection:
             self._get_row(connection, run_id, owner_id)
             rows = connection.execute(
                 """
@@ -1547,10 +1622,10 @@ class RunStore:
             raise ValueError("worker_id 格式无效")
         if not 5 <= lease_seconds <= 3600:
             raise ValueError("lease_seconds 必须在 5 到 3600 秒之间")
-        now_dt = _now()
-        now = _timestamp(now_dt)
-        expires = _timestamp(now_dt + timedelta(seconds=lease_seconds))
         with self._transaction() as connection:
+            now_dt = _now()
+            now = _timestamp(now_dt)
+            expires = _timestamp(now_dt + timedelta(seconds=lease_seconds))
             row = connection.execute(
                 """SELECT * FROM runs WHERE execution_status = 'queued' AND operation = ?
                    AND (? = 'deepquery' OR EXISTS (
@@ -1605,10 +1680,10 @@ class RunStore:
     def heartbeat(self, run_id: str, worker_id: str, *, lease_seconds: int = 30) -> dict:
         if not 5 <= lease_seconds <= 3600:
             raise ValueError("lease_seconds 必须在 5 到 3600 秒之间")
-        now_dt = _now()
-        now = _timestamp(now_dt)
-        expires = _timestamp(now_dt + timedelta(seconds=lease_seconds))
         with self._transaction() as connection:
+            now_dt = _now()
+            now = _timestamp(now_dt)
+            expires = _timestamp(now_dt + timedelta(seconds=lease_seconds))
             self._require_worker_lease(
                 connection,
                 run_id,
@@ -1951,8 +2026,7 @@ class RunStore:
             return [{k: row[k] for k in row.keys() if k != 'owner_id'} for row in rows]
 
     def get_chat(self, chat_id: str, *, after_turn: int = 0, owner_id: str | None = None) -> dict:
-        with self._connection() as connection:
-            connection.execute("BEGIN")
+        with self._read_transaction() as connection:
             chat = dict(self._chat_row(connection, chat_id, owner_id))
             chat.pop("owner_id")
             last = connection.execute("""SELECT t.turn, t.acp_session_id, r.execution_status
