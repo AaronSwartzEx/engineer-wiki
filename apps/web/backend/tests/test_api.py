@@ -1,4 +1,5 @@
 import pytest
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from pathlib import Path
 
@@ -10,6 +11,17 @@ def _use_test_workspace(tmp_path, monkeypatch):
 
     monkeypatch.setattr(settings_module, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(settings_module, "DEFAULT_WORKSPACE_ROOT", Path("."))
+
+
+def test_api_routes_are_unique_by_method_and_path():
+    registered = set()
+    for route in app.routes:
+        if not isinstance(route, APIRoute):
+            continue
+        for method in route.methods:
+            key = (method, route.path)
+            assert key not in registered, f"Duplicate route: {method} {route.path}"
+            registered.add(key)
 
 
 def test_health_endpoint():

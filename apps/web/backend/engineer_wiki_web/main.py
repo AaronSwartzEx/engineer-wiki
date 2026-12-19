@@ -2168,16 +2168,6 @@ def revoke_special_knowledge_base_permission(
             "permission": permission}
 
 
-@app.get("/api/v1/admin/audit-events")
-def get_authorization_audit_events(
-    limit: int = Query(default=100, ge=1, le=500),
-    actor: Principal = Depends(_authenticated_principal),
-) -> dict:
-    if not actor.is_system_admin:
-        raise HTTPException(status_code=403, detail={"code": "PERMISSION_DENIED", "permission": "system.admin"})
-    return {"events": _authorization_store().list_audit_events(limit)}
-
-
 @app.middleware("http")
 async def prevent_private_response_caching(request: Request, call_next):
     response = await call_next(request)
