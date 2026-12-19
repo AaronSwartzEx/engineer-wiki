@@ -7,8 +7,10 @@
 | 普通对话 | 通过 TRAE ACP 查询 Markdown Wiki，支持页面引用、多轮对话、历史和取消 |
 | 深度对话 | 结合 Wiki 与已配置的原始资料调查实现细节，核对源码或文档证据 |
 | 引用阅读 | 从对话打开 Markdown 正文，浏览页内链接、图片和 Mermaid 图表 |
+| 知识生产 | 提交 Ingest / Update，由独立 Worker 执行固定版本的 Skill，交付候选而非覆盖正式 Wiki |
+| 审核与发布 | 查看差异和报告、批准或要求修改、发布已批准版本、回滚历史版本 |
 
-Web 只消费知识，不负责生成、修改或发布知识。不依赖 Git、Skill 仓库、独立模型 API 或 Registry。
+首次导入建立正式版本。此后编辑原目录不会自动发布；显式重新导入也要经过候选审核。详见[架构与职责](docs/architecture.md)和[实机验收](docs/acceptance.md)。
 
 Reader 支持 Wiki 目录内的 PNG、JPEG、GIF、WebP、AVIF、BMP 图片，图片资源必须位于当前 Wiki 目录内，单文件不超过 10 MiB。Reader 和 Chat 均支持 Mermaid 围栏代码块；Mermaid 在浏览器端按需加载，生成的 SVG 会经过清理。远程图片、SVG 图片和原始 HTML 不会被加载或执行。
 
@@ -113,7 +115,7 @@ Windows PowerShell：
 .\.venv\Scripts\python.exe -m engineer_wiki_web.launch
 ~~~
 
-启动器先用合成 Wiki 运行两轮 ACP 诊断，再启动 Web API、前端和问答 Worker。它在检测到该 Worker 的心跳后报告就绪。打开 [Web 工作台](http://127.0.0.1:5173)，在启动终端按 Ctrl+C 可停止。诊断未通过时命令退出并显示原因。
+完整启动器先执行 ACP 诊断，再启动 API、前端和问答 Worker。配置 Raw Source 时还会启动 Production Worker。等待 Worker 心跳就绪后打开 [Web 工作台](http://127.0.0.1:5173)，在启动终端按 Ctrl+C 可停止。诊断未通过时命令退出并显示原因。
 
 - 只启动 Web API 和前端时，传入 `--web-only`。此模式跳过 TRAE 诊断和问答 Worker，适合检查界面及 API。
 - 在输入区选择「普通」或「深度」。普通回答中的「用深度模式核查」会把原问题带到新的深度草稿，便于补充后再发送。
@@ -123,11 +125,11 @@ Windows PowerShell：
 ## 运行边界与数据
 
 - 默认启动器仅监听 127.0.0.1，并关闭 Uvicorn 的代理头解析（开发用 Vite 代理不是受信任的身份来源）。团队使用同源 HTTPS 反向代理时，应独立启动 FastAPI、构建 frontend/dist 并按下面的信任边界配置反向代理；Worker 与 SQLite 仍在同一服务端。
-- 浏览器匿名身份自动初始化；服务端 SQLite 保存独立 Query / DeepQuery 历史，所有会话、Run、事件、证据及追问按 owner_id 隔离。Cookie 使用 HttpOnly / SameSite=Lax，HTTPS 下使用 Secure 与 __Host- 前缀。HTTP 仅允许回环开发环境。浏览器身份默认 180 天，打开会话时续期；清除 Cookie、换浏览器或过期将失去旧历史访问权。
-- 匿名身份不是真实员工认证；同一浏览器配置共享身份。所有访问者仍共享 Wiki、Raw Source 配置及 Agent 的服务端权限。仅向受信任团队开放，并在部署层限制网络访问、保护服务账号与文件权限。
-- 管理员负责配置授权的 Markdown Wiki 目录和 DeepQuery Raw Sources。Reader / 普通 Chat 只消费 Markdown Wiki；DeepQuery Worker 只读取配置中明确授权的 Raw Source，并在固定 Revision 上按需搜索和读取代码、普通文本和 DOCX 文档，独立校验原始文件摘要与 Evidence Locator。Web 不负责生成或修改 Wiki，也不会自动扫描未授权目录。
+- 通过 `engineer-wiki-admin` 初始化首个管理员。登录会话确定账号身份，写请求校验 CSRF。当前问答历史按账号 Principal 隔离，读取时重新检查授权。旧匿名浏览器身份不授予知识库角色或 Raw 权限，也不会自动合并到管理员账号。
+- 普通 Query 只读 Wiki。DeepQuery 只能按固定 Revision 调查已配置且当前账号持有 `raw.read` 的来源。管理员身份不能替代 Raw 授权。部署时还需限制 Agent 所在服务账号的文件与网络权限。
+- `kb.produce`、`kb.review`、`kb.publish` 分别控制生产、审核和发布。仅有发布权限时，发布队列只提供符合条件的候选摘要，不开放 Diff、报告或原始证据。
 - Chat 回答中的 Footnotes / 脚注属于模型生成内容，若出现会默认折叠并标注“未经独立验证”；独立 `citations` 字段由 Web 校验页面是否属于当前快照，并单独显示为可点击 Wiki 页面入口。该校验只确认页面归属，不代表逐条事实已完成证据级验证。
-- Chat、回答和事件保存在 runtime/state/runs.sqlite3（schema v15）；搜索索引保存在 runtime/search-index，可随时重建。备份、恢复或升级前停止后端及 Worker。旧数据库升级要求见[架构说明](docs/architecture.md)。
+- 当前 RunStore schema：`v15`。`runtime/state/runs.sqlite3` 保存会话、任务、审核与发布记录；`runtime/search-index` 可重建。备份、恢复或升级前停止后端及 Worker，另行保存文件制品。见[迁移说明](../../docs/data-contracts.md#runstore-迁移)。
 - POSIX 系统将搜索索引目录限制为 0700、数据库文件限制为 0600。Windows 的文件权限依赖配置工作区的 ACL，应用不会擅自重写 ACL；请确保工作区 ACL 仅授予预期用户。
 - 同一 Chat 绑定固定 Wiki 内容快照；刷新后快照变化应新建会话。
 
@@ -153,11 +155,11 @@ python -m uvicorn engineer_wiki_web.main:app --host 127.0.0.1 --port 8000 --prox
 - 代理必须**覆盖**来自外部请求的 `X-Forwarded-For` 和 `X-Forwarded-Proto`，使用其实际连接对端 IP 与 HTTPS 协议；保留原始 Host。清除不使用的客户端身份头。多跳代理需另行建立并验证完整信任链，不可直接沿用单跳配置。
 - 直接访问或不需要代理头的部署应显式使用 `--no-proxy-headers`。未正确转发客户端 IP 时，同一个代理后的用户将共享限额，而不是信任未经验证的请求头。
 
-本次 Run Store schema v15 新增 `auth_login_rate_limits` 持久化客户端和全局额度，原有账号、会话与组合限流记录继续保留。升级前停止 API 与 Worker 并备份数据库。
+从 v15 起，`auth_login_rate_limits` 持久化客户端和全局额度，原有账号、会话与组合限流记录继续保留。
 
 ### 账号会话续期
 
-每次认证都从 SQLite 检查账号是否启用、会话是否撤销，以及空闲 / 绝对过期时间，不缓存认证状态。账号会话空闲有效期为 12 小时，绝对有效期为 30 天。普通读取不获取写锁；距离上次持久化 Touch 达到 60 秒时，才在短写事务中重新检查有效性并更新 `last_seen_at` 与 `idle_expires_at`，且不超过绝对到期时间。并发请求共享同一持久化窗口，不依赖单进程内存。空闲时间以最近一次持久化 Touch 为准，因此实际最后一次活动可能比记录晚不足 60 秒（会话最多提前不足 60 秒空闲过期）；撤销、停用与绝对过期仍实时校验。本次无需数据库迁移，继续使用 schema v15。
+每次认证都从 SQLite 检查账号是否启用、会话是否撤销，以及空闲 / 绝对过期时间，不缓存认证状态。账号会话空闲有效期为 12 小时，绝对有效期为 30 天。普通读取不获取写锁；距离上次持久化 Touch 达到 60 秒时，才在短写事务中重新检查有效性并更新 `last_seen_at` 与 `idle_expires_at`，且不超过绝对到期时间。并发请求共享同一持久化窗口，不依赖单进程内存。空闲时间以最近一次持久化 Touch 为准，因此实际最后一次活动可能比记录晚不足 60 秒（会话最多提前不足 60 秒空闲过期）；撤销、停用与绝对过期仍实时校验。
 
 ### SQLite 并发与数据库维护
 

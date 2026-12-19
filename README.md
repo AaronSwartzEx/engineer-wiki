@@ -6,7 +6,9 @@
 
 ## 当前阶段
 
-本仓库是统一 Monorepo 主仓库，按阶段迁移三个现有仓库的能力。Phase 0 跨仓兼容基线和架构契约已完成；Phase 1 的 Parser、Skills、Web 迁移已合入；Phase 2 已具备 Job Control Plane 基础，当前正在实现本地账号认证与 Raw ACL。
+Parser、Skills 和 Web 已迁入本仓库。Web 已支持本地账号、按知识库授权、生产任务、候选审核、原子发布与回滚。Reader、Search、Graph 和问答使用固定版本；Raw Revision 影响分析可用于发起 Update。
+
+当前 RunStore schema：`v15`。升级前请先阅读[迁移与备份要求](docs/data-contracts.md#runstore-迁移)。
 
 - 总体规划：[Issue #1](https://github.com/SwartzMss/engineer-wiki/issues/1)
 - 三仓库盘点与兼容验收：[Issue #2](https://github.com/SwartzMss/engineer-wiki/issues/2)
@@ -31,8 +33,9 @@
 
 ## 当前开发主线
 
-- [Issue #5：生产任务与候选交付](https://github.com/SwartzMss/engineer-wiki/issues/5)
-- [Issue #6：审核身份与 Raw 派生产物访问控制](https://github.com/SwartzMss/engineer-wiki/issues/6)
+- [Issue #46：权限、性能与工程治理收尾](https://github.com/SwartzMss/engineer-wiki/issues/46)
+- [现场验收清单](apps/web/docs/acceptance.md)：#2 真实 TRAE Query / DeepQuery、#4 旧实例恢复与离线 Parser、#5 真实 Ingest / Update 仍需现场记录。自动化测试不能替代实机验收。
+- [审核与发布](docs/review-center.md) · [来源变更影响分析](docs/source-impact.md)
 - 本地账号认证运行时：`POST /api/v1/auth/login`、`GET /api/v1/auth/session`、`POST /api/v1/auth/logout`；首个管理员通过 `engineer-wiki-admin` 初始化。
 
 ## 现有项目

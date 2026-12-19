@@ -4,11 +4,17 @@ on:
   push:
     branches: [main]
     paths:
+      - "README.md"
+      - "docs/architecture.md"
+      - "docs/data-contracts.md"
       - ".github/workflows/wiki-web.yml"
       - "apps/web/**"
       - "packages/wiki-document/**"
   pull_request:
     paths:
+      - "README.md"
+      - "docs/architecture.md"
+      - "docs/data-contracts.md"
       - ".github/workflows/wiki-web.yml"
       - "apps/web/**"
       - "packages/wiki-document/**"
