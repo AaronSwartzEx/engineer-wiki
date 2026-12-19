@@ -642,7 +642,28 @@ Rollback 创建新的 Release Event，action=rollback，记录 from / to、操�
 | audit_events | actor、action、resource、reason、request_id、created_at | SQLite append-only | Control Plane |
 | snapshot_indexes | kb_id、snapshot_id、index_type、version、status、path | SQLite + indexes/ | Index Builder |
 
-既有 runs、run_events、chat_sessions、chat_turns、browser_identities 保留给 Query / DeepQuery 和历史会话。新 Job 表不复用 Run 的状态字段。所有新控制面元数据与旧 Run 表共用实例 SQLite，便于在一个事务内校验 Head、Candidate、Approval 和 Release。当前 RunStore schema 为 v12，迁移链支持既有 v3 / v4 / v5 / v6 / v7 / v8 / v9 / v10 / v11 数据升级；v9 → v10 新增 Snapshot / Manifest / Head / initial_import 幂等记录，v11 → v12 新增 Review Round / Decision，并为 Review Decision 与 Release Event 增加不可变保护。迁移前停止 API / Worker、备份数据库，升级失败必须整体回滚，不能自动创建空库覆盖旧数据。
+既有 Run / Chat 和生产 Job 共用实例 SQLite，但状态机独立。发布事务同时校验 Head、Candidate、Approval 和 Release。
+
+### RunStore 迁移
+
+当前 RunStore schema：`v15`。版本来自 SQLite `PRAGMA user_version`，与 Contract v1、Manifest 的 `schema_version` 及 Wiki 内容格式无关。新库从 0 初始化；既有 v3 至 v14 可增量升级，其他未知版本拒绝打开。
+
+| 引入版本 | 持久化变化 |
+|---|---|
+| v6 | 浏览器身份与历史 Run / Chat 归属 |
+| v7 | 生产 Job、Attempt、候选与校验报告 |
+| v8 | 本地账号和登录会话 |
+| v9 | KB 角色、Raw 授权、特殊权限与审计 |
+| v10 | Snapshot、依赖与可见性清单、首次导入幂等记录、Release Event 和 Head |
+| v11 | `production_workers` 独立记录 Worker 心跳有效期，不与 Job 租约混用 |
+| v12 | Review Round / Decision，审核决定与发布事件不可变保护 |
+| v13 | 历史 Run / Chat 的可见性绑定 |
+| v14 | 生产 Attempt 进程监督与安全重试 |
+| v15 | `auth_login_rate_limits` 保存客户端和全局登录额度 |
+
+升级前停止 API 和所有 Worker，备份数据库及其引用的文件制品；SQLite 备份不包含 Artifact Store。迁移失败应整体回滚，不得以空库替换旧数据。恢复后核对历史会话与正式 Head。操作步骤见 [Web README](../apps/web/README.md)。
+
+新增迁移时，追加上表并同步仓库和 Web 的 README、两份架构文档以及本文的当前版本声明。安装 Web 开发依赖后，在仓库根目录运行 `python -m pytest -q apps/web/backend/tests/test_schema_docs.py`，对照新建数据库校验版本。
 
 ## 11. Phase 0 场景走查
 
@@ -761,4 +782,6 @@ Runtime endpoints in this slice:
 - `PUT|DELETE /api/v1/admin/knowledge-bases/{kb}/principals/{user}/permissions[/{permission}]`
 - `GET /api/v1/admin/audit-events` (system administrator only)
 
-This slice establishes identity and grant storage/management. It does **not** claim that Reader, Search, Graph, Run, DeepQuery Worker materialization, Candidate, Diff, Review, Approval, Publish or Rollback are already guarded by these permissions. Those call sites must be wired and tested before Issue #6 can close.
+Reader, Search and Graph check KB access and release visibility. Historical Run, Chat and citation access also checks ownership and the pinned visibility binding against current grants. DeepQuery rechecks `raw.read` before materializing source content.
+
+Reviewers need `kb.review` and the applicable Base and Candidate Raw grants. A Publisher with only `kb.publish` can discover approved, non-stale candidates through `publishable-candidates` and publish with the matching approval and base. This does not grant access to Candidate Detail, Diff, reports, Evidence or Raw bytes. See [Review Center](review-center.md).

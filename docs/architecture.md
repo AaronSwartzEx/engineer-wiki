@@ -1,6 +1,6 @@
 # Engineer Wiki 架构设计
 
-> 状态：Phase 0 设计基线（Contract v1）。本文定义单实例、自托管版本的职责边界和关键决策；不表示这些能力已全部实现。
+> 本文保留 Contract v1 的设计边界。单实例运行时已实现生产、审核、发布和回滚；设计目标与运行时限制分别标注。实机验证范围见[验收清单](../apps/web/docs/acceptance.md)。
 
 ## 1. 架构结论
 
@@ -81,7 +81,7 @@ instance/
 │   └── raw/                            # 也可登记 workspace 外的绝对路径
 └── runtime/                            # 持久化实例数据，不是可随意清空的临时目录
     ├── state/
-    │   └── runs.sqlite3                # 现有 DB；通过 v6 -> v7 增量扩展
+    │   └── runs.sqlite3                # 会话、权限、任务、审核与发布共用的实例数据库
     ├── artifacts/
     │   ├── .staging/                  # 与 snapshots 同卷，供原子 rename
     │   └── knowledge-bases/
@@ -122,7 +122,7 @@ Worker 运行时只获得本次 Attempt 的工作区写权限，以及经过授�
 - runtime_root：SQLite、Artifact Store、Attempt Workspace、索引和日志的持久化根目录。清理缓存不得删除 artifacts/。
 - 现有 knowledge_bases[].path 在迁移期只作为旧配置的 Import 来源路径；首次导入后，Reader 不再把它当成正式 Wiki 的实时读取路径。
 - Wiki 内 sources.yaml 记录知识来源 / Revision / Evidence；Web 配置 raw_sources 是实例允许访问的 Raw Source 清单；用户级授权是第三层。三者不能互相替代。
-- 当前 RunStore schema 为 v10。v9 → v10 增加 Snapshot、Dependency / Visibility Manifest、initial_import 幂等记录、Release Event 和 `knowledge_base_heads`；保留既有 Run、Chat、Job、账号与授权数据。所有 schema 迁移在单一事务内完成，升级前停止 API / Worker 并备份数据库。
+- 当前 RunStore schema：`v15`。迁移在单一事务中完成，详见[迁移链](data-contracts.md#runstore-迁移)。多表聚合读取使用短只读事务；任务领取、状态变更和续租使用 `BEGIN IMMEDIATE`，取得写锁后再计算租期。启动不自动启用 WAL，离线切换与备份要求见 [Web 运维说明](../apps/web/README.md)。
 
 ## 4. Snapshot 与首次接入
 

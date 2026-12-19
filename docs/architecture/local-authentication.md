@@ -1,6 +1,6 @@
 # Local Account Authentication
 
-> Status: v1 design decision; local account storage, Argon2id login, opaque sessions, first-admin bootstrap, server-derived Principal, KB Role / Raw Grant persistence and grant-management APIs are implemented. Protected Reader / Search / Graph / Run / Worker / Review call sites remain follow-up work.
+> Local accounts, Argon2id login, opaque sessions and role management are implemented. Reader, Search, Graph, Run, Worker and Review enforce authorization. See the [runtime contracts](../data-contracts.md#runstore-迁移) for database migrations.
 
 ## 1. Decision
 
@@ -68,7 +68,7 @@ Email address, phone number, public invitation, self-service recovery, and exter
 - Login errors are generic; failed attempts are throttled per normalized username and client address.
 - Sessions have a 12-hour idle timeout and a 30-day absolute timeout. Only the SHA-256 digest of the session token is persisted.
 
-These endpoints establish authentication only. The authorization runtime adds Principal resolution and explicit grant-management APIs, but existing browser-owner APIs are not yet transparently converted to authenticated Principals; do not treat this slice as completion of the Raw ACL or multi-user authorization requirement.
+Authentication establishes a server-derived Principal. Protected operations check current KB permissions and applicable Raw grants separately. The legacy browser identity is not a credential for these operations. Session activity writes are throttled to a 60-second window; revocation and account status are checked on every authenticated request.
 
 ## 5. Principal and authorization boundary
 
@@ -95,18 +95,16 @@ Authentication answers **who is signed in**. Authorization answers **what that P
 
 ## 6. Data model
 
-Logical tables (SQLite schema v9 is implemented for the authorization tables):
+Account and authorization tables (roles and grants introduced in v9):
 
 - `users`: immutable user ID, normalized username, display name, encoded password hash, enabled state, timestamps.
 - `raw_source_grants`: Principal + Knowledge Base + allow-listed Raw Source + `raw.read`.
 - `principal_permissions`: explicit `kb.dependency.reduce` / `kb.declassify` grants.
 - `audit_events`: actor Principal, action, target, outcome, reason, metadata and timestamp.
 - `auth_sessions`: session ID, user ID, token digest, CSRF token digest, created / last-seen / expires timestamps, revoked timestamp.
-- `login_attempts` or equivalent bounded throttle state: normalized account key, client bucket, failure window and retry-after.
+- `auth_login_attempts`: per-account and client pair failure window and retry state.
+- `auth_login_rate_limits`: independent client and global admission limits, introduced in v15.
 - `principal_kb_roles`: Principal + Knowledge Base + Role.
-- `raw_source_grants`: Principal + Knowledge Base + Raw Source + permission.
-- `principal_permissions`: explicit special permissions such as `kb.dependency.reduce` and `kb.declassify`, if not represented by a dedicated grant table.
-- `audit_events`: actor Principal, action, target, outcome, reason, timestamp and relevant immutable artifact IDs; never credentials or session tokens.
 
 All authorization mutations are auditable and take effect on the next request. Revocation must not be cached beyond the request.
 
