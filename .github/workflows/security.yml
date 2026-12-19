@@ -1,0 +1,84 @@
+name: Security checks
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "27 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  codeql:
+    name: Static analysis (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [python, javascript-typescript]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
+        with:
+          category: /language:${{ matrix.language }}
+
+  python-audit:
+    name: Python dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.11"
+      - name: Collect application, development and build requirements
+        run: |
+          python - <<'PY' > "$RUNNER_TEMP/requirements.txt"
+          import tomllib
+          from pathlib import Path
+
+          for package in ("apps/web", "packages/wiki-document"):
+              config = tomllib.loads(Path(package, "pyproject.toml").read_text(encoding="utf-8"))
+              project = config["project"]
+              print(*config["build-system"]["requires"], sep="\n")
+              print(*project["dependencies"], sep="\n")
+              print(*project["optional-dependencies"]["dev"], sep="\n")
+          PY
+      - name: Audit resolved Python dependencies
+        env:
+          PIP_ONLY_BINARY: ":all:"
+        run: |
+          python -m pip install pip-audit==2.10.1
+          python -m pip_audit --strict -r "$RUNNER_TEMP/requirements.txt"
+
+  npm-audit:
+    name: Frontend dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Audit locked dependencies including development tools
+        working-directory: apps/web/frontend
+        run: npm audit --audit-level=high --ignore-scripts
