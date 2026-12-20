@@ -54,6 +54,18 @@ def _request(key: str, classifications: dict[str, list[str]] | None = None):
     )
 
 
+@pytest.mark.parametrize("kb_id,snapshot_id", [
+    ("../demo", "sha256:" + "a" * 64),
+    ("demo", "sha256:../other"),
+    ("demo", "sha256:" + "a" * 63),
+])
+def test_artifact_paths_require_canonical_ids(tmp_path, kb_id, snapshot_id):
+    service, *_ = _service(tmp_path)
+    with pytest.raises(SnapshotError) as caught:
+        service._artifact_paths(kb_id, snapshot_id)
+    assert caught.value.code == "ARTIFACT_PATH_UNSAFE"
+
+
 def test_initial_import_creates_immutable_snapshot_and_published_head(tmp_path):
     service, store, kb, admin, source = _service(tmp_path)
     request = _request("initial-import-001", {"index.md": []})
