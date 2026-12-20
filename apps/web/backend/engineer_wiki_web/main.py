@@ -1131,7 +1131,7 @@ def reimport_knowledge_base(
                 )
 
                 base_manifest = _read_snapshot_manifest(
-                    snapshot_service, knowledge_base_id, head["current_snapshot_id"]
+                    snapshot_service, knowledge_base.knowledge_base_id, head["current_snapshot_id"]
                 )
                 candidate_dependency, candidate_visibility, _ = build_candidate_manifests(
                     snapshot_service,

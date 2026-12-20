@@ -52,10 +52,16 @@ def inspect_raw_sources(knowledge_base: KnowledgeBase, workspace_root: Path) -> 
                 "message": "路径已授权且可读取；Revision 将在实际 DeepQuery 执行时固定",
             })
         except (OSError, RuntimeError, ValueError) as error:
+            message = "Raw Source 不可用，请检查路径和读取权限"
+            if isinstance(error, PathPolicyError):
+                if str(error) == "Raw Source 路径包含符号链接或重解析点":
+                    message = "Raw Source 路径包含符号链接或重解析点"
+                elif str(error).startswith("Git 仓库标记无效"):
+                    message = "Git 仓库标记无效"
             results.append({
                 **base,
                 "status": "invalid",
-                "message": str(error)[:240],
+                "message": message,
             })
     return results
 

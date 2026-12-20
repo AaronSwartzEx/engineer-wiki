@@ -45,6 +45,18 @@ def test_filesystem_source_is_available_only_when_explicitly_configured(tmp_path
     }]
 
 
+@pytest.mark.parametrize("failure", [OSError, RuntimeError, ValueError])
+def test_source_preflight_hides_internal_errors(tmp_path, monkeypatch, failure):
+    def fail_resolution(workspace, location):
+        raise failure("private filesystem detail")
+
+    monkeypatch.setattr("engineer_wiki_web.deepquery.resolve_raw_source_path", fail_resolution)
+    kb = _kb({"id": "docs", "adapter": "filesystem", "location": "docs"})
+    result = inspect_raw_sources(kb, tmp_path)
+    assert result[0]["status"] == "invalid"
+    assert "private filesystem detail" not in result[0]["message"]
+
+
 def test_git_source_requires_repository_marker(tmp_path):
     (tmp_path / "product").mkdir()
     kb = _kb({"id": "product-code", "adapter": "git", "location": "product", "ref": "main"})

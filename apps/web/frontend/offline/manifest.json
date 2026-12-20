@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "package_lock_sha256": "c943f24742505046c795ca5ce510fbc9b78b82d1165630c8dddf65dd00ddf4fb",
+  "package_lock_sha256": "86c54b76df8f9c480cbc29a6f82461bb046ca134a8988165782fa44676cf213d",
   "package_count": 335,
   "platform_package_count": 6,
   "supported_platforms": [
@@ -10,6 +10,6 @@
   "node_major": 22,
   "npm_major": 10,
   "archive": "npm-cache.tar.gz",
-  "archive_sha256": "76c8b2c2537be2f2e0a8c25896e437928f282b89ceeb1dff3ec9f4d27ee1dc99",
-  "archive_size_bytes": 77094240
+  "archive_sha256": "e87ff055eac924fc9bd6808d7b87e2d8c72e3d17fe5b5f71260835f1e11d02d2",
+  "archive_size_bytes": 77079508
 }

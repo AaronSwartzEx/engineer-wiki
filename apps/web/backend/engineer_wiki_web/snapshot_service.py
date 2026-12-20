@@ -457,6 +457,10 @@ class SnapshotService:
         )
 
     def _artifact_paths(self, knowledge_base_id: str, snapshot_id: str) -> dict[str, Path]:
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", knowledge_base_id):
+            raise SnapshotError("知识库标识无效。", "ARTIFACT_PATH_UNSAFE", 503)
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", snapshot_id):
+            raise SnapshotError("快照标识无效。", "ARTIFACT_PATH_UNSAFE", 503)
         digest = snapshot_id.removeprefix("sha256:")
         kb_root = self.artifact_root / "knowledge-bases" / knowledge_base_id
         return {
