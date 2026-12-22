@@ -238,6 +238,26 @@ AI Review 的 `PARTIAL` 表示 Review 已执行且没有要求返工的 Finding�
 
 每个 OS / Python 环境单独填写；未执行项写 NOT_RUN，不得留空后默认为通过。
 
+可在目标机器运行只读辅助脚本采集客观环境、对比新旧配置路径、演练离线备份恢复并生成预填模板（所有真实 TRAE ACP、浏览器及人工抽查项均默认保持 `NOT_RUN`，不得用作实机验收替代证据）：
+
+~~~bash
+# 1. 采集本机环境、Skill 发现指纹、Parser 与只读数据库状态
+.venv/bin/python apps/web/scripts/field_acceptance_helper.py preflight
+
+# 2. 核对旧 Web config.yaml 与新 apps/web/config.yaml 解析后的绝对路径是否一致（Issue #4 5.1）
+.venv/bin/python apps/web/scripts/field_acceptance_helper.py compare-config \
+  --old-config /path/to/legacy-web/config.yaml \
+  --new-config apps/web/config.yaml
+
+# 3. 停服后生成离线 SQLite 备份、计算 SHA-256 并在隔离临时目录演练恢复（Issue #4 5.1）
+.venv/bin/python apps/web/scripts/field_acceptance_helper.py rehearse-backup \
+  --database /path/to/workspace/runtime/state/runs.sqlite3 \
+  --backup-out /path/to/safe-dir/runs.backup.sqlite3
+
+# 4. 生成预填环境信息、所有实机项保持 NOT_RUN 的 Markdown 验收记录草稿
+.venv/bin/python apps/web/scripts/field_acceptance_helper.py render-report --output acceptance-record.md
+~~~
+
 | 项目 | 实际记录 |
 |---|---|
 | OS / CPU / Python / Node | 待填写 |
