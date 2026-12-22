@@ -33,8 +33,9 @@ Parser、Skills 和 Web 已迁入本仓库。Web 已支持本地账号、按知�
 
 ## 当前开发主线
 
-- [Issue #46：权限、性能与工程治理收尾](https://github.com/SwartzMss/engineer-wiki/issues/46)
-- [现场验收清单](apps/web/docs/acceptance.md)：#2 真实 TRAE Query / DeepQuery、#4 旧实例恢复与离线 Parser、#5 真实 Ingest / Update 仍需现场记录。自动化测试不能替代实机验收。
+- 工程治理收尾已完成：[Issue #46：权限、性能与工程治理收尾](https://github.com/SwartzMss/engineer-wiki/issues/46)（PR #48–#56 已合入，含安全工作流、SQLite 并发策略与初次扫描告警修复）。
+- 当前关闭前唯一主线阻塞为实机验收：[现场验收清单](apps/web/docs/acceptance.md)（#2 真实 TRAE Query / DeepQuery、#4 旧实例恢复与离线 Parser、#5 真实 Ingest / Update 仍需在真实目标机记录；自动化测试不能替代实机验收）。
+- 实机验收预检与模板辅助：`python apps/web/scripts/field_acceptance_helper.py`（只读采集环境、配置对比、离线 SQLite 备份恢复演练与 `NOT_RUN` 预填模板生成）。
 - [审核与发布](docs/review-center.md) · [来源变更影响分析](docs/source-impact.md)
 - 本地账号认证运行时：`POST /api/v1/auth/login`、`GET /api/v1/auth/session`、`POST /api/v1/auth/logout`；首个管理员通过 `engineer-wiki-admin` 初始化。
 
